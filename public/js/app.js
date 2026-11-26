@@ -1,7 +1,7 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, itemHistory, learningContext, pickItem, masteryStatus, setLevel, todayKey, streak } from './progress.js';
-import { practiceScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
+import { dueItems, practiceScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
 import { scoreSVG } from './notation.js';
 import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio.js';
 import { Midi } from './midi.js';
@@ -48,7 +48,7 @@ const sound = {
   irs: [], // available speaker corrections [{url, name, builtin}]
   async loadIrs() {
     try {
-      const r = await fetch('/api/ir'); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const r = await fetch('/api/ir', { signal: AbortSignal.timeout(4000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`);
       this.irs = await r.json();
     } catch (e) { notice('#sound-notice', `No se pudieron consultar las correcciones (${e.message}).`); }
     return this.irs;
@@ -100,7 +100,10 @@ const sound = {
     if (s.output !== 'piano' || s.speakerEngine === 'samples' || this.directFailed) await this.direct.deactivate();
     if (s.output === 'piano-internal') {
       const out = midi.findOutput();
-      if (out) { this.clavinova = new MidiOutEngine(out); await this.select(this.clavinova, 'Clavinova'); return; }
+      if (out) {
+        if (this.clavinova?.output !== out) this.clavinova = new MidiOutEngine(out);
+        await this.select(this.clavinova, 'Clavinova'); return;
+      }
       this.problem = 'El Clavinova no está conectado por MIDI: suena por el PC hasta que lo enciendas.';
     }
     if (s.output === 'piano') {
@@ -139,7 +142,7 @@ const sound = {
     await this.select(this.samples, 'Muestras');
   },
   /** Effective output right now: 'pc' | 'piano' | 'piano-internal'. */
-  get where() { return this.current === this.clavinova ? 'piano-internal' : this.name === 'Clavinova' ? 'piano' : 'pc'; },
+  get where() { return this.current && this.current === this.clavinova ? 'piano-internal' : this.name === 'Clavinova' ? 'piano' : 'pc'; },
   async play(events) {
     if (!this.current) throw new Error('No hay un motor de sonido preparado');
     const generation = this.playGeneration = (this.playGeneration ?? 0) + 1;
@@ -148,17 +151,15 @@ const sound = {
     if (generation !== this.playGeneration || engine !== this.current) return { endsIn: 0, cancelled: true };
     return engine.play(events);
   },
-  stop() {
+  async stop() {
     this.playGeneration = (this.playGeneration ?? 0) + 1;
-    return Promise.resolve(this.current?.stopAll()).catch((e) => notice('#sound-notice', `No se pudo detener el motor: ${e.message}`));
+    try { await this.current?.stopAll(); }
+    catch (e) { notice('#sound-notice', `No se pudo detener el motor: ${e.message}`); }
   },
   /** A note from the on-screen/computer keyboard (the real piano makes its own sound). */
-  tap(n) { this.current?.play([{ t: 0, notes: [n], dur: 0.9, vel: 0.9 }]).catch?.((e) => notice('#sound-notice', e.message)); },
   screen(n, down) {
-    if (this.current?.live) {
-      // Separate virtual keys from the physical input (0) and the exercise script (1).
-      this.current.live([down ? 0x9f : 0x8f, n, down ? 97 : 0]);
-    } else if (down) this.tap(n);
+    try { this.current?.live([down ? 0x9f : 0x8f, n, down ? 97 : 0]); }
+    catch (e) { notice('#sound-notice', `No se pudo tocar por la salida seleccionada: ${e.message}`); }
   },
   /** Monitoring: what is played on the piano also sounds through the app's engine. */
   live(bytes) {
@@ -216,6 +217,7 @@ const irLabel = (url) => (sound.irs.find((i) => i.url === url)?.name ?? decodeUR
 
 // ───────────────────────── navigation ─────────────────────────
 function show(id) {
+  if (id !== 'settings') endPianoCheck();
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
   $(`#${id}`).scrollTop = 0;
   if (id === 'home') renderHome();
@@ -252,7 +254,7 @@ function renderHome() {
       <div class="chips">${[...chips].sort((a, b) => a - b).map((it) => `<span class="chip ${items.includes(it) ? '' : 'locked'}">${ex.itemLabel(it, sys)}</span>`).join('')}</div>
       <div class="meta"><span>Nivel ${es.level + 1} de ${ex.levels.length}: ${ex.levelLabel(es.level, sys)}</span><span>${es.total ? pct(es.correct / es.total) + ' global' : 'Sin empezar'}</span></div>
       <div class="bar" title="Dominio del nivel actual"><div style="width:${Math.round(ms.progress * 100)}%"></div></div>
-      <p class="small">${items.filter((it) => itemHistory(es, it, scope)?.due && itemHistory(es, it, scope).due <= Date.now()).length} elementos para repasar en este contexto · ${ms.answered}/${ms.needed} sin ayuda</p>
+      <p class="small">${dueItems(es, items, scope).length} elementos para repasar en este contexto · ${ms.answered}/${ms.needed} sin ayuda</p>
       <div class="actions"><button class="primary" data-start="${ex.id}">${es.total ? 'Continuar' : 'Empezar'}</button>
       <button data-learn="${ex.id}">Aprender / recordar</button>
       ${ex.id === 'functional' && es.total ? '<button id="btn-transfer">Probar otra tonalidad</button>' : ''}</div>
@@ -260,7 +262,11 @@ function renderHome() {
   }).join('');
   document.querySelectorAll('[data-start]').forEach((b) => b.addEventListener('click', () => trainer.start(b.dataset.start)));
   document.querySelectorAll('[data-learn]').forEach((b) => b.addEventListener('click', () => trainer.start(b.dataset.learn, { teach: true })));
-  document.querySelectorAll('[data-practice-setting]').forEach((el) => el.onchange = () => { S()[el.dataset.practiceSetting] = el.value; store.save(); renderHome(); });
+  document.querySelectorAll('[data-practice-setting]').forEach((el) => el.onchange = () => {
+    const key = el.dataset.practiceSetting;
+    S()[key] = el.value; store.save(); renderHome();
+    $(`[data-practice-setting="${key}"]`).focus({ preventScroll: true });
+  });
   const transfer = $('#btn-transfer');
   if (transfer) transfer.onclick = () => trainer.start('functional', { transfer: true, limit: 6 });
 }
@@ -290,6 +296,14 @@ const trainer = {
     this.lessonHeld?.clear(); this.lessonKb = null; this.lesson = null;
     this.lessonNotes = new Set();
   },
+  interruptLesson() {
+    if (!this.lesson) return;
+    clearTimeout(this.rhythmTimer); this.rhythmTimer = null;
+    this.lessonPlay++;
+    this.lessonNotes.clear();
+    Object.assign(this.lesson, { readyAt: Infinity, responseNotes: [], responseTimes: [], takeDeadline: null });
+    $('#ov-check').textContent = 'Se interrumpió el modelo. Pulsa «Otra vez» antes de probar.';
+  },
 
   feedRhythm(q, time, done) {
     if (!Number.isFinite(time) || time < q.readyAt || time > performance.now() + 100) return;
@@ -299,6 +313,12 @@ const trainer = {
     const finish = () => {
       clearTimeout(this.rhythmTimer); this.rhythmTimer = null;
       if (tok !== this.token || !this.active) return;
+      if (Date.now() > q.takeExpiresAt) {
+        q.responseTimes = []; q.takeDeadline = null;
+        if (q === this.q) this.pause('Se interrumpió el compás.');
+        else $('#ov-check').textContent = 'Se interrumpió el compás. Pulsa «Otra vez» antes de probar.';
+        return;
+      }
       const result = [...times]; q.responseTimes = []; q.takeDeadline = null;
       done(result);
     };
@@ -307,12 +327,14 @@ const trainer = {
     times.push(time);
     if (times.length === 1) {
       q.takeDeadline = time + 4.4 * q.beatMs;
+      q.takeExpiresAt = Date.now() + 4.4 * q.beatMs + 1500;
       this.rhythmTimer = setTimeout(finish, Math.max(0, q.takeDeadline - performance.now()));
     }
     if (q === this.q) this.renderSequence();
   },
 
   startPlan() {
+    notice('#home-plan-note', '');
     const plan = { blocks: practicePlan(store.data), index: 0, n: 0, ok: 0 };
     const b = plan.blocks[0];
     return this.start(b.id, { plan, review: b.review, limit: b.count });
@@ -341,7 +363,12 @@ const trainer = {
     this.plan = options.plan ?? null;
     const settings = { ...S(), ...(options.transfer ? { keyMode: 'random', keyChangeEvery: 1 } : {}) };
     const scope = practiceScope(id, settings, this.es.level);
-    const known = practiceItems(this.ex, settings, this.es.level).filter((it) => itemHistory(this.es, it, scope)?.independentN);
+    const known = options.review ? dueItems(this.es, practiceItems(this.ex, settings, this.es.level), scope) : [];
+    if (options.review && !known.length) {
+      this.finish(); show('home');
+      notice('#home-plan-note', 'El repaso pendiente cambió. Vuelve a iniciar tu práctica para actualizar los bloques.');
+      return;
+    }
     this.session = { started: Date.now(), n: 0, ok: 0, independentN: 0, independentOk: 0, answers: [], lastItems: [],
       rts: [], levelStart: this.es.level, settings, limit: options.limit ?? S().sessionLength,
       mode: options.transfer ? 'transfer' : options.review ? 'review' : 'practice',
@@ -356,8 +383,9 @@ const trainer = {
     $('#p-sequence').classList.toggle('hidden', !['sequence', 'rhythm'].includes(this.ex.inputMode));
     $('#p-item-panel').open = !['reading', 'rhythm'].includes(id);
     $('#btn-repeat').firstChild.textContent = this.ex.id === 'reading' ? '♫ Pista sonora '
-      : this.ex.inputMode === 'rhythm' ? '↻ Repetir modelo ' : this.ex.inputMode === 'sequence' ? '↻ Repetir frase '
-      : this.ex.inputMode === 'chord' ? '↻ Repetir acorde ' : '↻ Repetir nota ';
+      : this.ex.inputMode === 'rhythm' ? this.settings.rhythmMode === 'read' ? '↻ Repetir entrada ' : '↻ Repetir modelo '
+        : this.ex.inputMode === 'sequence' ? '↻ Repetir frase '
+      : this.ex.inputMode === 'chord' ? '↻ Repetir acorde ' : id === 'intervals' ? '↻ Repetir intervalo ' : '↻ Repetir nota ';
     kb.clearMarks();
     this.renderHead();
     const fresh = options.teach ? this.items : this.items.filter((it) => !this.taughtItems.includes(it));
@@ -411,26 +439,51 @@ const trainer = {
   },
 
   /** Play events and resolve when they finish (or if the question was superseded). */
-  async play(events, tok = this.token, endAt = 0) {
+  async play(events, tok = this.token, endAt = 0, targetAt = null) {
     if (tok !== this.token || !this.active) return false;
-    const { endsIn, targetLead = 0 } = await sound.play(events);
-    await sleep(Math.max(endsIn, endAt + targetLead) * 1000 + (sound.current.outputLatency ?? 0) * 1000);
-    return tok === this.token;
+    if (!events.length) return true;
+    const engine = sound.current;
+    const { endsIn, targetLead = 0, cancelled } = await sound.play(events);
+    if (cancelled || tok !== this.token) return false;
+    const wait = targetAt === null ? Math.max(endsIn, endAt + targetLead) : targetAt + targetLead;
+    await sleep((wait + (engine.outputLatency ?? 0)) * 1000);
+    return tok === this.token && this.active;
+  },
+  playbackFailed(tok, error, phase = this.resumePhase) {
+    if (tok !== this.token || !this.active) return;
+    this.resumePhase = phase;
+    this.phase = 'paused';
+    $('#btn-pause').textContent = 'Continuar · P';
+    this.setPrompt('Sonido interrumpido · pedal central o P para reintentar');
+    notice('#sound-notice', `No se pudo reproducir: ${error.message}`);
+  },
+  ready(q, phase = 'answering') {
+    q.readyAt = performance.now();
+    this.phase = phase;
+    this.setPrompt(phase === 'confirm' ? this.confirmPrompt()
+      : q.prompt ?? this.ex.prompt ?? (this.ex.hasContext ? '¿Qué grado es? Tócalo en el piano' : this.settings.exactOctave ? 'Toca la nota en su octava exacta' : '¿Qué nota es? Tócala en el piano'));
+    if (document.hidden) this.pause('La ventana dejó de estar visible.');
+  },
+  confirmPrompt() {
+    return this.ex.inputMode === 'rhythm' ? 'Cuenta y reproduce el patrón (o Enter para seguir)'
+      : this.ex.inputMode === 'sequence' ? 'Reproduce toda la frase (o Enter para seguir)' : 'Toca la respuesta para fijarla (o Enter para seguir)';
   },
 
   async next() {
-    if (!this.active) return;
+    if (!this.active || !this.session) return;
     const tok = ++this.token;
     this.clearTake();
-    this.resumePhase = 'answering';
+    this.phase = 'playing';
+    this.resumePhase = 'next';
     this.chordNotes?.clear(); this.chordLocked = false;
     if (sound.routeDirty || (sound.current === sound.samples && sound.pianoteq.ready && !argsNoRetry())) {
       sound.routeDirty = false;
       try { await sound.choose(); updatePills(); }
-      catch (e) { if (tok === this.token) { notice('#sound-notice', e.message); this.phase = 'paused'; } return; }
+      catch (e) { this.playbackFailed(tok, e, 'next'); return; }
       if (tok !== this.token || !this.active) return;
     }
     if (this.session.n >= this.limit && !this.session.extended) return this.summary();
+    this.resumePhase = 'answering';
     kb.clearMarks(); this.setFeedback('');
     const ex = this.ex; const s = this.session;
     const ctx = { state: this.es, settings: this.settings, session: s, rand: Math.random, items: this.items,
@@ -450,36 +503,32 @@ const trainer = {
       events = [...w, ...events.map((e) => ({ ...e, t: e.t + 1.0 }))]; targetAt += 1.0;
     }
     this.phase = 'playing';
-    this.setPrompt(ex.visualOnly ? ex.prompt : withContext ? 'Escucha la cadencia…' : 'Escucha…');
-    let playback;
-    try { playback = events.length ? await sound.play(events) : { endsIn: 0, targetLead: 0 }; }
-    catch (e) { if (tok === this.token) { notice('#sound-notice', `No se pudo reproducir la pregunta: ${e.message}`); this.phase = 'paused'; } return; }
+    this.setPrompt(q.visualOnly && ex.id === 'rhythm' ? 'Escucha los cuatro pulsos de entrada…' : ex.visualOnly ? ex.prompt : withContext ? 'Escucha la cadencia…' : 'Escucha…');
     recordExposure(this.es, q.item, this.scope); store.save();
-    await sleep((ex.listenWhole ? Math.max(playback.endsIn, responseAt + (playback.targetLead ?? 0)) : targetAt + (playback.targetLead ?? 0)) * 1000 + (events.length ? sound.current.outputLatency ?? 0 : 0) * 1000);
-    if (tok !== this.token) return;
-    this.q.t0 = performance.now();
-    this.q.readyAt = this.q.t0;
-    this.phase = 'answering';
-    this.setPrompt(q.prompt ?? ex.prompt ?? (ex.hasContext ? '¿Qué grado es? Tócalo en el piano' : S().exactOctave ? 'Toca la nota en su octava exacta' : '¿Qué nota es? Tócala en el piano'));
+    try { if (!(await this.play(events, tok, responseAt, ex.listenWhole ? null : targetAt))) return; }
+    catch (e) { this.playbackFailed(tok, e); return; }
+    this.ready(this.q);
+    this.q.t0 = this.q.readyAt;
   },
 
   /** Replay just the target (or with the cadence). */
   repeat(withContext = false) {
     if (!this.active || !this.q || !['answering', 'confirm'].includes(this.phase)) return;
-    this.q.assisted = true;
-    recordExposure(this.es, this.q.item, this.scope); store.save();
-    const { events, endAt = 0, responseAt = endAt } = this.ex.visualOnly ? this.ex.correctionScript(this.q)
-      : this.ex.questionScript(this.q, { withContext: withContext && this.ex.hasContext });
-    if (withContext) {
-      // keep answering enabled; the answer clock is not reset (honest reaction times)
-      sound.play(events).catch((e) => notice('#sound-notice', e.message));
-    } else if (['sequence', 'rhythm'].includes(this.ex.inputMode)) {
-      const tok = ++this.token, phase = this.phase;
-      this.resumePhase = phase;
-      this.clearTake(); this.phase = 'playing'; this.q.responseNotes = []; this.renderSequence();
-      this.play(events, tok, responseAt).then((played) => { if (played && this.active) { this.phase = phase; this.q.readyAt = performance.now(); } })
-        .catch((e) => { if (tok === this.token) this.phase = 'paused'; notice('#sound-notice', e.message); });
-    } else sound.play([{ t: 0, notes: this.q.targets ?? [this.q.target], dur: 1.6, vel: 1 }]).catch((e) => notice('#sound-notice', e.message));
+    const q = this.q, ex = this.ex, phase = this.phase, tok = ++this.token;
+    q.assisted = true;
+    recordExposure(this.es, q.item, this.scope); store.save();
+    const context = withContext && ex.hasContext;
+    const whole = ex.listenWhole || ex.visualOnly || (phase === 'confirm' && !!ex.correctionScript);
+    const script = (phase === 'confirm' || ex.visualOnly) && ex.correctionScript ? ex.correctionScript(q)
+      : whole || context || ex.inputMode === 'chord' || (phase === 'answering' && ex.id === 'intervals') ? ex.questionScript(q, { withContext: context })
+      : { events: [{ t: 0, notes: [q.target], dur: 1.6, vel: 1 }], targetAt: 0 };
+    this.resumePhase = phase;
+    this.clearTake(); q.responseNotes = []; this.renderSequence();
+    clearTimeout(this.chordTimer); this.chordNotes?.clear(); this.chordLocked = false;
+    this.phase = 'playing';
+    this.play(script.events, tok, script.responseAt ?? script.endAt, whole ? null : script.targetAt)
+      .then((played) => { if (played) this.ready(q, phase); })
+      .catch((e) => this.playbackFailed(tok, e, phase));
   },
 
   record(ok, answer, errorPosition = null, timing = null) {
@@ -565,7 +614,7 @@ const trainer = {
     if (r.ok) {
       this.record(true, r.answer, null, r.timing);
       this.phase = 'resolving';
-      notes.forEach((note) => kb.mark(note, 'ok', ex.inputMode === 'chord' ? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
+      notes.forEach((note) => kb.mark(note, 'ok', Array.isArray(n) ? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
       const first = q.attempts === 0;
       this.setFeedback(`${first ? '✓ ' : ''}${ex.describe(q, sys)}${r.timing ? ' · patrón de ataques correcto' : ''}`, 'ok');
       this.setPrompt(first ? pick(['¡Correcto!', '¡Bien!', '¡Exacto!', '¡Eso es!']) : 'Ahora sí');
@@ -574,11 +623,11 @@ const trainer = {
     } else {
       this.record(false, r.answer, r.errorPosition, r.timing);
       q.attempts++;
-      notes.forEach((note) => kb.mark(note, 'bad', ex.inputMode === 'chord' ? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
+      notes.forEach((note) => kb.mark(note, 'bad', Array.isArray(n) ? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
       this.flashItem(r.answer, 'flash-bad');
       this.setFeedback(`✗ ${ex.answerText(q, n, sys)}`, 'bad');
       if (q.attempts >= 3) return this.reveal();
-      this.setPrompt(ex.visualOnly ? 'Vuelve a leer la posición; la tecla también debe estar en su octava'
+      this.setPrompt(ex.visualOnly ? 'Revisa la posición y la octava'
         : 'Revisa el modelo y prueba de nuevo');
       const tok = this.token;
       this.phase = 'playing';
@@ -588,14 +637,13 @@ const trainer = {
         if (ex.visualOnly) {
           this.phase = 'answering'; q.responseNotes = []; this.renderSequence(); return;
         }
-        if (['sequence', 'rhythm'].includes(ex.inputMode) || ex.correctionScript) {
+        if (ex.listenWhole || ex.correctionScript || ex.id === 'intervals') {
           const script = ex.questionScript(q);
-          await this.play(script.events, tok, script.responseAt ?? script.endAt);
-          if (tok !== this.token || !this.active) return;
+          if (!(await this.play(script.events, tok, script.responseAt ?? script.endAt, ex.listenWhole ? null : script.targetAt))) return;
           this.renderSequence();
-        } else await sound.play([{ t: 0, notes: q.targets ?? [q.target], dur: 1.4, vel: 1 }]);
-        if (tok === this.token) { this.phase = 'answering'; q.readyAt = performance.now(); }
-      } catch (e) { if (tok === this.token) this.phase = 'paused'; notice('#sound-notice', e.message); }
+        } else if (!(await this.play([{ t: 0, notes: q.targets ?? [q.target], dur: 1.4, vel: 1 }], tok, 0, 0))) return;
+        if (tok === this.token) this.ready(q);
+      } catch (e) { this.playbackFailed(tok, e); }
     }
   },
 
@@ -605,24 +653,25 @@ const trainer = {
     this.record(false, undefined);
     this.clearTake();
     this.phase = 'confirm';
-    kb.clearMarks(); (q.targets ?? [q.target]).forEach((n) => kb.mark(n, 'target', ex.inputMode === 'chord' ? noteName(n, sys, true) : ex.itemLabel(q.item, sys)));
+    kb.clearMarks(); (q.targets ?? [q.target]).forEach((n) => kb.mark(n, 'target', q.targets ? noteName(n, sys, true) : ex.itemLabel(q.item, sys)));
     this.setFeedback(`Era ${ex.describe(q, sys)}`, 'reveal');
     q.showScore = true; this.renderScore(true);
     q.responseNotes = []; this.renderSequence();
-    this.setPrompt(ex.inputMode === 'rhythm' ? 'Cuenta y reproduce el patrón (o Enter para seguir)' : ex.inputMode === 'sequence' ? 'Reproduce toda la frase (o Enter para seguir)' : 'Tócala tú para fijarla (o pulsa Enter para seguir)');
+    this.setPrompt(this.confirmPrompt());
     this.flashItem(q.item, 'flash-ok');
     const tok = this.token;
     if (['sequence', 'rhythm'].includes(ex.inputMode)) {
       this.phase = 'playing'; this.resumePhase = 'confirm';
       const script = ex.correctionScript?.(q) ?? ex.questionScript(q);
-      const played = await this.play(script.events, tok, script.endAt);
-      if (!played) return;
-      this.phase = 'confirm'; q.readyAt = performance.now();
+      try { if (await this.play(script.events, tok, script.endAt)) this.ready(q, 'confirm'); }
+      catch (e) { this.playbackFailed(tok, e, 'confirm'); }
       return;
     }
-    sound.play([{ t: 0, notes: q.targets ?? [q.target], dur: 1.4, vel: 1 }]).catch((e) => notice('#sound-notice', e.message));
-    await sleep(1500);
-    if (tok === this.token && this.phase === 'confirm') sound.play([{ t: 0, notes: q.targets ?? [q.target], dur: 1.4, vel: 1 }]).catch((e) => notice('#sound-notice', e.message));
+    this.resumePhase = 'confirm';
+    try {
+      const model = [{ t: 0, notes: q.targets ?? [q.target], dur: 1.4, vel: 1 }];
+      if (await this.play(model, tok, 1.5) && this.phase === 'confirm') await this.play(model, tok);
+    } catch (e) { if (this.phase === 'confirm') this.playbackFailed(tok, e, 'confirm'); }
   },
 
   async afterCorrect() {
@@ -631,7 +680,10 @@ const trainer = {
     const res = this.ex.resolutionScript(this.q);
     await sleep(250);
     if (tok !== this.token || !this.active) return;
-    if (res.length) { if (!(await this.play(res, tok))) return; }
+    if (res.length) {
+      try { if (!(await this.play(res, tok))) return; }
+      catch (e) { this.playbackFailed(tok, e, 'resolving'); return; }
+    }
     await sleep(res.length ? 350 : 700);
     if (tok !== this.token) return;
     if (await this.checkLevelUp()) return;
@@ -695,12 +747,18 @@ const trainer = {
         try {
           const played = await this.play(script.events, tok, script.endAt);
           if (played && this.lesson && tok === this.token && generation === this.lessonPlay) { this.lesson.readyAt = performance.now(); $('#ov-check').textContent = 'Ahora tú. Puedes continuar sin probar si ya lo conoces.'; }
-        } catch (e) { if (tok === this.token) notice('#sound-notice', e.message); }
+        } catch (e) {
+          if (tok !== this.token || generation !== this.lessonPlay) return;
+          notice('#sound-notice', e.message);
+          if (this.lesson) $('#ov-check').textContent = 'No se pudo reproducir el modelo. Pulsa «Otra vez» para reintentar.';
+        }
       };
       playIntro();
       $('#ov-replay').onclick = playIntro;
-      await new Promise((resolve) => { this._overlayDone = resolve; $('#ov-go').onclick = resolve; });
-      this._overlayDone = null;
+      await new Promise((resolve) => {
+        const done = () => { if (this._overlayDone === done) this._overlayDone = null; resolve(); };
+        this._overlayDone = done; $('#ov-go').onclick = done;
+      });
       if (tok !== this.token || !this.active) return;
       clearTimeout(this.rhythmTimer); this.rhythmTimer = null; this.closeLesson();
       sound.stop();
@@ -735,13 +793,16 @@ const trainer = {
     for (const a of s.answers) { const p = (per[a.item] ??= { n: 0, ok: 0 }); p.n++; if (a.ok) p.ok++; }
     const worst = Object.entries(per).filter(([, p]) => p.ok < p.n).sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n).slice(0, 3);
     const mt = median(s.rts);
+    const canAdvance = this.plan && s.mode === 'practice' && this.es.level < ex.levels.length - 1
+      && masteryStatus(this.es, this.items, this.scope).mastered;
     const plan = this.plan, nextBlock = plan?.blocks[plan.index + 1];
     const heading = plan ? nextBlock ? 'Bloque completado' : 'Práctica completada' : 'Sesión completada';
     overlay(`<h2>${heading}</h2>
-      <div class="kpis"><div class="kpi"><b>${s.n}</b><span>preguntas</span></div><div class="kpi"><b>${pct(s.ok / s.n)}</b><span>acierto</span></div><div class="kpi"><b>${Number.isFinite(mt) ? (mt / 1000).toFixed(1) + ' s' : '–'}</b><span>mediana de respuesta</span></div></div>
+      <div class="kpis"><div class="kpi"><b>${s.n}</b><span>preguntas</span></div><div class="kpi"><b>${pct(s.ok / s.n)}</b><span>acierto</span></div>${ex.id === 'rhythm' ? '' : `<div class="kpi"><b>${Number.isFinite(mt) ? (mt / 1000).toFixed(1) + ' s' : '–'}</b><span>mediana de respuesta</span></div>`}</div>
       ${this.es.level > s.levelStart ? `<p>Has subido ${this.es.level - s.levelStart} nivel(es). 🎉</p>` : ''}
       ${worst.length ? `<p class="muted">A repasar: ${worst.map(([it]) => `<b>${ex.itemLabel(+it, sys)}</b>`).join(', ')}</p>` : '<p class="muted">¡Sin fallos!</p>'}
       <p class="small muted">${s.independentN} respuestas sin ayuda${s.independentN ? ` · ${pct(s.independentOk / s.independentN)}` : ''}. ${practiceAdvice(this.es, this.scope)}</p>
+      ${canAdvance ? '<p class="small">Ya cumples el criterio de preparación. Practica este ejercicio por separado para subir de nivel.</p>' : ''}
       ${plan && !nextBlock ? `<p>${plan.n} preguntas en ${plan.blocks.length} bloques. El porcentaje inmediato no demuestra retención.</p>` : ''}
       <p><button class="primary" id="ov-more">${nextBlock ? `Siguiente: ${EXERCISES[nextBlock.id].title}` : plan ? 'Volver al inicio' : `Otras ${this.limit}`} <kbd>Enter</kbd></button> <button id="ov-end">Terminar</button></p>`);
     this.phase = 'overlay';
@@ -760,32 +821,46 @@ const trainer = {
     $('#ov-more').onclick = more;
     $('#ov-end').onclick = () => { this.finish(); show('home'); };
   },
-  pause() {
+  pause(reason = '') {
     if (!this.active || !this.q || this.phase === 'overlay') return;
-    if (this.phase === 'paused') return this.resumeQuestion();
-    this.resumePhase = this.phase === 'confirm' || (this.phase === 'playing' && this.resumePhase === 'confirm') ? 'confirm' : 'answering';
-    this.q.responseNotes = []; this.renderSequence();
+    if (this.phase === 'paused') return reason ? undefined : this.resumeQuestion();
+    this.resumePhase = this.phase === 'playing' ? this.resumePhase : this.phase;
+    this.q.responseNotes = [];
     this.clearTake();
+    this.renderSequence();
     this.token++; this.phase = 'paused'; clearTimeout(this.chordTimer); clearTimeout(this.pedalTimer); this.chordNotes?.clear();
-    sound.stop(); this.setPrompt('En pausa · pedal central o P para continuar');
+    this.chordLocked = false;
+    sound.stop(); this.setPrompt(`${reason ? reason + ' ' : ''}En pausa · pedal central o P para continuar`);
     $('#btn-pause').textContent = 'Continuar · P';
   },
   async resumeQuestion() {
-    const q = this.q; if (!q || !this.active) return;
+    const q = this.q; if (!this.active || this.phase !== 'paused') return;
     const tok = ++this.token;
-    this.phase = 'playing'; q.assisted = true;
+    const phase = this.resumePhase;
+    this.phase = 'playing';
+    if (phase === 'next' || phase === 'resolving' || phase === 'idle') {
+      try { await sound.choose(); }
+      catch (e) { this.playbackFailed(tok, e, phase); return; }
+      if (tok !== this.token || !this.active) return;
+      $('#btn-pause').textContent = 'Pausa · P';
+      if (phase === 'next') return this.next();
+      if (phase === 'resolving') { this.phase = 'resolving'; return this.afterCorrect(); }
+      this.phase = 'idle'; this.setPrompt('Pulsa Enter para la siguiente'); return;
+    }
+    q.assisted = true;
     recordExposure(this.es, q.item, this.scope); store.save();
     try {
       await sound.choose();
-      const script = this.resumePhase === 'confirm' ? this.ex.correctionScript?.(q) ?? this.ex.questionScript(q, { withContext: this.ex.hasContext }) : this.ex.questionScript(q, { withContext: this.ex.hasContext });
-      if (script.events.length) await this.play(script.events, tok, script.responseAt ?? script.endAt);
+      if (tok !== this.token || !this.active) return;
+      const confirmation = phase === 'confirm';
+      const script = confirmation ? this.ex.correctionScript?.(q) ?? this.ex.questionScript(q, { withContext: this.ex.hasContext }) : this.ex.questionScript(q, { withContext: this.ex.hasContext });
+      if (!(await this.play(script.events, tok, script.responseAt ?? script.endAt, confirmation || this.ex.listenWhole ? null : script.targetAt))) return;
     }
-    catch (e) { if (tok === this.token) { this.phase = 'paused'; notice('#sound-notice', e.message); } return; }
+    catch (e) { this.playbackFailed(tok, e, phase); return; }
     if (tok !== this.token || !this.active) return;
-    this.phase = this.resumePhase ?? (q.attempts >= 3 ? 'confirm' : 'answering');
-    q.readyAt = performance.now();
-    this.setPrompt(q.prompt ?? this.ex.prompt ?? 'Toca la respuesta en el piano');
     $('#btn-pause').textContent = 'Pausa · P';
+    this.ready(q, phase);
+    q.t0 ??= q.readyAt;
   },
 };
 
@@ -796,17 +871,27 @@ function overlay(html) {
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 // ───────────────────────── inputs ─────────────────────────
-function noteOn(n, source, time = performance.now()) {
+const visibleVoices = new Map();
+function noteOn(n, source, time = performance.now(), voice = source) {
+  if (!visibleVoices.has(n)) visibleVoices.set(n, new Set());
+  visibleVoices.get(n).add(voice);
   kb.down(n);
   trainer.lessonKb?.down(n);
   if (source === 'screen') sound.screen(n, true);
   if (trainer.phase === 'overlay') { trainer.onLessonNote(n, time); return; }
   trainer.onNote(n, source, time);
 }
-function noteOff(n, source) { if (source === 'screen') sound.screen(n, false); kb.up(n); trainer.lessonKb?.up(n); trainer.onRelease(n); }
+function noteOff(n, source, voice = source) {
+  if (source === 'screen') sound.screen(n, false);
+  const voices = visibleVoices.get(n);
+  voices?.delete(voice);
+  if (voices?.size) return;
+  visibleVoices.delete(n);
+  kb.up(n); trainer.lessonKb?.up(n); trainer.onRelease(n);
+}
 
-midi.addEventListener('noteon', (e) => noteOn(e.detail.note, e.detail.source, e.detail.time));
-midi.addEventListener('noteoff', (e) => noteOff(e.detail.note, e.detail.source));
+midi.addEventListener('noteon', (e) => noteOn(e.detail.note, e.detail.source, e.detail.time, e.detail.voice));
+midi.addEventListener('noteoff', (e) => noteOff(e.detail.note, e.detail.source, e.detail.voice));
 midi.addEventListener('raw', (e) => sound.live(e.detail.data));
 midi.addEventListener('pedal', (e) => {
   // The damper (CC64) is ignored on purpose: pianists press it out of habit while answering.
@@ -815,6 +900,7 @@ midi.addEventListener('pedal', (e) => {
   if (cc !== 66) return;
   clearTimeout(trainer.pedalTimer);
   if (down) {
+    trainer.pedalToken = trainer.token;
     trainer.pedalLong = false;
     if (!trainer.active) {
       trainer.pedalLong = true;
@@ -825,10 +911,13 @@ midi.addEventListener('pedal', (e) => {
       const tok = trainer.token;
       trainer.pedalTimer = setTimeout(() => { if (tok !== trainer.token) return; trainer.pedalLong = true; trainer.reveal(); }, 800);
     }
-  } else if (!trainer.pedalLong) trainer.repeat(true);
+  } else if (!trainer.pedalLong && trainer.pedalToken === trainer.token) trainer.repeat(true);
 });
 midi.addEventListener('status', updatePills);
-midi.addEventListener('disconnect', () => { sound.stop(); if (trainer.active && trainer.phase !== 'paused') trainer.pause(); });
+midi.addEventListener('disconnect', () => {
+  if (trainer.active && trainer.q && !['overlay', 'paused'].includes(trainer.phase)) trainer.pause('Se desconectó el piano.');
+  else { trainer.interruptLesson(); sound.stop(); }
+});
 
 const held = new Set();
 window.addEventListener('keydown', (e) => {
@@ -861,7 +950,16 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => { const n = computerKeyToMidi(e.key); if (n != null && held.delete(n)) midi.simulate('noteoff', { note: n }); });
 window.addEventListener('blur', () => { for (const n of held) midi.simulate('noteoff', { note: n }); held.clear(); });
-window.addEventListener('pagehide', () => { trainer.finish(); store.cache(); sound.stop(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden || !trainer.active) return;
+  if (trainer.lesson) { trainer.interruptLesson(); sound.stop(); }
+  else trainer.pause('La ventana dejó de estar visible.');
+});
+window.addEventListener('pagehide', () => {
+  trainer.finish();
+  if (store.pending || store.inFlight) store.cache();
+  sound.stop();
+});
 
 $('#btn-exit').onclick = () => { trainer.finish(); show('home'); };
 $('#btn-repeat').onclick = () => trainer.repeat(false);
@@ -875,6 +973,24 @@ $('#pill-sound').onclick = async () => {
 };
 
 // ───────────────────────── stats ─────────────────────────
+function scopeLabel(scope, sys) {
+  const [id, a, b, c, d, e, f] = scope.split('|');
+  const range = (v) => v === 'wide' ? 'registro amplio' : 'registro corto';
+  const octave = (v) => v === 'true' ? 'octava exacta' : 'cualquier octava';
+  const clef = { treble: 'clave de sol', bass: 'clave de fa', mixed: 'claves alternadas' };
+  if (id === 'functional' && (a === 'random' || Object.hasOwn(TONICS, b)) && f) {
+    const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `${pcName(TONICS[b], sys)} mayor`;
+    return `${key} · ${d === 'always' ? 'cadencia siempre' : 'cadencia al cambiar'} · ${range(e)} · ${octave(f)}`;
+  }
+  if (id === 'intervals') return { ascending: 'ascendentes', descending: 'descendentes', harmonic: 'simultáneos' }[a] || scope;
+  if (id === 'chords' && b) return `${a === 'mixed' ? 'inversiones variadas' : 'posición fundamental'} · ${b === 'true' ? 'mismo bajo' : 'bajo libre'}`;
+  if (id === 'melodies' && /^[0-2]$/.test(a)) return `frases de ${Number(a) + 3} notas`;
+  if (id === 'reading') return Object.hasOwn(clef, a) ? clef[a] : scope;
+  if (id === 'rhythm' && /^\d+$/.test(b)) return `${a === 'read' ? 'lectura' : 'imitación'} · ${b} pulsos/min`;
+  if (id === 'absolute' && c) return `${range(a)} · ${octave(b)} · transición ${c === 'true' ? 'con' : 'sin'} notas de enlace`;
+  return scope || 'Historial anterior · sin contexto';
+}
+
 function renderStats() {
   const d = store.data; const sys = S().notation;
   const days = [];
@@ -897,14 +1013,14 @@ function renderStats() {
     html += `<div class="kpis"><div class="kpi"><b>${evidence.independent.n ? pct(evidence.independent.ok / evidence.independent.n) : '—'}</b><span>sin ayuda · ${evidence.independent.n} preguntas</span></div>
       <div class="kpi"><b>${evidenceText(evidence.delayed)}</b><span>tras ≥20 h sin exposición registrada</span></div>
       <div class="kpi"><b>${evidenceText(evidence.transfer)}</b><span>variantes nuevas en el registro conservado</span></div></div>
-      <p class="muted small"><b>Contexto actual:</b> ${escapeHtml(scope)}. ${practiceAdvice(es, scope)} Hasta 500 respuestas conservadas por ejercicio. El historial general (${es.total} preguntas) no se mezcla con estas recomendaciones. Una variante nueva no demuestra por sí sola transferencia a una obra real.</p>`;
+      <p class="muted small"><b>Contexto actual:</b> ${escapeHtml(scopeLabel(scope, sys))}. ${practiceAdvice(es, scope)} Hasta 500 respuestas conservadas por ejercicio. El historial general (${es.total} preguntas) no se mezcla con estas recomendaciones. Una variante nueva no demuestra por sí sola transferencia a una obra real.</p>`;
     if (recentSessions.length) html += `<p class="muted small">Sesiones recientes. Compara sesiones del mismo nivel: una dificultad nueva puede bajar el acierto sin indicar pérdida de aprendizaje.</p>
       <table class="session-history"><thead><tr><th>Fecha</th><th>Nivel / contexto</th><th>Preguntas</th><th>Sin ayuda</th></tr></thead><tbody>${recentSessions.map((s) =>
-        `<tr><td>${new Date(s.date).toLocaleDateString('es-ES')}</td><td>${s.level + 1}${s.endLevel > s.level ? '–' + (s.endLevel + 1) : ''}<small class="session-scope">${escapeHtml(s.scope || 'Historial anterior · sin contexto')}</small></td><td>${s.n}</td><td>${s.independentN ? `${pct(s.independentOk / s.independentN)} · ${s.independentN}` : 'Sin desglose'}</td></tr>`).join('')}</tbody></table><p class="muted small">El historial anterior no permite reconstruir de forma fiable la ayuda ni el contexto. No se inventan esos datos.</p>`;
+        `<tr><td>${new Date(s.date).toLocaleDateString('es-ES')}</td><td>${s.level + 1}${s.endLevel > s.level ? '–' + (s.endLevel + 1) : ''}<small class="session-scope">${escapeHtml(scopeLabel(s.scope, sys))}</small></td><td>${s.n}</td><td>${s.independentN ? `${pct(s.independentOk / s.independentN)} · ${s.independentN}` : 'Sin desglose'}</td></tr>`).join('')}</tbody></table><p class="muted small">El historial anterior no permite reconstruir de forma fiable la ayuda ni el contexto. No se inventan esos datos.</p>`;
     html += '<div class="rows">' + all.map((it) => {
       const st = itemHistory(es, it, scope); const sh = itemShown(st);
-      const rt = median(st?.rt ?? []);
-      return `<div class="row ${active.includes(it) ? '' : 'locked'}"><b>${ex.itemLabel(it, sys)}</b><div class="bar"><div style="width:${sh.acc * 100}%"></div></div><span class="muted small">${st?.n ? `${sh.text} · ${Number.isFinite(rt) ? (rt / 1000).toFixed(1) + ' s' : '–'} · ${st.independentN ?? 0} sin ayuda` : '—'}</span></div>`;
+      const rt = ex.id === 'rhythm' ? NaN : median(st?.rt ?? []);
+      return `<div class="row ${active.includes(it) ? '' : 'locked'}"><b>${ex.itemLabel(it, sys)}</b><div class="bar"><div style="width:${sh.acc * 100}%"></div></div><span class="muted small">${st?.n ? `${sh.text}${Number.isFinite(rt) ? ` · ${(rt / 1000).toFixed(1)} s` : ''} · ${st.independentN ?? 0} sin ayuda` : '—'}</span></div>`;
     }).join('') + '</div>';
     if (['melodies', 'reading'].includes(ex.id)) {
       const positions = {};
@@ -1049,6 +1165,20 @@ async function recoverSound() {
 }
 async function boot() {
   await store.load();
+  let heartbeatActive = false;
+  const heartbeat = async () => {
+    if (heartbeatActive) return;
+    heartbeatActive = true;
+    try {
+      const response = await fetch('/api/heartbeat', { signal: AbortSignal.timeout(4000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      store.reconnected();
+      store.flush();
+    } catch (e) { store.disconnected(e); }
+    finally { heartbeatActive = false; }
+  };
+  setInterval(heartbeat, 10000);
+  window.addEventListener('online', heartbeat);
   kb = new Keyboard($('#kb'), { low: 36, high: 96, onPress: (n) => midi.simulate('noteon', { note: n, vel: 90 }), onRelease: (n) => midi.simulate('noteoff', { note: n }) });
   midi.init().then(updatePills);
   await sound.loadIrs();
@@ -1074,13 +1204,59 @@ async function boot() {
   midi.addEventListener('status', () => { if (S().output === 'piano-internal') recheck(); });
   // Pianoteq may still be starting: re-check a few times
   for (let i = 0; i < 20 && sound.pianoteq.state === 'starting'; i++) { await sleep(1000); if (!trainer.active) { await sound.choose(); updatePills(); } }
-  setInterval(() => {
-    fetch('/api/heartbeat').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); store.flush(); })
-      .catch((e) => notice('#save-notice', `Servidor desconectado (${e.message}). El progreso sigue en la copia local.`));
-  }, 10000);
   setInterval(() => { if (S().engine !== 'samples' || S().output !== 'pc') recheck(); }, 15000);
 }
 const argsNoRetry = () => S().engine === 'samples' || S().output !== 'pc';
+let pianoCheck;
+function renderPianoCheck() {
+  if (!pianoCheck) return;
+  const pedal = (cc) => pianoCheck.completed.has(cc) ? '✓' : 'pendiente';
+  const status = $('#check-midi');
+  const text = `${midi.deviceName || 'Piano no detectado'} · notas pulsadas y soltadas: ${pianoCheck.pairs}/3 · derecho ${pedal(64)} · central ${pedal(66)} · izquierdo ${pedal(67)}`;
+  if (status.textContent !== text) status.textContent = text;
+}
+function endPianoCheck() {
+  pianoCheck = null;
+  $('#check-midi').textContent = '';
+  $('#check-audio').textContent = '';
+}
+$('#piano-check').addEventListener('toggle', (e) => { if (!e.currentTarget.open) endPianoCheck(); });
+$('#btn-check-midi').onclick = () => {
+  pianoCheck = { held: new Set(), pairs: 0, pressing: new Set(), completed: new Set() };
+  renderPianoCheck();
+};
+midi.addEventListener('status', renderPianoCheck);
+midi.addEventListener('disconnect', () => { pianoCheck?.held.clear(); pianoCheck?.pressing.clear(); renderPianoCheck(); });
+midi.addEventListener('raw', ({ detail: { data, input, source } }) => {
+  if (!pianoCheck || source !== 'midi') return;
+  const [status, key, value] = data, type = status & 0xf0;
+  const voice = `${input}:${status & 15}:${key}`;
+  if (type === 0x90 && value > 0) pianoCheck.held.add(voice);
+  else if (type === 0x80 || type === 0x90) {
+    if (pianoCheck.held.delete(voice)) pianoCheck.pairs = Math.min(3, pianoCheck.pairs + 1);
+  } else if (type === 0xb0 && [64, 66, 67].includes(key)) {
+    if (value >= 64) pianoCheck.pressing.add(voice);
+    else if (pianoCheck.pressing.delete(voice)) pianoCheck.completed.add(key);
+  }
+  renderPianoCheck();
+});
+$('#btn-check-audio').onclick = async (e) => {
+  const button = e.currentTarget, status = $('#check-audio');
+  button.disabled = true;
+  const visible = () => $('#settings').classList.contains('active') && $('#piano-check').open;
+  status.textContent = 'Preparando la salida…';
+  try {
+    const prepared = await applySound();
+    if (!visible()) return;
+    if (!prepared) { status.textContent = 'No se pudo preparar la salida. Comprueba el aviso de sonido y vuelve a probar.'; return; }
+    const route = sound.where === 'pc' ? sound.current === sound.pianoteq ? sound.pianoteq.info.device || 'Pianoteq' : 'la salida de Windows'
+      : sound.where === 'piano-internal' ? 'Clavinova por MIDI' : sound.pianoDevice()?.label || 'Clavinova por USB';
+    const result = await sound.play([{ t: 0, notes: [60], dur: 0.6, vel: 0.38 }]);
+    if (visible()) status.textContent = result.cancelled ? 'La nota de prueba se canceló.'
+      : `Nota enviada a ${route}. Confirma dónde la oyes; esto no mide el sonido acústico.`;
+  } catch (e) { if (visible()) status.textContent = `No se pudo enviar la nota: ${e.message}`; }
+  finally { button.disabled = false; }
+};
 $('#btn-diagnostics').onclick = async () => {
   try {
     const r = await fetch('/api/diagnostics'); if (!r.ok) throw new Error(`HTTP ${r.status}`);

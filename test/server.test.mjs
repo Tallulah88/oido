@@ -14,6 +14,39 @@ import { rng } from '../public/js/theory.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+test('auto-exit gives Edge time to send a heartbeat after a long scheduler gap, then still closes when idle', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-clock-'));
+  try {
+    const output = execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import assert from 'node:assert/strict';
+      process.argv = [process.execPath, 'server.mjs', '--port', '0', '--no-pianoteq', '--auto-exit', '--data-dir', ${JSON.stringify(dir)}];
+      let now = Date.now(), check, closing = false, bound;
+      Date.now = () => now;
+      const interval = globalThis.setInterval, log = console.log;
+      globalThis.setInterval = (fn, delay) => delay === 10000 ? (check = fn) : interval(fn, delay);
+      const started = new Promise((resolve) => { bound = resolve; });
+      console.log = (at, text, ...rest) => {
+        const match = text?.match(/^Oído at http:\\/\\/localhost:(\\d+)$/);
+        if (match) bound('http://127.0.0.1:' + match[1]);
+        if (text === 'Shutting down') closing = true;
+        log(at, text, ...rest);
+      };
+      await import('./server.mjs');
+      const url = await started;
+      const advance = (ms) => { now += ms; check(); };
+      advance(600000);
+      assert.equal(closing, false);
+      assert.equal((await fetch(url + '/api/heartbeat')).status, 200);
+      for (let i = 0; i < 9; i++) advance(10000);
+      assert.equal(closing, false);
+      advance(10000);
+      assert.equal(closing, true);
+      console.log('', 'Clock regression verified');
+    `], { cwd: root, encoding: 'utf8', timeout: 8000 });
+    assert.match(output, /Clock regression verified/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 function longTermProgress() {
   const data = normalizeProgress({}), rand = rng(825), now = 1_800_000_000_000;
   for (const [id, ex] of Object.entries(EXERCISES)) {

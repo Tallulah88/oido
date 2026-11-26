@@ -2,7 +2,7 @@
 
 Aplicación personal local para Windows y Yamaha CLP-825; código en este repositorio, datos y recursos personales fuera de Git. No existe repositorio remoto configurado.
 
-- Leer `README.md`, `docs\DECISIONS.md`, `docs\PHASE3.md` y `docs\PHASE4.md` antes de cambiar la arquitectura o afirmar resultados. Los informes anteriores son históricos, no el estado actual de todas las capacidades.
+- Leer `README.md`, `docs\DECISIONS.md`, `docs\PHASE3.md`, `docs\PHASE4.md` y `docs\PHASE5.md` según el área que se vaya a cambiar. Los informes anteriores son históricos, no el estado actual de todas las capacidades.
 - Mantener **Shigeru Kawai SK-EX Warm original**; IR solo para altavoces. Auriculares: standalone privado TOPPING ASIO. Altavoces: host VST3 propio + IR seleccionada, WASAPI compartido; muestras como alternativa explícita.
 - Las preferencias de Pianoteq contienen licencias. No imprimir, copiar a documentación ni versionar sus valores. Usar `tools\prepare-pianoteq.ps1` y modo solo lectura.
 - No adoptar, matar ni modificar procesos/canciones/configuraciones de otras aplicaciones. El servidor administra solo su standalone privado y su árbol JSONL `lib\live-host.mjs` → `tools\live-host.py`. Esperar cierre completo al cambiar de motor.
@@ -10,6 +10,7 @@ Aplicación personal local para Windows y Yamaha CLP-825; código en este reposi
 - `test\hardware.py` es opcional, usa el servidor :8765 y termina una vez el proceso privado identificado. No significa validación de tecla física ni de latencia audible.
 - `test\rendering.py` usa una biblioteca temporal; el render completo requiere cerrar Oído y conserva la biblioteca anterior.
 - Las revisiones de progreso son tokens de contenido, no enteros. Preservar borradores offline, rechazar conflictos y mantener las copias originales.
+- La caché del navegador no es un sistema multiventana: no sustituir un borrador pendiente ajeno ni anunciar una copia local si falló la escritura. El servidor sigue siendo la autoridad para las revisiones.
 - Validar cancelaciones y cambios rápidos: no puntuar preguntas interrumpidas ni permitir que una introducción/temporizador antiguo altere otra sesión.
 - Diferenciar ayuda, preparación inmediata y retención; no volver a introducir un umbral motor obligatorio como medida de dominio auditivo.
 - Preparación y evidencia deben conservar el contexto (tonalidad, modalidad, registro, longitud). Registrar exposición también si se abandona o repite una pregunta; no inventar retención del historial anterior.
@@ -20,6 +21,7 @@ Aplicación personal local para Windows y Yamaha CLP-825; código en este reposi
 - Bravura local sin modificaciones, SIL OFL: conservar `public\fonts\LICENSE.txt`. Las capacidades nuevas deben esperar a cargar la fuente o mostrar un error explícito.
 - `node tools\mutation-check.mjs` modifica solo copias temporales. `python test\soak.py` usa Web Audio real con eventos simulados: no ejecutarlo durante mediciones de endpoints ni llamarlo prueba humana de larga duración.
 - El diagnóstico MIDI real no incluye `simulate()`. Nunca usar sus timestamps, un RPC o el tamaño del búfer como latencia audible.
+- La comprobación guiada es efímera. Solo cuenta ciclos de pulsación y liberación desde la ruta de puertos MIDI; un ensayo por inyección en `_msg` comprueba integración, no que un pedal físico funciona.
 - Entornos Python y presets/estados privados del experimento `tools\live-*` están excluidos de Git. Revisar nombres de archivos antes de añadir cambios.
 - El snapshot Warm está en `%LOCALAPPDATA%\Oido\runtime\live-warm`; puede contener licencias. Verifica hash, versión y 2.297 parámetros nativos. No imprimirlo ni reconstruirlo cambiando el default del usuario automáticamente.
 - El host en vivo protege contra escritura las preferencias originales mientras está activo. Antes de abrir/editar otra instancia musical, usar muestras/auriculares o cerrar Oído y esperar su autoapagado. Un snapshot incompatible debe fallar explícitamente.

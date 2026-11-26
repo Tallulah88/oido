@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rng, pc } from '../public/js/theory.js';
-import { EXERCISES, melodies } from '../public/js/exercises.js';
+import { EXERCISES, functional, intervals, melodies } from '../public/js/exercises.js';
 import { normalizeProgress } from '../public/js/model.js';
 import { emptyExerciseState, recordAnswer, recordExposure, trialKind, evidenceSummary, masteryStatus, pickItem, DELAYED_GAP } from '../public/js/progress.js';
 import { practicePlan, practiceScope, practiceAdvice } from '../public/js/practice.js';
@@ -103,4 +103,38 @@ test('practice plans prioritise due known items without introducing unseen mater
   const restored = normalizeProgress(d);
   assert.deepEqual(normalizeProgress(restored), restored);
   assert.equal(restored.exercises.chords.trials.length, 1);
+});
+
+test('daily practice reaches every active skill even while review and weak skills stay pinned', () => {
+  const d = normalizeProgress({}), start = 1_800_000_000_000, day = 86_400_000;
+  for (const [id, at] of [['functional', start - 4 * day], ['reading', start - 3 * day]]) {
+    recordAnswer(d.exercises[id], { item: EXERCISES[id].levels[0].items[0], ok: false, now: at, scope: practiceScope(id, d.settings) });
+  }
+  const third = new Set();
+  for (let i = 0; i < 4; i++) {
+    const now = start + i * day, plan = practicePlan(d, now);
+    assert.deepEqual(plan.slice(0, 2).map((b) => b.id), ['functional', 'reading']);
+    third.add(plan[2].id);
+    for (const { id } of plan) recordAnswer(d.exercises[id], {
+      item: EXERCISES[id].levels[0].items[0], ok: true, assisted: true, scope: practiceScope(id, d.settings), now,
+    });
+  }
+  assert.deepEqual(third, new Set(['intervals', 'chords', 'melodies', 'rhythm']));
+  d.settings.intervalMode = 'harmonic';
+  assert.equal(practicePlan(d, start + 5 * day)[2].id, 'intervals');
+});
+
+test('wide tonal questions distinguish registers and harmonic unison preserves an exact reference', () => {
+  const newQuestion = (draw) => functional.newQuestion({ settings: { fixedKey: 'C', range: 'wide', exactOctave: true },
+    rand: () => draw, session: {}, pick: () => 7 });
+  const low = newQuestion(0), high = newQuestion(0.9);
+  assert.equal(high.target - low.target, 24);
+  assert.notEqual(high.variant, low.variant);
+  assert.equal(functional.evaluate(low, high.target).ok, false);
+  assert.match(functional.answerText(low, high.target, 'es'), /grado es correcto.*otra octava/);
+  const q = intervals.newQuestion({ settings: { intervalMode: 'harmonic' }, rand: () => 0.5, items: [0, 7], pick: () => 0 });
+  assert.deepEqual(intervals.questionScript(q).events[0].notes, [q.anchor]);
+  assert.equal(intervals.evaluate(q, q.anchor).ok, true);
+  assert.equal(intervals.evaluate(q, q.anchor + 12).ok, false);
+  assert.match(q.prompt, /unísono/);
 });

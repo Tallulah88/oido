@@ -9,7 +9,7 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 | Ejercicio | Práctica y respuesta |
 |---|---|
 | **Notas en una tonalidad** | Una cadencia fija el contexto; identifica y toca el grado. La resolución a la tónica refuerza su función. Se acepta cualquier octava, salvo que actives «octava exacta». |
-| **Intervalos al piano** | Reproduce la segunda nota desde una referencia indicada, **en su octava exacta**. Raíces variables; intervalos ascendentes, descendentes o simultáneos. |
+| **Intervalos al piano** | Reproduce la segunda nota (la más aguda si suenan juntas), **en su octava exacta**. En un unísono, toca la referencia. Repetir vuelve a tocar las dos notas. |
 | **Acordes e inversiones** | De tríadas mayores/menores a disminuidas/aumentadas y séptimas mayor, menor, dominante y semidisminuida. Aprende cada componente antes del acorde completo. Mantén sus **tres o cuatro clases de nota** un instante: duplicar una octava no añade otra clase. «Con inversiones» varía lo escuchado; exigir el bajo exacto es opcional. |
 | **Memoria de melodías** | Escucha toda una frase de 3–5 notas antes de responder. Reproduce las alturas en orden y en la misma octava; la primera nota sirve de referencia. Las frases, tonalidades y direcciones cambian. Se identifica la primera nota equivocada; **el ritmo no se puntúa**. |
 | **Partitura y piano** | Referencias, líneas/espacios, líneas adicionales y frases originales de tres notas. Claves de sol, fa o ambas alternadas; octava y orden exactos, ritmo libre. **La pregunta no reproduce la respuesta**, tampoco después del primer error. Una pista sonora explícita cuenta como ayuda. |
@@ -18,13 +18,13 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 
 **Aprender / recordar** ofrece explicaciones, modelo sonoro y, en lectura, ritmo y acordes, práctica interactiva sin puntuación. Puedes probar desde el piano o el teclado de la explicación y continuar cuando lo comprendas. En lectura se enseñan referencias y distancias, no una posición fija de la mano.
 
-Solo el primer intento de cada pregunta modifica la puntuación; tras tres errores se muestra la respuesta para que la reproduzcas. Repetir, pausar o reanudar marca la pregunta como asistida.
+Solo el primer intento de cada pregunta modifica la puntuación; tras tres errores se muestra la respuesta para que la reproduzcas. Una pregunta repetida o reanudada antes de responder cuenta como asistida. Si ya estaba puntuada al pausar, conserva su resultado.
 
 La preparación para subir de nivel exige ≥90 % de aciertos **sin ayuda**, en una ventana de `max(20, 5 × elementos)`, y al menos tres respuestas por elemento con ≥80 % de acierto. Se separan los contextos: acertar intervalos ascendentes no acredita los armónicos, ni una tonalidad fija otra diferente. No hay límite obligatorio de cuatro segundos: buscar una tecla no es lo mismo que reconocer un sonido. Los tiempos se muestran como orientación, no como una prueba auditiva pura.
 
 Las preguntas combinan dificultades recientes, variedad y repasos programados. El espaciado es una heurística de 1, 3, 7… hasta 30 días; los fallos vuelven antes y la ayuda no amplía el intervalo. **Preparación inmediata no significa retención a largo plazo.** Practica unos minutos en días distintos; alterna ejercicios y revisa las estadísticas por nivel, no solo el porcentaje global.
 
-**Tu práctica de hoy** organiza tres bloques de seis preguntas: recuperar elementos conocidos, trabajar una dificultad —o conectar lectura y teclado al empezar— y alternar aplicación melódica/rítmica. El pedal central desde Inicio la pone en marcha y continúa entre bloques. No es un currículo obligatorio: siguen disponibles los ejercicios individuales. Los bloques de repaso no introducen elementos nuevos ni suben de nivel.
+**Tu práctica de hoy** organiza tres bloques de seis preguntas: atender el repaso más atrasado si lo hay, trabajar una dificultad —o conectar lectura y teclado al empezar— y recuperar una de las seis habilidades menos practicadas recientemente en su contexto actual. El pedal central desde Inicio la pone en marcha y continúa entre bloques. Nota absoluta sigue siendo opcional. El repaso no introduce elementos nuevos; cuando estés listo para subir de nivel, practica el ejercicio por separado.
 
 **Probar otra tonalidad** comprueba los grados ya disponibles en raíces cambiantes sin alterar tu tonalidad habitual ni subir automáticamente el nivel. En acordes, **reproducir también la inversión** exige la misma clase de nota en el bajo, aunque se permiten otras octavas; por defecto continúa desactivado.
 
@@ -38,7 +38,7 @@ En ritmo se distinguen cantidad de ataques, tempo medio y subdivisión. El prime
 
 | Acción | PC | Piano, con controles de pedal activados |
 |---|---|---|
-| Repetir la respuesta sonora | `Espacio` | Pedal izquierdo |
+| Repetir el modelo (solo la entrada en ritmo por lectura) | `Espacio` | Pedal izquierdo |
 | Repetir con referencia/cadencia | `Mayús + Espacio` | Toque breve del pedal central |
 | Mostrar respuesta | `Enter` | Mantener central 0,8 s |
 | Iniciar práctica del día, avanzar introducción/resumen o continuar | `Enter` donde corresponda | Pedal central |
@@ -62,7 +62,7 @@ La monitorización corregida por altavoces está desactivada inicialmente. Para 
 
 Si Pianoteq falla, se intenta usar las muestras y se pausa la pregunta sin puntuarla. Puedes reanudarla con `P` o el pedal central. La recuperación del motor se intenta en segundo plano; el retorno al directo se hace al reanudar o entre preguntas, no cambiando el timbre a mitad de una.
 
-Si el piano se desconecta, se intenta redetectarlo y la práctica se pausa. No se da por contestada la pregunta. Los mensajes de la cabecera distinguen problemas de MIDI, sonido y guardado.
+Si el piano se desconecta o la ventana deja de estar visible, se pausa la pregunta. Reanuda con `P` o el pedal central; la aplicación vuelve a comprobar el sonido. Una toma rítmica interrumpida no puntúa. Los mensajes de la cabecera distinguen problemas de MIDI, sonido y guardado.
 
 ### Correcciones de sala
 
@@ -74,15 +74,17 @@ Si faltan etiquetas de audio, pulsa **Buscar**. El permiso de micrófono permite
 
 El progreso está en `data\progress.json`; se escribe mediante archivo temporal, sincronización y renombrado. La petición de guardado admite hasta 4 MB para conservar contextos y años de sesiones; un exceso falla explícitamente sin reemplazar lo guardado. Se mantienen 30 copias diarias en `data\backups`. Un JSON dañado se conserva como `.damaged-…` y se intenta recuperar una copia válida. Los originales que necesitan reparación de formato se conservan también en `backups`.
 
-Las escrituras comprueban una versión basada en el contenido del archivo. Una ventana antigua no puede pisar lo guardado por otra; se detectan también cambios externos y reinicios del servidor. Si falla la red, queda una copia pendiente en el perfil del navegador y se reintenta.
+Las escrituras comprueban una versión basada en el contenido del archivo. Una ventana antigua no puede pisar lo guardado por otra; se detectan también cambios externos y reinicios del servidor. Si el servidor falla, se reintenta desde el borrador local, si pudo guardarse. Si el navegador no deja escribirlo o ya hay un borrador de otra ventana, Oído lo avisa: **exporta el progreso de esa ventana antes de cerrarla**. Practica preferiblemente en una sola ventana.
 
 **Conflicto:** en Ajustes, **Exportar copia local y cargar el servidor** descarga tu copia antes de volver al archivo guardado. No fusiona automáticamente historiales ni sobrescribe el servidor. Si la carga falla, la copia local se mantiene. Para restauraciones manuales, cierra primero Oído y conserva ambos archivos.
 
 No borres el perfil dedicado de Edge mientras haya cambios pendientes. Las copias locales y diarias no sustituyen una copia de seguridad del disco.
 
-Para probar una versión anterior, usa otro checkout y otro directorio de datos, con una copia compatible. **No abras el progreso formato 4 con código antiguo ni restaures una copia anterior encima del avance actual.** El informe de esta fase explica la migración y sus límites.
+Para probar una versión anterior, usa otro checkout y otro directorio de datos, con una copia compatible. **No abras el progreso formato 4 con código antiguo ni restaures una copia anterior encima del avance actual.** Esta fase no cambia el formato.
 
 ## Diagnóstico y límites de lo comprobado
+
+En **Ajustes → Diagnóstico → Comprobar piano, pedales y sonido**, pulsa **Empezar / reiniciar**, toca y suelta tres notas y pisa y suelta cada pedal. Después, con el volumen físico bajo, pulsa **Enviar nota suave** y confirma por dónde la oyes. Esta comprobación no puntúa, no graba, no modifica ajustes y se borra al salir.
 
 **Ver diagnóstico** muestra motor, salida efectiva, estado del contexto de audio y versión de progreso. Incluye contadores y los últimos 20 mensajes recibidos de puertos MIDI reales: las simulaciones no incrementan esos contadores. Los tiempos son de recepción en el navegador, no de ataque acústico. Los registros habituales están en `data\server.log` y `data\server.log.err`.
 
@@ -104,7 +106,7 @@ python test\e2e.py
 `npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado.
 
 ```powershell
-# Introduce once defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
+# Introduce defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
 node tools\mutation-check.mjs
 # Miles de eventos y monitorización en Web Audio real; progreso/perfil aislados.
 python test\soak.py
@@ -126,7 +128,7 @@ tools\live-env\Scripts\python.exe tools\live-probe.py
 tools\live-env\Scripts\python.exe test\live-integration.py --seconds 120
 ```
 
-El último comando usa progreso temporal y conserva el real. Si el piano no está disponible, no acredita USB; `--allow-missing-piano` solo permite comprobar el rechazo y la recuperación sin presentar esa prueba como salida exitosa. Los experimentos sobrescriben sus informes en `test\out`: conserva los anteriores cuando necesites compararlos.
+El último comando usa progreso temporal y conserva el real. Si el piano no está disponible, no acredita USB; `--allow-missing-piano` solo permite comprobar el rechazo y la recuperación sin presentar esa prueba como salida exitosa. Puedes usar `--output test\out\mi-medición.json` para preservar un informe previo.
 
 Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env` y `tools\live-env\Scripts\python.exe -m pip install -r tools\live-requirements.txt`. El estado Warm privado está en `%LOCALAPPDATA%\Oido\runtime\live-warm`; no se incluye en Git porque puede contener licencias. Si falta o se actualiza Pianoteq, consulta [`tools/live-README.md`](tools/live-README.md) para verificar/recrear el snapshot. El bootstrap sin snapshot necesita el default Warm original disponible; no lo cambia automáticamente ni ignora un estado incompatible.
 
@@ -134,4 +136,4 @@ La prueba de render requiere `mido`, `numpy` y `soundfile`, ya instalados. Para 
 
 La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios; `musical.js` contiene lectura/ritmo y `notation.js` el grabado limitado. La fuente musical local Bravura está distribuida sin modificaciones bajo SIL OFL, junto a su licencia en `public\fonts`; no se descarga al practicar. El repositorio Git **local** conserva la versión anterior y esta fase; no incluye datos, muestras, IR ni preferencias/licencias personales. No se ha publicado nada.
 
-Consulta [`docs/PHASE4.md`](docs/PHASE4.md) para las capacidades nuevas, investigación, pruebas y protocolo físico. [`docs/DECISIONS.md`](docs/DECISIONS.md) y [`docs/PHASE3.md`](docs/PHASE3.md) conservan las decisiones y medidas de las fases anteriores; `AGENTS.md` orienta la continuación.
+Consulta [`docs/PHASE5.md`](docs/PHASE5.md) para la consolidación y el protocolo físico actual. [`docs/PHASE4.md`](docs/PHASE4.md) documenta la ampliación musical; [`docs/DECISIONS.md`](docs/DECISIONS.md) y [`docs/PHASE3.md`](docs/PHASE3.md), las decisiones de sonido. `AGENTS.md` orienta la continuación.

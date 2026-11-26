@@ -226,12 +226,13 @@ export class LiveEngine extends PianoteqEngine {
 }
 
 export class MidiOutEngine {
-  constructor(output) { this.output = output; this.on = new Set(); }
+  constructor(output) { this.output = output; this.on = new Set(); this.screen = new Set(); }
   get ready() { return !!this.output && this.output.state === 'connected'; }
   set volume(_) {}
   async resume() {}
   get outputLatency() { return 0; }
   play(events) {
+    if (!this.ready) throw new Error('El Clavinova dejó de estar disponible por MIDI');
     let end = 0;
     const t0 = performance.now() + 30;
     for (const { ms, bytes } of schedule(events)) {
@@ -241,11 +242,21 @@ export class MidiOutEngine {
     }
     return { endsIn: end + 0.03, targetLead: 0.03 };
   }
-  stopAll() {
-    if (this.output.state !== 'connected') { this.on.clear(); return; }
+  live(bytes) {
+    if (!this.ready) return;
+    this.output.send(bytes);
+    if (bytes[0] === 0x9f) this.screen.add(bytes[1]);
+    else this.screen.delete(bytes[1]);
+  }
+  stopAll(all = true) {
+    if (!this.ready) { this.on.clear(); this.screen.clear(); return; }
     this.output.clear();
     for (const n of this.on) this.output.send([0x81, n, 0]);
     this.output.send([0xb1, 64, 0, 0xb1, 120, 0]);
     this.on.clear();
+    if (all) {
+      for (const n of this.screen) this.output.send([0x8f, n, 0]);
+      this.screen.clear();
+    }
   }
 }

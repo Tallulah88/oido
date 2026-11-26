@@ -43,7 +43,7 @@ def process_memory(pid):
         kernel.CloseHandle(handle)
 
 
-def run(seconds, allow_missing=False):
+def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integration.json"):
     prefs = Path(os.environ["APPDATA"]) / "Modartt" / "Pianoteq93.prefs"
     original = hashlib.sha256(prefs.read_bytes()).digest()
     progress_file = ROOT / "data" / "progress.json"
@@ -59,7 +59,7 @@ def run(seconds, allow_missing=False):
         report["preferencesUnchanged"] = hashlib.sha256(prefs.read_bytes()).digest() == original
         report["realProgressUnchanged"] = (progress_file.read_bytes() if progress_file.exists() else None) == original_progress
         assert report["preferencesUnchanged"] and report["realProgressUnchanged"]
-        (ROOT / "test" / "out" / "live-integration.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        output.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps({"nodeVstUsb": report.get("nodeVstUsb", True), "seconds": seconds,
             "endpoint": report.get("endpoint"), "unverifiedReason": report.get("unverifiedReason"),
             "restoredNativeHeadphones": True, "preferencesUnchanged": True, "realProgressUnchanged": True}))
@@ -185,5 +185,7 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=int, default=30, choices=range(10, 121))
     parser.add_argument("--allow-missing-piano", action="store_true",
                         help="Verify startup/failure recovery only if the physical endpoint is absent; do not claim USB output")
+    parser.add_argument("--output", type=Path, default=ROOT / "test" / "out" / "live-integration.json",
+                        help="Write results separately from earlier measurements")
     args = parser.parse_args()
-    run(args.seconds, args.allow_missing_piano)
+    run(args.seconds, args.allow_missing_piano, args.output)

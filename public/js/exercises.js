@@ -44,7 +44,8 @@ export const functional = {
     // octave placement: narrow = the octave above the tonic; wide = from tonic-12 to tonic+23
     const octaves = settings.range === 'wide' ? [-12, 0, 12] : [0];
     const target = session.tonic + item + octaves[Math.floor(rand() * octaves.length)];
-    return { item, target, tonic: session.tonic, key: session.key, keyChanged: session.keyChanged, exact: !!settings.exactOctave };
+    return { item, target, tonic: session.tonic, key: session.key, keyChanged: session.keyChanged, exact: !!settings.exactOctave,
+      variant: settings.range === 'wide' ? `${session.tonic}:${target}` : session.tonic };
   },
   evaluate(q, midi) {
     const answer = pc(midi - q.tonic);
@@ -68,8 +69,12 @@ export const functional = {
     return [...this.contextScript(q), ev(2.9, q.target, 1.0), ev(4.2, q.target, 1.0),
       ...this.resolutionScript(q).map((e) => ({ ...e, t: e.t + 5.4 }))];
   },
-  describe(q, sys) { return `${DEGREES[q.item]} · ${noteName(q.target, sys)}`; },
-  answerText(q, midi, sys) { return `${DEGREES[pc(midi - q.tonic)]} (${noteName(midi, sys)})`; },
+  describe(q, sys) { return `${DEGREES[q.item]} · ${noteName(q.target, sys, q.exact)}`; },
+  answerText(q, midi, sys) {
+    const degree = pc(midi - q.tonic);
+    if (q.exact && degree === q.item) return 'El grado es correcto; busca la misma altura en otra octava.';
+    return `${DEGREES[degree]} (${noteName(midi, sys, q.exact)})`;
+  },
   contextText(q, sys) { return `Tonalidad: ${pcName(q.tonic, sys)} mayor`; },
   hasContext: true,
 };
@@ -109,8 +114,10 @@ export const absolute = {
   washScript(rand) {
     return Array.from({ length: 6 }, (_, i) => ev(i * 0.07, 50 + Math.floor(rand() * 30), 0.25, 0.35));
   },
-  describe(q, sys) { return noteName(q.target, sys); },
-  answerText(q, midi, sys) { return noteName(midi, sys); },
+  describe(q, sys) { return noteName(q.target, sys, q.exact); },
+  answerText(q, midi, sys) {
+    return q.exact && pc(midi) === q.item ? 'El nombre es correcto; busca la misma altura en otra octava.' : noteName(midi, sys, q.exact);
+  },
   contextText() { return ''; },
   hasContext: false,
 };
@@ -127,7 +134,9 @@ export const intervals = {
     const item = ctx.pick(ctx.items);
     const anchor = 55 + Math.floor(ctx.rand() * 12);
     const direction = ctx.settings.intervalMode === 'descending' ? -1 : 1;
-    return { item, anchor, target: anchor + direction * item, direction, mode: ctx.settings.intervalMode };
+    return { item, anchor, target: anchor + direction * item, direction, mode: ctx.settings.intervalMode,
+      prompt: ctx.settings.intervalMode === 'harmonic' ? `Toca la nota más aguda en su octava exacta${ctx.items.includes(0) ? ' (si oyes un unísono, toca la referencia)' : ''}`
+        : 'Toca la segunda nota, en su octava exacta' };
   },
   evaluate(q, midi) { const answer = (midi - q.anchor) * q.direction; return { ok: answer === q.item, answer }; },
   questionScript(q) {
@@ -135,13 +144,16 @@ export const intervals = {
       ? { events: [ev(0, [...new Set([q.anchor, q.target])], 1.5, 0.85)], targetAt: 0 }
       : { events: [ev(0, q.anchor, 0.8, 0.85), ev(1.0, q.target, 1.3, 0.85)], targetAt: 1.0 };
   },
-  introScript(item) { return [ev(0, 60, 0.8), ev(1, 60 + item, 1.2), ev(2.5, [60, 60 + item], 1.2, 0.7)]; },
+  introScript(item, { settings } = {}) {
+    const q = { anchor: 60, target: 60 + (settings?.intervalMode === 'descending' ? -item : item), mode: settings?.intervalMode };
+    return this.questionScript(q).events;
+  },
   resolutionScript() { return []; },
   describe(q, sys) { return `${INTERVALS[q.item]} · ${noteName(q.target, sys, true)}`; },
   answerText(q, midi, sys) { return `${noteName(midi, sys, true)} · ${this.itemLabel((midi - q.anchor) * q.direction)}`; },
   contextText(q, sys) { return `Referencia: ${noteName(q.anchor, sys, true)} · ${q.direction < 0 ? 'descendente' : q.mode === 'harmonic' ? 'simultáneo' : 'ascendente'}`; },
   prompt: 'Toca la segunda nota, en su octava exacta',
-  introText: 'Escucha la distancia desde la referencia y después toca la segunda nota en la misma octava.',
+  introText: 'Escucha la distancia desde la referencia. Toca la nota objetivo a la altura que oíste, incluso si cae en una octava distinta de la referencia.',
   hasContext: false,
 };
 

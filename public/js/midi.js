@@ -1,5 +1,5 @@
 // MIDI input/output manager (Web MIDI). Listens to every input; handles hot-plug (piano auto power-off).
-// Emits: 'status', 'noteon' {note, vel, time}, 'noteoff' {note}, 'pedal' {cc, down}, 'raw' {data} (notes + CCs, for monitoring)
+// Raw input and voice identifiers are emitted only for messages from MIDI ports.
 
 export class Midi extends EventTarget {
   constructor() {
@@ -31,7 +31,7 @@ export class Midi extends EventTarget {
     for (const i of lost) {
       i.onmidimessage = null;
       for (const [key, note] of this.held) if (key.startsWith(`${i.id}:`)) {
-        this._emit('noteoff', { note, source: 'midi', input: i.id }); this.held.delete(key);
+        this._emit('noteoff', { note, source: 'midi', voice: key }); this.held.delete(key);
       }
       for (const key of this.pedals.keys()) if (key.startsWith(`${i.id}:`)) this.pedals.delete(key);
     }
@@ -63,12 +63,15 @@ export class Midi extends EventTarget {
     const key = `${input.id}:${st & 15}:${d1}`;
     if (type === 0x80 || type === 0x90 || type === 0xb0) this._emit('raw', { data: [st, d1, d2], source: 'midi', input: input.id });
     if (type === 0x90 && d2 > 0) {
-      if (!this.held.has(key)) this._emit('noteon', { note: d1, vel: d2, time: timeStamp, source: 'midi', input: input.id });
+      if (!this.held.has(key)) this._emit('noteon', { note: d1, vel: d2, time: timeStamp, source: 'midi', voice: key });
       this.held.set(key, d1);
     } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
-      this.held.delete(key); this._emit('noteoff', { note: d1, source: 'midi', input: input.id });
-    }
-    else if (type === 0xb0 && [64, 66, 67].includes(d1)) {
+      if (this.held.delete(key)) this._emit('noteoff', { note: d1, source: 'midi', voice: key });
+    } else if (type === 0xb0 && (d1 === 120 || d1 === 123)) {
+      for (const [voice, note] of this.held) if (voice.startsWith(`${input.id}:${st & 15}:`)) {
+        this.held.delete(voice); this._emit('noteoff', { note, source: 'midi', voice });
+      }
+    } else if (type === 0xb0 && [64, 66, 67].includes(d1)) {
       const down = d2 >= 64;
       if (down !== !!this.pedals.get(key)) { this.pedals.set(key, down); this._emit('pedal', { cc: d1, down }); }
     }

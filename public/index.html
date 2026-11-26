@@ -36,9 +36,10 @@
         <p class="muted" id="today-line"></p>
       </div>
       <div id="practice-plan" class="practice-plan"></div>
+      <p id="home-plan-note" class="status-notice hidden" role="status"></p>
       <div id="cards" class="cards"></div>
       <div id="midi-help" class="notice hidden"></div>
-      <p class="muted small tips">Atajos: <kbd>Espacio</kbd> repetir nota · <kbd>⇧ Espacio</kbd> repetir cadencia · <kbd>Enter</kbd> no lo sé / continuar · <kbd>Esc</kbd> salir.
+      <p class="muted small tips">Atajos: <kbd>Espacio</kbd> repetir · <kbd>⇧ Espacio</kbd> repetir con cadencia · <kbd>Enter</kbd> no lo sé / continuar · <kbd>Esc</kbd> salir.
         En el piano: <b>pedal izquierdo</b> repite; <b>central</b> inicia o continúa, repite la cadencia con un toque y revela la respuesta al mantenerlo 0,8 s. El derecho mantiene su función musical.</p>
     </section>
 
@@ -155,6 +156,15 @@
         <button id="btn-load-server">Exportar copia local y cargar el servidor</button>
         <p class="muted small">Para resolver un conflicto: descarga primero esta copia y vuelve al archivo guardado. No se fusionan automáticamente historiales de dos ventanas.</p>
         <h3>Diagnóstico</h3>
+        <details id="piano-check">
+          <summary>Comprobar piano, pedales y sonido</summary>
+          <p>Enciende el Clavinova y conecta el USB. Pulsa «Empezar»; toca y suelta tres notas y cada pedal. El teclado de pantalla no cuenta.</p>
+          <button type="button" id="btn-check-midi">Empezar / reiniciar</button>
+          <p id="check-midi" class="small" role="status"></p>
+          <p>Con el volumen bajo, envía una nota para comprobar que la oyes por la salida elegida. No se graba audio ni se guarda esta prueba.</p>
+          <button type="button" id="btn-check-audio">Enviar nota suave</button>
+          <p id="check-audio" class="small" role="status"></p>
+        </details>
         <p class="muted small">El búfer de Pianoteq no es la latencia total. Los tiempos del navegador son estimaciones del controlador, no mediciones acústicas.</p>
         <button id="btn-diagnostics">Ver diagnóstico</button>
         <pre id="diagnostics"></pre>

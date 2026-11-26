@@ -16,28 +16,36 @@ export function practiceScope(id, settings, level = 0) {
 
 export const practiceItems = (ex, settings, level) => ex.itemsFor?.(settings, level) ?? ex.levels[level].items;
 
+export function dueItems(state, items, scope, now = Date.now()) {
+  return items.filter((item) => {
+    const history = itemHistory(state, item, scope);
+    return history?.independentN && history.due && history.due <= now;
+  });
+}
+
 /** Small blocks avoid switching tasks on every note or turning a recommendation into a compulsory curriculum. */
 export function practicePlan(data, now = Date.now()) {
-  const ids = ['functional', 'intervals', 'chords', 'melodies', 'reading', 'rhythm'].filter((id) => EXERCISES[id]);
+  const ids = ['functional', 'intervals', 'chords', 'melodies', 'reading', 'rhythm'];
   const candidates = ids.map((id) => {
     const state = data.exercises[id], items = practiceItems(EXERCISES[id], data.settings, state.level);
     const scope = practiceScope(id, data.settings, state.level);
-    const due = items.filter((it) => itemHistory(state, it, scope)?.independentN && itemHistory(state, it, scope).due <= now);
+    const due = dueItems(state, items, scope, now);
     const known = items.filter((it) => itemHistory(state, it, scope)?.independentN);
     const accuracy = known.length ? known.reduce((sum, it) => sum + itemAccuracy(state, it, scope), 0) / known.length : 1;
-    return { id, due: due.length, known: known.length, accuracy };
+    const last = state.trials.findLast((trial) => trial.scope === scope)?.at ?? 0;
+    return { id, due: due.length, oldestDue: Math.min(...due.map((it) => itemHistory(state, it, scope).due)), known: known.length, accuracy, last };
   });
-  const review = [...candidates].filter((c) => c.due).sort((a, b) => b.due - a.due || a.accuracy - b.accuracy)[0];
+  const review = candidates.filter((c) => c.due).sort((a, b) => a.oldestDue - b.oldestDue || b.due - a.due || a.accuracy - b.accuracy)[0];
   const first = review?.id ?? 'functional';
-  const weak = candidates.filter((c) => c.id !== first && c.known).sort((a, b) => a.accuracy - b.accuracy)[0];
-  const second = weak?.id ?? (first === 'reading' ? 'intervals' : EXERCISES.reading ? 'reading' : 'intervals');
-  const day = new Date(now).getDate();
-  const transfer = day % 2 ? ['melodies', 'rhythm'] : ['rhythm', 'melodies'];
-  const third = [...transfer, 'chords', 'functional', 'intervals'].find((id) => EXERCISES[id] && ![first, second].includes(id));
-  return [...new Set([first, second, third])].map((id, i) => ({ id, count: 6,
+  const weak = candidates.filter((c) => c.id !== first && c.known && c.accuracy < 0.8).sort((a, b) => a.accuracy - b.accuracy || a.last - b.last)[0];
+  const second = weak?.id ?? (first === 'reading' ? 'intervals' : 'reading');
+  const rotation = ['melodies', 'rhythm', 'intervals', 'chords', 'reading', 'functional'];
+  const third = candidates.filter((c) => ![first, second].includes(c.id))
+    .sort((a, b) => a.last - b.last || rotation.indexOf(a.id) - rotation.indexOf(b.id))[0].id;
+  return [first, second, third].map((id, i) => ({ id, count: 6,
     review: i === 0 && !!review, reason: i === 0 && review ? 'Recuperar lo aprendido antes de estudiar'
       : i === 1 && weak ? 'Trabajar una dificultad reciente' : id === 'melodies' ? 'Llevar el oído a frases musicales'
-      : id === 'reading' ? 'Conectar partitura y teclado' : id === 'rhythm' ? 'Conservar el pulso y las subdivisiones' : 'Variar la práctica' }));
+      : id === 'reading' ? 'Conectar partitura y teclado' : id === 'rhythm' ? 'Conservar el pulso y las subdivisiones' : 'Recuperar una habilidad menos reciente' }));
 }
 
 export function practiceAdvice(state, scope) {

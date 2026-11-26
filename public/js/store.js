@@ -7,14 +7,48 @@ export class ProgressStore {
   }
   report(message) { this.status = message; this.notify(message); }
   cache() {
-    try { localStorage.setItem('oido-progress', JSON.stringify({ data: this.data, revision: this.revision, dirty: !!(this.pending || this.inFlight), conflict: this.conflict })); }
-    catch { this.report('No se pudo guardar una copia en el navegador. Se intentará guardar en el servidor.'); }
+    if (!this.data) return false;
+    try {
+      const current = localStorage.getItem('oido-progress');
+      if (current !== this.cacheSnapshot && current != null) {
+        let latest;
+        try { latest = JSON.parse(current); } catch { /* A damaged entry cannot protect a draft. */ }
+        if (latest?.dirty) {
+          this.draftBlocked = true;
+          return false;
+        }
+      }
+      const value = JSON.stringify({ data: this.data, revision: this.revision, dirty: !!(this.pending || this.inFlight), conflict: this.conflict });
+      localStorage.setItem('oido-progress', value);
+      this.cacheSnapshot = value;
+      this.draftBlocked = false;
+      return true;
+    } catch { this.draftBlocked = false; return false; }
+  }
+  pendingMessage() {
+    if (this.draftBlocked) return 'Otra ventana conserva una copia pendiente. Los cambios de esta ventana no tienen copia local: exporta el progreso en Ajustes antes de cerrarla.';
+    return this.draftSaved ? 'La copia local está pendiente de guardar.'
+      : 'No hay una copia local actualizada: exporta el progreso en Ajustes antes de cerrar.';
+  }
+  disconnected(error) {
+    this.offline = true;
+    this.report(`Servidor desconectado (${error.message}). ${this.pending || this.inFlight ? this.pendingMessage() : 'No hay cambios pendientes en esta ventana.'}`);
+  }
+  reconnected() {
+    if (!this.offline) return;
+    this.offline = false;
+    if (this.conflict) this.report(`El archivo cambió. ${this.pendingMessage()} Resuelve el conflicto en Ajustes.`);
+    else if (!this.pending && !this.inFlight) this.report('');
   }
   async load() {
     let cached;
-    try { cached = JSON.parse(localStorage.getItem('oido-progress')); } catch { /* Invalid cache cannot replace the server file. */ }
     try {
-      const r = await fetch('/api/progress');
+      this.cacheSnapshot = localStorage.getItem('oido-progress');
+      cached = JSON.parse(this.cacheSnapshot);
+      this.draftSaved = !!cached?.dirty;
+    } catch { /* Invalid cache cannot replace the server file. */ }
+    try {
+      const r = await fetch('/api/progress', { signal: AbortSignal.timeout(7000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       this.data = normalizeProgress(await r.json() ?? {});
       this.revision = r.headers.get('ETag')?.replaceAll('"', '') ?? '0';
@@ -33,14 +67,16 @@ export class ProgressStore {
       this.revision = cached?.revision ?? '0';
       this.conflict = !!cached?.conflict;
       if (cached?.dirty) this.pending = JSON.stringify(this.data);
+      this.offline = true;
       this.report(this.conflict
         ? `Servidor no disponible (${e.message}). La copia local sigue en conflicto y protegida; resuélvelo en Ajustes cuando vuelva el servidor.`
-        : `Servidor no disponible (${e.message}). Progreso local; el guardado se reintentará.`);
+        : `Servidor no disponible (${e.message}). ${this.pending ? 'Se abrió el borrador local; se reintentará guardar.' : 'No se pudo confirmar el progreso del servidor.'}`);
     }
   }
   save(now = false) {
     this.pending = JSON.stringify(this.data);
-    this.cache();
+    this.draftSaved = this.cache();
+    if (!this.draftSaved || this.offline || this.conflict) this.report(this.pendingMessage());
     clearTimeout(this.timer);
     if (now) return this.flush();
     this.timer = setTimeout(() => this.flush(), 500);
@@ -52,27 +88,27 @@ export class ProgressStore {
         const body = this.pending; this.pending = null; this.inFlight = body;
         try {
           const r = await fetch('/api/progress', {
-            method: 'PUT', body, headers: { 'Content-Type': 'application/json', 'If-Match': `"${this.revision}"` },
+            method: 'PUT', body, signal: AbortSignal.timeout(7000), headers: { 'Content-Type': 'application/json', 'If-Match': `"${this.revision}"` },
           });
           if (r.status === 409) {
             this.conflict = true;
             this.pending ??= body;
             this.inFlight = null;
-            this.report('El archivo cambió en otra ventana o fuera de Oído. Esta copia queda protegida: en Ajustes puedes exportarla y cargar el archivo del servidor. No se sobrescribirá.');
-            this.cache();
+            this.draftSaved = this.cache();
+            this.report(`El archivo cambió en otra ventana o fuera de Oído. ${this.pendingMessage()} En Ajustes puedes exportar esta versión y cargar el archivo del servidor.`);
             break;
           }
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const saved = await r.json();
           this.revision = String(saved.revision ?? this.revision);
           this.inFlight = null;
-          this.cache();
+          this.draftSaved = this.cache();
           this.report('');
         } catch (e) {
           this.pending ??= body;
           this.inFlight = null;
-          this.cache();
-          this.report(`No se pudo guardar en disco (${e.message}). La copia local está pendiente; se reintentará.`);
+          this.draftSaved = this.cache();
+          this.report(`No se pudo guardar en disco (${e.message}). ${this.pendingMessage()} Se reintentará.`);
           break;
         }
       }
@@ -82,7 +118,7 @@ export class ProgressStore {
   async loadServer() {
     await this.busy;
     const snapshot = JSON.stringify(this.data);
-    const r = await fetch('/api/progress');
+    const r = await fetch('/api/progress', { signal: AbortSignal.timeout(7000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = normalizeProgress(await r.json() ?? {});
     if (JSON.stringify(this.data) !== snapshot) throw new Error('Se hicieron nuevos cambios durante la carga. La copia local sigue protegida; vuelve a exportarla.');
@@ -90,6 +126,6 @@ export class ProgressStore {
     this.pending = null; this.conflict = false; clearTimeout(this.timer);
     const notice = r.headers.get('X-Oido-Notice');
     this.report(notice ? decodeURIComponent(notice) : '');
-    this.cache();
+    this.draftSaved = this.cache();
   }
 }

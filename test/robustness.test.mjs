@@ -93,6 +93,20 @@ test('native MIDI schedules overlapping notes with timestamps and safely forgets
   assert.equal(engine.on.size, 0);
 });
 
+test('native MIDI keeps a virtual note held across script cancellation and releases it on panic', () => {
+  const sent = [];
+  const output = { state: 'connected', send: (bytes) => sent.push(bytes), clear() {} };
+  const engine = new MidiOutEngine(output);
+  engine.live([0x9f, 60, 97]);
+  engine.play([{ t: 0, notes: [60], dur: 1 }]);
+  engine.stopAll(false);
+  assert.ok(sent.some(([st, n]) => st === 0x81 && n === 60));
+  assert.ok(!sent.some(([st]) => st === 0x8f));
+  engine.stopAll();
+  assert.equal(sent.filter(([st, n]) => st === 0x8f && n === 60).length, 1);
+  assert.equal(engine.screen.size, 0);
+});
+
 test('seeded playback stress ends every pitch, keeps simultaneous chords grouped and rejects malformed messages', () => {
   const random = rng(825);
   for (let run = 0; run < 300; run++) {
@@ -148,6 +162,9 @@ test('MIDI distinguishes channels, suppresses repeated scoring, ignores malforme
   for (const data of [[144, 60, 70], [144, 60, 80], [145, 60, 70], [176, 64, 127], [177, 64, 127], [144, 60], [240, 1, 2]]) midi._msg({ data, timeStamp: 100 }, piano);
   assert.equal(events.filter(([t]) => t === 'noteon').length, 2);
   assert.equal(events.filter(([t]) => t === 'pedal').length, 2);
+  midi._msg({ data: [176, 123, 0], timeStamp: 110 }, piano);
+  assert.equal(midi.held.size, 1);
+  assert.equal(events.filter(([t]) => t === 'noteoff')[0][1].voice, 'piano:0:60');
   piano.state = 'disconnected'; midi._scan();
   assert.equal(events.filter(([t]) => t === 'noteoff').length, 2);
   assert.equal(events.filter(([t]) => t === 'disconnect').length, 1);

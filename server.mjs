@@ -388,7 +388,16 @@ server.on('error', (e) => { log('Server cannot start', e.message); process.exit(
 server.requestTimeout = 15000;
 server.listen(PORT, '127.0.0.1', () => { log(`Oído at http://localhost:${server.address().port}`); startPianoteq(); });
 
-if (AUTO_EXIT) setInterval(() => { if (Date.now() - lastSeen > 90_000) shutdown(); }, 10_000);
+if (AUTO_EXIT) {
+  let lastCheck = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    // A suspended machine can resume this timer before Edge sends its next heartbeat.
+    if (now - lastCheck > 45_000) lastSeen = now;
+    lastCheck = now;
+    if (now - lastSeen > 90_000) shutdown();
+  }, 10_000);
+}
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 setInterval(async () => {

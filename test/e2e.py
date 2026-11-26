@@ -291,9 +291,22 @@ def run(url, headed=False):
         page.wait_for_function('() => oido.trainer.session.n === 1')
         assert page.evaluate('oido.trainer.es.trials.at(-1).timing.issue') == 'none'
         wait_phase(page, 'answering')
+        page.evaluate('oido.midi.simulate("noteon", {note:60,vel:80})')
+        assert page.evaluate('oido.trainer.q.responseTimes.length') == 1
+        page.evaluate('oido.midi.simulate("noteoff", {note:60})')
         page.evaluate('() => {oido.trainer.repeat();}')
+        assert page.evaluate('oido.trainer.q.responseTimes.length === 0 && !oido.trainer.rhythmTimer')
         wait_phase(page, 'answering')
         assert page.evaluate('performance.now() < window.rhythmDownbeat - 40'), 'Replayed count-in must not close early entry'
+        page.evaluate('''() => {
+          oido.midi.simulate("noteon",{note:60,vel:80});
+          oido.midi.simulate("noteoff",{note:60});
+          oido.trainer.q.takeExpiresAt=Date.now()-1;
+        }''')
+        wait_phase(page, 'paused', timeout=5)
+        assert page.evaluate('oido.trainer.session.n === 1 && !oido.trainer.q.responseTimes.length')
+        assert 'interrumpió el compás' in page.inner_text('#p-prompt')
+        page.keyboard.press('p'); wait_phase(page, 'answering')
         page.evaluate('''oido.midi._emit("noteon",{note:60,vel:80,time:performance.now(),source:"screen"});
           oido.midi._emit("noteoff",{note:60,source:"screen"})''')
         page.keyboard.press('Escape')
@@ -303,6 +316,8 @@ def run(url, headed=False):
         page.click('[data-go="stats"]')
         assert 'Dificultades en ataques sin ayuda:' in page.inner_text('#stats-body')
         assert 'cantidad ×0 · tempo ×0 · subdivisión ×0' in page.inner_text('#stats-body')
+        assert 'lectura · 160 pulsos/min' in page.inner_text('#stats-body')
+        assert 'rhythm|read|' not in page.inner_text('#stats-body')
         page.click('[data-go="home"]')
         page.select_option('[data-practice-setting="rhythmMode"]', 'ear')
         page.click('[data-go="stats"]')
@@ -427,6 +442,39 @@ def run(url, headed=False):
         page.keyboard.press('Escape')
         assert page.evaluate('document.querySelector("#home").scrollTop') == 0
 
+        page.click('[data-start="absolute"]')
+        introductions(page)
+        page.evaluate('''() => {
+          const {trainer:t, midi:m, store:s} = oido;
+          s.data.settings.autoNext = false;
+          m.simulate("noteon", {note:t.q.target,vel:80});
+          m.simulate("noteoff", {note:t.q.target});
+        }''')
+        wait_phase(page, 'resolving')
+        page.keyboard.press('p'); wait_phase(page, 'paused')
+        page.keyboard.press('p'); wait_phase(page, 'idle')
+        assert page.evaluate('oido.trainer.session.n === 1 && oido.trainer.q.recorded')
+        page.keyboard.press('p'); wait_phase(page, 'paused')
+        page.keyboard.press('p'); wait_phase(page, 'idle')
+        assert page.evaluate('oido.trainer.session.n') == 1
+        page.evaluate('''() => {
+          const {trainer:t, sound:s} = oido;
+          window.oldQuestion = t.q;
+          window.originalChoose = s.choose;
+          s.choose = () => new Promise(resolve => { window.releaseRoute = resolve; });
+          s.routeDirty = true;
+          t.next();
+        }''')
+        wait_phase(page, 'playing')
+        page.keyboard.press('p'); wait_phase(page, 'paused')
+        page.evaluate('() => { oido.sound.choose = window.originalChoose; window.releaseRoute(); }')
+        assert page.evaluate('oido.trainer.q === oldQuestion && oido.trainer.resumePhase === "next"')
+        page.keyboard.press('p'); wait_phase(page, 'answering')
+        assert page.evaluate('oido.trainer.q !== oldQuestion && oido.trainer.session.n === 1')
+        page.evaluate('oido.store.data.settings.autoNext = true')
+        page.keyboard.press('Escape')
+        print('Interruption: answered question stays scored, and cancelling a route change resumes a new question')
+
         # Deliberately stop during an introduction and prove that no deferred question appears.
         page.evaluate('''() => { window.oido.store.data.exercises.chords.introduced=[];
           window.oido.trainer.start('chords', {teach:true}); }''')
@@ -440,6 +488,28 @@ def run(url, headed=False):
         page.screenshot(path=OUT / 'stats.png')
         page.click('[data-go="settings"]')
         page.screenshot(path=OUT / 'settings-pc.png')
+        page.locator('#piano-check summary').click()
+        page.click('#btn-check-midi')
+        page.evaluate('''() => {
+          oido.midi.simulate("noteon", {note:60,vel:90});
+          oido.midi.simulate("noteoff", {note:60});
+          oido.midi.simulate("pedal", {cc:64,down:true});
+          oido.midi.simulate("pedal", {cc:64,down:false});
+        }''')
+        assert '0/3' in page.inner_text('#check-midi') and 'derecho pendiente' in page.inner_text('#check-midi')
+        page.evaluate('''() => {
+          const port = {id:"injected-test",name:"Injected MIDI"};
+          const send = (data) => oido.midi._msg({data,timeStamp:performance.now()},port);
+          send([0x80,60,0]);
+          send([0x90,60,90]); send([0x80,60,0]);
+          send([0xb0,64,127]); send([0xb0,64,0]); send([0xb0,66,0]);
+        }''')
+        assert '1/3' in page.inner_text('#check-midi') and 'derecho ✓ · central pendiente' in page.inner_text('#check-midi')
+        page.click('#btn-check-audio')
+        page.wait_for_function('() => document.querySelector("#check-audio").textContent.includes("Confirma dónde la oyes")')
+        page.screenshot(path=OUT / 'phase5-piano-check.png')
+        page.locator('#piano-check summary').click()
+        page.wait_for_function('() => !document.querySelector("#check-midi").textContent')
         page.click('#out-switch [data-output="piano"]')
         page.wait_for_function('() => !window.oido.sound.switching')
         real_output = page.evaluate('!!window.oido.sound.pianoDevice()')

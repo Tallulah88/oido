@@ -19,7 +19,7 @@ test('a page closing while PUT is in flight retains a dirty browser copy until a
   globalThis.localStorage = { getItem: () => cache, setItem: (_, value) => { cache = value; } };
   const gate = new Promise((resolve) => { release = resolve; });
   globalThis.fetch = async (_, options) => {
-    if (!options) return new Response('{}', { headers: { ETag: '"0"' } });
+    if (options?.method !== 'PUT') return new Response('{}', { headers: { ETag: '"0"' } });
     await gate;
     return new Response('{"revision":"saved"}');
   };
@@ -49,6 +49,55 @@ test('a conflicted draft stays blocked after an offline reload even when its cac
     globalThis.fetch = async () => { puts++; return new Response('{"revision":"overwritten"}'); };
     await store.flush();
     assert.equal(puts, 0); assert.ok(store.pending);
+  } finally { globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; }
+});
+
+test('a stale window cannot replace another window’s offline draft, even when it closes', async () => {
+  const oldFetch = globalThis.fetch, oldStorage = globalThis.localStorage;
+  let cache = null;
+  globalThis.localStorage = { getItem: () => cache, setItem: (_, value) => { cache = value; } };
+  globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"server"' } });
+  try {
+    const first = new ProgressStore(), stale = new ProgressStore();
+    await Promise.all([first.load(), stale.load()]);
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    first.data.settings.volume = 0.21;
+    await first.save(true);
+    const firstDraft = cache;
+    assert.equal(JSON.parse(firstDraft).dirty, true);
+    assert.equal(stale.cache(), false);
+    assert.equal(cache, firstDraft);
+    stale.data.settings.volume = 0.88;
+    await stale.save(true);
+    assert.equal(cache, firstDraft);
+    assert.match(stale.status, /Otra ventana.*no tienen copia local.*exporta/);
+    assert.equal(stale.data.settings.volume, 0.88);
+    const restored = new ProgressStore(); await restored.load();
+    assert.equal(restored.data.settings.volume, 0.21);
+    assert.ok(restored.pending);
+  } finally { globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; }
+});
+
+test('an offline quota error does not claim safety and a damaged cache can be replaced once storage works', async () => {
+  const oldFetch = globalThis.fetch, oldStorage = globalThis.localStorage;
+  let cache = null, quota = true;
+  globalThis.localStorage = { getItem: () => cache,
+    setItem: (_, value) => { if (quota) throw new DOMException('Full', 'QuotaExceededError'); cache = value; } };
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  try {
+    const store = new ProgressStore(); await store.load();
+    store.data.settings.volume = 0.27;
+    await store.save(true);
+    assert.match(store.status, /No hay una copia local actualizada.*exporta/);
+    assert.ok(store.pending);
+    quota = false; cache = 'incomplete JSON';
+    await store.flush();
+    assert.equal(JSON.parse(cache).data.settings.volume, 0.27);
+    assert.match(store.status, /La copia local está pendiente de guardar/);
+    globalThis.fetch = async () => new Response('{"revision":"ack"}');
+    await store.flush();
+    assert.equal(JSON.parse(cache).dirty, false);
+    assert.equal(store.status, '');
   } finally { globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; }
 });
 
