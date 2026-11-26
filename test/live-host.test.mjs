@@ -67,6 +67,25 @@ test('closing during startup rejects preparation and cannot resurrect a stream',
   assert.equal(host.proc, null); assert.equal(host.pending.size, 0);
 });
 
+test('stale or unscoped gain updates cannot affect a new profile, even when it reuses the same stream', async () => {
+  const host = fake();
+  try {
+    const config = { label: 'Profile A', device: 'Exact output', gain: 0.5 };
+    const first = await host.configure(config);
+    assert.equal((await host.setGain(0.8)).applied, false);
+    assert.equal((await host.setGain(0.25, first.configurationId)).applied, true);
+    const cached = await host.configure({ ...config, gain: 0.25 });
+    assert.notEqual(cached.configurationId, first.configurationId);
+    assert.equal((await host.setGain(1, first.configurationId)).applied, false);
+    const second = await host.configure({ ...config, label: 'Profile B', gain: 0.1 });
+    assert.equal((await host.setGain(1, cached.configurationId)).applied, false);
+    assert.equal((await host.setGain(0.2, second.configurationId)).applied, true);
+    assert.equal(JSON.parse(host.configKey).gain, 0.2);
+    await host.deactivate();
+    assert.equal((await host.setGain(1, second.configurationId)).applied, false);
+  } finally { await host.close(); }
+});
+
 test('malformed JSON and valid JSON with the wrong shape fail closed instead of crashing Node', async () => {
   for (const op of ['malformed', 'null']) {
     const host = fake();

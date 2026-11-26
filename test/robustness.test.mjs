@@ -181,8 +181,8 @@ class AudioNode {
   start() {}
   stop() {}
 }
-class Context {
-  constructor() { this.currentTime = 0; this.state = 'running'; this.destination = new AudioNode(); }
+class Context extends EventTarget {
+  constructor() { super(); this.currentTime = 0; this.state = 'running'; this.destination = new AudioNode(); }
   createGain() { return new AudioNode(); }
   createDynamicsCompressor() { return Object.assign(new AudioNode(), { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {} }); }
   createBufferSource() { return new AudioNode(); }

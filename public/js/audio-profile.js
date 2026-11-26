@@ -1,5 +1,5 @@
 // Audio output profiles shared by the browser (settings) and the server (validation, detection).
-// Nothing here knows a particular piano, DAC or computer: devices are matched by name affinity.
+// Nothing here knows a particular piano, DAC or computer. Audio routes require exact, unique names.
 
 export const BLOCKS = [0, 32, 64, 128, 256, 512];
 export const RATES = [44100, 48000];
@@ -65,30 +65,27 @@ export function tokens(name) {
   return new Set(String(name ?? '').toLowerCase().normalize('NFKD').split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !GENERIC.has(w) && !/^\d+$/.test(w)));
 }
 const shares = (a, b) => [...tokens(a)].some((w) => tokens(b).has(w));
-/** Wrapper drivers that sit on top of WASAPI/WDM rather than speaking to one interface. */
-const WRAPPER = /asio4all|flexasio|asio2wasapi|asio ?link|voicemeeter|realtek asio|generic low latency/i;
-
 /**
- * Ordered candidate configurations for one physical output: the profile's device (any driver name that identifies it),
- * or the system default output when the profile has none. ASIO drivers named like that device — or like the MIDI
- * instrument when the output belongs to the instrument itself (hints) — come first. Exclusive WASAPI is only tried for
- * a dedicated device, never for the system default output, where it would silence every other application.
+ * Probe only the explicitly selected API/device, or the unique WASAPI default on a fresh profile.
+ * A brand/model shared by driver names is not proof of the same physical endpoint. MIDI hints never route audio.
  */
-export function candidates(devices, { device = '', hints = [] } = {}) {
-  const wasapi = devices.filter((d) => d.api === 'wasapi');
-  const endpoint = device
-    ? wasapi.find((d) => d.name === device) ?? wasapi.find((d) => shares(d.name, device))
-    : wasapi.find((d) => d.isDefault) ?? wasapi[0];
-  const asioOnly = devices.find((d) => d.api === 'asio' && d.name === device && !WRAPPER.test(d.name));
-  if (!endpoint) return asioOnly ? [{ api: 'asio', device: asioOnly.name, block: 64, exclusive: false }] : [];
-  const related = hints.filter((h) => shares(endpoint.name, h));
-  const names = [endpoint.name, device, ...(related.length ? hints : [])].filter(Boolean);
-  const asio = devices.filter((d) => d.api === 'asio' && !WRAPPER.test(d.name) && names.some((n) => shares(d.name, n)));
+export function candidates(devices, { api = '', device = '', block = 64 } = {}) {
+  const matches = device ? devices.filter((d) => d.name === device && (!api || d.api === api))
+    : devices.filter((d) => d.api === 'wasapi' && d.isDefault);
+  if (matches.length !== 1) return [];
+  const endpoint = matches[0];
+  if (endpoint.api === 'asio') return [{ api: 'asio', device: endpoint.name, block: BLOCKS.includes(block) ? block : 64, exclusive: false }];
   return [
-    ...asio.map((d) => ({ api: 'asio', device: d.name, block: 64, exclusive: false })),
     ...(endpoint.isDefault ? [] : [{ api: 'wasapi', device: endpoint.name, block: 0, exclusive: true }]),
     { api: 'wasapi', device: endpoint.name, block: 0, exclusive: false },
   ];
+}
+
+/** Browser endpoints are not interchangeable with similarly named ASIO drivers or other outputs of one interface. */
+export function browserOutput(outputs, profile) {
+  if (!profile.device || profile.api !== 'wasapi') return null;
+  const matches = outputs.filter((o) => o.label === profile.device);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /** The native (host) MIDI port that corresponds to a browser MIDI input name, if exactly identifiable. */

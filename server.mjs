@@ -279,11 +279,12 @@ let liveRequested = null;
 /** Opens each plausible driver silently (the host is muted until the first note) and keeps the lowest reported latency. */
 async function detectOutput(raw) {
   if (!raw || typeof raw.profile !== 'object' || raw.profile === null) invalid('Perfil inválido');
-  const hints = Array.isArray(raw.hints) ? raw.hints.filter((h) => typeof h === 'string').slice(0, 8) : [];
   await live.refreshDevices();
   const devices = live.devices ?? [];
   const results = [];
-  for (const candidate of candidates(devices, { device: typeof raw.profile.device === 'string' ? raw.profile.device : '', hints })) {
+  const requested = normalizeProfile(raw.profile);
+  if (requested.correction && !requested.device) invalid('Elige un dispositivo explícito antes de aplicar una corrección');
+  for (const candidate of candidates(devices, requested)) {
     const profile = { ...raw.profile, engine: 'live', ...candidate };
     const result = { ...candidate };
     try {
@@ -370,6 +371,14 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
     }
     if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'standalone' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/pianoteq/close' && req.method === 'POST') {
+      await routeChange(async () => {
+        if (pt.starting) await pt.starting;
+        await stopOwnedPianoteq();
+        if (routeTarget === 'standalone') routeTarget = null;
+      });
+      return send(res, 200, { ok: true });
+    }
     if (url.pathname === '/api/live/status') return send(res, 200, { ...(await live.status()), requested: liveRequested });
     if (url.pathname === '/api/live/devices') {
       const result = await routeChange(async () => { await live.refreshDevices(); return { devices: live.devices, midiPorts: live.midiPorts }; });
@@ -395,18 +404,18 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, detect ? result : { ...result, requested: liveRequested });
     }
     if (url.pathname === '/api/live/close' && req.method === 'POST') {
-      await routeChange(async () => { await live.deactivate(); liveRequested = null; routeTarget = 'standalone'; });
+      await routeChange(async () => { await live.deactivate(); liveRequested = null; if (routeTarget === 'live') routeTarget = null; });
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/live/gain' && req.method === 'POST') {
-      const { gainDb } = await readJson(req);
+      const { gainDb, configurationId } = await readJson(req);
       if (!Number.isFinite(gainDb) || gainDb < GAIN_DB.min || gainDb > GAIN_DB.max) invalid('Ganancia inválida');
       const result = await routeChange(async () => {
-        if (!liveRequested || !live.info?.active) return { applied: false };
-        await live.request('gain', { gain: dbToGain(gainDb) });
+        if (!liveRequested) return { applied: false };
+        const applied = await live.setGain(dbToGain(gainDb), configurationId);
+        if (!applied.applied) return applied;
         // Keep the requested configuration in step, so re-applying the same profile does not reopen the stream.
         liveRequested = { ...liveRequested, gain: dbToGain(gainDb) };
-        if (live.configKey) live.configKey = JSON.stringify({ ...JSON.parse(live.configKey), gain: dbToGain(gainDb) });
         return { applied: true };
       });
       return send(res, 200, result);
@@ -416,7 +425,7 @@ const server = http.createServer(async (req, res) => {
       try {
         if (op === 'play') await live.request('play', { events: liveEvents((await readJson(req)).events) });
         else if (op === 'midi') await live.midi((await readJson(req)).bytes);
-        else if (op === 'stop') { if (live.state === 'ready') await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
+        else if (op === 'stop') { if (live.state === 'ready' && live.info?.configured) await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
         else return send(res, 404, { error: 'Operación de directo desconocida' });
       } catch (error) { if (/inválid|no admitido|incompleto|Demasiadas notas/.test(error.message)) error.status = 400; throw error; }
       return send(res, 200, { ok: true });

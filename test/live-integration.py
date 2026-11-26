@@ -120,7 +120,8 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
             assert not request("/api/diagnostics", method="GET")["pianoteq"]["owned"]
             assert configured["info"]["config"]["ir"]["wholeImpulseMaxError"] < 1e-6
             # in-place gain: applied by the running host, no stream reopen
-            assert request("/api/live/gain", {"gainDb": -24})["applied"] is True
+            configuration_id = request("/api/live/status", method="GET")["configurationId"]
+            assert request("/api/live/gain", {"gainDb": -24, "configurationId": configuration_id})["applied"] is True
             meter = hardware.Meter(seconds + 3)
             report["nativeMemory"] = []
             # Keep each command inside the app's 2048-note bound, even in the longer run.

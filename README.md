@@ -87,9 +87,9 @@ El sonido se organiza en **perfiles de salida** con el nombre que tú elijas («
 - **Controlador y dispositivo:** ASIO, WASAPI compartido o WASAPI exclusivo, con el nombre exacto del dispositivo.
 - **Búfer**, **frecuencia de muestreo**, **corrección acústica** (IR opcional), **ganancia en dB** y si se **monitoriza** lo que tocas.
 
-La entrada MIDI es independiente: se elige aparte y puede ser otro aparato distinto de la salida. Con dos perfiles o más aparece un selector rápido en la cabecera; con uno solo, no estorba. Un perfil nuevo empieza a −12 dB para que el primer sonido por un dispositivo desconocido nunca sea fuerte.
+La entrada MIDI es independiente: se elige aparte y puede ser otro aparato distinto de la salida. Con dos perfiles o más aparece un selector rápido en la cabecera; con uno solo, no estorba. Cambiar de perfil no reproduce un acorde de prueba automáticamente: para escucharlo usa **Comprobar sonido**. Un perfil nuevo empieza a −12 dB como precaución; el volumen físico sigue dependiendo de tu equipo.
 
-**Detectar** prueba en silencio los controladores plausibles y elige el de menor latencia estable. No hay nombres de dispositivos fijos: sirve cualquier interfaz, DAC, altavoz o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada, underruns, pico de salida y muestras recortadas). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
+**Detectar** prueba en silencio el controlador/dispositivo ya seleccionado (los modos compartido/exclusivo cuando corresponde), sin borrarlo ni buscar otro por la marca o la entrada MIDI. Sin selección, parte de la salida WASAPI predeterminada; ASIO se elige explícitamente. Los nombres deben coincidir exactamente y ser únicos. No hay dispositivos fijos: sirve cualquier interfaz, DAC, altavoz o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada, underruns, pico de salida y muestras recortadas). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
 
 Los mensajes MIDI irrelevantes del piano (por ejemplo CC19, volumen o program change) se descartan y se cuentan, sin tumbar el motor. Latencia: [`docs/PHASE6.md`](docs/PHASE6.md); niveles y perfiles: [`docs/PHASE7.md`](docs/PHASE7.md).
 
@@ -103,7 +103,7 @@ El directo admite IR a **44,1 kHz**, conservada completa. Otras frecuencias o un
 
 Si la salida es el propio piano digital y activas la monitorización, configura *Local Control Off* en el piano para no oír dos instrumentos; Oído no cambia ese ajuste automáticamente.
 
-Si Pianoteq falla, se intenta usar las muestras y se pausa la pregunta sin puntuarla. Puedes reanudarla con `P` o el pedal central. La recuperación del motor se intenta en segundo plano; el retorno al directo se hace al reanudar o entre preguntas, no cambiando el timbre a mitad de una.
+Si Pianoteq falla, se pausa la pregunta sin puntuarla y se intentan muestras **solo por la misma salida WASAPI identificada exactamente**, conservando ganancia e IR. Una salida ASIO no se asocia a otra del navegador por parecido: si no se puede respetar la ruta, se queda sin sonido y lo avisa, en lugar de sonar por otro aparato. Puedes elegir explícitamente una salida del navegador en el perfil de muestras. El standalone y el instrumento MIDI solo se activan al elegirlos; su volumen y encaminamiento propios no equivalen a los del host. La recuperación del directo se intenta en segundo plano; el retorno se hace al reanudar o entre preguntas.
 
 Si el piano se desconecta o la ventana deja de estar visible, se pausa la pregunta. Reanuda con `P` o el pedal central; la aplicación vuelve a comprobar el sonido. Una toma rítmica interrumpida no puntúa. Los mensajes de la cabecera distinguen problemas de MIDI, sonido y guardado.
 
@@ -111,7 +111,7 @@ Si el piano se desconecta o la ventana deja de estar visible, se pausa la pregun
 
 ### Correcciones de sala
 
-En Ajustes puedes añadir una IR WAV mono/estéreo, de hasta 10 s y 50 MB. Se comprueban formato, estructura y valores inválidos; no se sobrescribe otra IR con el mismo nombre. Las propias se guardan en `data\ir`; las originales permanecen en `public\ir`. Cada perfil elige su corrección (o ninguna).
+En Ajustes puedes añadir una IR WAV mono/estéreo, de hasta 10 s y 50 MB. Se comprueban formato, estructura y valores inválidos; no se sobrescribe otra IR con el mismo nombre. Las propias se guardan en `data\ir`; las originales permanecen en `public\ir`. Cada perfil elige su corrección (o ninguna) **tras seleccionar una salida explícita**. Cambiar manualmente de dispositivo o API retira la IR y lleva la ganancia a −12 dB o menos; cambiar de perfil recupera sus ajustes sin modificarlos. No se corrige la salida predeterminada móvil de Windows. Durante una transición se silencian las notas y las colas anteriores antes de configurar la nueva salida, IR y ganancia.
 
 Si faltan etiquetas de audio, pulsa **Buscar**. El permiso de micrófono permite enumerar dispositivos; **la app no graba el micrófono**. No se abre esa petición automáticamente al cambiar de modo. Si un dispositivo no aparece, comprueba que Windows lo permite y que otro programa no ocupa su ASIO.
 

@@ -147,6 +147,9 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     // without an active live stream a valid gain is stored with the profile and applied on the next configure
     assert.deepEqual(await (await fetch(url + '/api/live/gain', { method: 'POST', body: '{"gainDb":-6}' })).json(), { applied: false });
     assert.equal((await fetch(url + '/api/live/close', { method: 'POST' })).status, 200);
+    assert.equal((await fetch(url + '/api/pianoteq/close', { method: 'POST' })).status, 200);
+    assert.equal((await fetch(url + '/api/pianoteq/retry', { method: 'POST' })).status, 200);
+    assert.equal((await (await fetch(url + '/api/pianoteq/status')).json()).state, 'off');
     const malformed = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{oops' });
     assert.equal(malformed.status, 400);
     const blocked = await fetch(url + '/api/shutdown', { method: 'POST', headers: { Origin: 'https://unrelated.invalid' } });

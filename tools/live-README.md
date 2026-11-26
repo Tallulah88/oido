@@ -204,7 +204,10 @@ No se registra estado/licencia del plugin. Ejemplos:
   las muestras recortadas se cuentan en `ceilingClippedSamples` y el pico en
   `lastOutputSamplePeak`.
 - `gain`: cambia la ganancia en caliente con una rampa de un bloque, sin
-  reabrir el stream (`/api/live/gain`). APIs `wasapi`/`asio`, nombres exactos de dispositivos;
+  reabrir el stream. La API HTTP `/api/live/gain` recibe `{gainDb, configurationId}`:
+  el identificador de configure/status vincula la petición al stream/perfil vigente;
+  si falta, caducó o se cerró, devuelve `{applied:false}` sin alterar otro perfil.
+  El JSONL interno conserva `{op:"gain", gain}`. APIs `wasapi`/`asio`, nombres exactos de dispositivos;
   no fallback a Windows predeterminado. Bloques 0/64/128/256/512; 0 solicita
   tamaño nativo, **no significa cero latencia**. `exclusive:true` requiere 0.
   `latencyMs` es solo una petición al driver, no una garantía. `measurementWindow`

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterMusicalMidi } from '../public/js/midi-events.js';
-import { candidates, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, DEFAULT_GAIN_DB, formatDb, dbToGain, gainToDb } from '../public/js/audio-profile.js';
+import { candidates, browserOutput, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, DEFAULT_GAIN_DB, formatDb, dbToGain, gainToDb } from '../public/js/audio-profile.js';
 import { migrateAudio, normalizeProgress, LEGACY_CAP_DB } from '../public/js/model.js';
-import { overloadCurve, OVERLOAD_KNEE, OVERLOAD_RANGE } from '../public/js/audio.js';
+import { SampleEngine, LiveEngine, overloadCurve, OVERLOAD_KNEE, OVERLOAD_RANGE } from '../public/js/audio.js';
 
 test('a piano stream with vendor controllers is filtered, not rejected (CC88/CC19 used to kill the live engine)', () => {
   const stream = [0xb0, 88, 12, 0x90, 60, 72, 0xb0, 19, 0, 0xb0, 64, 127, 0xc0, 3, 0xb0, 7, 100, 0x80, 60, 0];
@@ -61,17 +61,120 @@ test('stored profiles are repaired individually and the list stays valid', () =>
   assert.equal(formatDb(-9), '−9,0 dB'); assert.equal(Math.round(gainToDb(dbToGain(-9)) * 10) / 10, -9);
 });
 
-test('driver candidates follow the profile device (or the default output), never wrapper drivers or unrelated ASIO', () => {
+test('driver candidates never infer an audio output from a brand or from MIDI hints', () => {
   const devices = [
     { api: 'asio', name: 'ASIO4ALL v2' }, { api: 'asio', name: 'Acme Studio ASIO' }, { api: 'asio', name: 'Pianoco USB ASIO' },
     { api: 'wasapi', name: 'Speakers (Acme Studio DAC)', isDefault: true }, { api: 'wasapi', name: 'Line (Pianoco P-1)' },
   ];
   const list = (opts) => candidates(devices, opts).map((c) => `${c.api}${c.exclusive ? '-ex' : ''}:${c.device}`);
-  assert.deepEqual(list({}), ['asio:Acme Studio ASIO', 'wasapi:Speakers (Acme Studio DAC)']);
+  assert.deepEqual(list({}), ['wasapi:Speakers (Acme Studio DAC)']);
   assert.deepEqual(list({ device: 'Line (Pianoco P-1)', hints: ['Pianoco P-1'] }),
-    ['asio:Pianoco USB ASIO', 'wasapi-ex:Line (Pianoco P-1)', 'wasapi:Line (Pianoco P-1)']);
+    ['wasapi-ex:Line (Pianoco P-1)', 'wasapi:Line (Pianoco P-1)']);
   // MIDI hints alone never move the default output's search to the instrument's driver
-  assert.deepEqual(list({ hints: ['Pianoco P-1'] }), ['asio:Acme Studio ASIO', 'wasapi:Speakers (Acme Studio DAC)']);
+  assert.deepEqual(list({ hints: ['Pianoco P-1'] }), ['wasapi:Speakers (Acme Studio DAC)']);
+});
+
+test('browser routing requires one exact WASAPI endpoint, including model numbers and output names', () => {
+  const outputs = ['Speakers (Acme Studio 2)', 'Headphones (Acme Studio 2)', 'Speakers (Acme Studio 3)']
+    .map((label, i) => ({ label, deviceId: String(i) }));
+  const resolve = (device, api = 'wasapi', list = outputs) => browserOutput(list, { api, device });
+  assert.equal(resolve(outputs[1].label), outputs[1]);
+  assert.equal(resolve('Speakers (Acme Studio 4)'), null);
+  assert.equal(resolve('Acme Studio ASIO', 'asio'), null);
+  assert.equal(resolve('Speakers (Acme Studio 2)', 'wasapi', [outputs[0], outputs[0]]), null);
+  assert.equal(resolve(''), null);
+});
+
+test('samples reroute muted, discard voices/IR tails and set the exact new gain before unmuting', async (t) => {
+  const previous = { AudioContext: globalThis.AudioContext, fetch: globalThis.fetch };
+  t.after(() => Object.assign(globalThis, previous));
+  const node = () => ({
+    gain: { value: 1, setTargetAtTime(v) { this.value = v; }, cancelScheduledValues() {},
+      setValueAtTime(v) { this.value = v; } },
+    connect() { return this; }, disconnect() { this.disconnected = true; }, stop() {},
+  });
+  let sample, sinkCalls = [], fail = false, routingErrors = [];
+  globalThis.AudioContext = class extends EventTarget {
+    currentTime = 0; sinkId = ''; destination = node();
+    createGain = node; createWaveShaper = node; createConvolver = node;
+    async decodeAudioData() { return {}; }
+    async setSinkId(id) {
+      sinkCalls.push(id);
+      assert.equal(sample.pre.gain.value, 0);
+      assert.equal(sample.correction, '');
+      if (fail) throw new Error('device unplugged');
+      this.sinkId = id;
+      this.dispatchEvent(new Event('sinkchange'));
+    }
+  };
+  globalThis.fetch = async () => ({ arrayBuffer: async () => new ArrayBuffer(0) });
+  sample = new SampleEngine(undefined, (e) => routingErrors.push(e.message));
+  await sample.setCorrection('old.wav');
+  const oldConv = sample.conv, oldVoice = { src: node(), g: node() }, released = { src: node(), g: node() };
+  sample.voices.add(oldVoice); sample.tails.add(released);
+  sample.gainDb = 12;
+  await sample.configureOutput({ deviceId: 'new-output', correction: 'new.wav', gainDb: -18 });
+  assert.ok(oldConv.disconnected && oldVoice.src.disconnected && released.src.disconnected);
+  assert.equal(sample.correction, 'new.wav');
+  assert.equal(sample.gainDb, -18);
+  assert.equal(sample.master.gain.value, 0.6 * dbToGain(-18));
+  assert.equal(sample.pre.gain.value, 1 / OVERLOAD_RANGE);
+  assert.deepEqual(routingErrors, []);
+  sample.ctx.sinkId = '';
+  sample.ctx.dispatchEvent(new Event('sinkchange'));
+  assert.equal(sample.pre.gain.value, 0);
+  assert.equal(routingErrors.length, 1);
+  fail = true;
+  await assert.rejects(sample.configureOutput({ deviceId: 'missing', correction: 'new.wav', gainDb: -3 }), /unplugged/);
+  assert.equal(sample.pre.gain.value, 0);
+  assert.equal(sample.correction, '');
+  assert.deepEqual(sinkCalls, ['new-output', 'missing']); // never retry using the system default
+});
+
+test('a queued live gain captures its configuration identity before the request queue advances', async () => {
+  const engine = new LiveEngine();
+  engine.info = { configurationId: 'old-stream' };
+  let sent;
+  engine.request = async (_, body) => { sent = body; return { applied: false }; };
+  const request = engine.setGain(-3);
+  engine.info = { configurationId: 'new-stream' };
+  await request;
+  assert.deepEqual(sent, { gainDb: -3, configurationId: 'old-stream' });
+});
+
+test('a late status response cannot restore an old configuration identity after configure or close', async (t) => {
+  const previous = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previous; });
+  let release;
+  globalThis.fetch = (url) => url.endsWith('/status') ? new Promise((resolve) => { release = resolve; })
+    : Promise.resolve(new Response(JSON.stringify({ state: 'ready', configurationId: 'new-stream' })));
+  const engine = new LiveEngine();
+  engine.info = { state: 'ready', configurationId: 'old-stream' };
+  let pending = engine.refresh();
+  await engine.configure({ profile: {} });
+  release(new Response(JSON.stringify({ state: 'ready', configurationId: 'old-stream' })));
+  await pending;
+  assert.equal(engine.info.configurationId, 'new-stream');
+  pending = engine.refresh();
+  await engine.deactivate();
+  release(new Response(JSON.stringify({ state: 'ready', configurationId: 'new-stream' })));
+  await pending;
+  assert.equal(engine.info.configurationId, null);
+  assert.equal(engine.state, 'off');
+});
+
+test('detection keeps an explicit driver/device and refuses missing or ambiguous outputs', () => {
+  const devices = [
+    { api: 'asio', name: 'Acme Studio ASIO' },
+    { api: 'wasapi', name: 'Speakers (Acme Studio 2)', isDefault: true },
+    { api: 'wasapi', name: 'Speakers (Acme Studio 3)' },
+  ];
+  assert.deepEqual(candidates(devices, { api: 'asio', device: 'Acme Studio ASIO' }),
+    [{ api: 'asio', device: 'Acme Studio ASIO', block: 64, exclusive: false }]);
+  assert.deepEqual(candidates(devices, { api: 'wasapi', device: 'Speakers (Acme Studio 3)' }).map((p) => p.device),
+    ['Speakers (Acme Studio 3)', 'Speakers (Acme Studio 3)']);
+  assert.deepEqual(candidates(devices, { api: 'wasapi', device: 'Speakers (Acme Studio 4)' }), []);
+  assert.deepEqual(candidates([...devices, devices[1]], { api: 'wasapi', device: devices[1].name }), []);
 });
 
 test('the samples overload curve is transparent below -3 dBFS and never exceeds full scale', () => {

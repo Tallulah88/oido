@@ -144,3 +144,10 @@ Detalle y evidencia en [Fase 6](PHASE6.md).
 - **Perfiles con nombre en lugar de auriculares/altavoces.** Ninguna capacidad depende del tipo de aparato y la entrada MIDI es independiente. El cambio rápido de la cabecera solo aparece con ≥2 perfiles. La configuración del autor se migra sin pérdidas.
 
 Detalle y evidencia en [Fase 7](PHASE7.md).
+
+### Revisión específica de los perfiles
+
+- **Identidad antes que afinidad.** «Detectar» borraba el dispositivo y algunas búsquedas tomaban la primera salida que compartía una palabra. Se exige nombre exacto y único y se conserva la API seleccionada. No es seguro inferir correspondencias ASIO/WASAPI a partir de una marca, ni usar la entrada MIDI como identidad de salida.
+- **Una ganancia pertenece a una configuración.** Se cancela el debounce al cambiar de ruta y cada petición lleva un `configurationId` efímero. El servidor rechaza identificadores antiguos incluso si las peticiones llegan después de configurar otro perfil. Si se guarda una ganancia mientras configure está en vuelo, se reconcilia antes de habilitar la interpretación, sin reabrir audio.
+- **IR y nivel no viajan a otra salida.** No se admite IR sobre el predeterminado móvil de Windows; cambiar manualmente de dispositivo/API retira la IR y atenúa a −12 dB o menos. Las muestras descartan voces/colas y permanecen silenciadas hasta tener salida, IR y nivel preparados. Si desaparece su sink explícito se silencian, no se acepta el predeterminado como sustituto.
+- **Las alternativas respetan la ruta.** Muestras solo en el mismo endpoint exacto; sin coincidencia, error explícito y silencio. No se pasa automáticamente al standalone con su salida/volumen ajenos al perfil. Se cierra el standalone privado al abandonarlo, sin tocar procesos ajenos.

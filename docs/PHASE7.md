@@ -99,3 +99,28 @@ La distinción fija entre «Auriculares» y «Altavoces del piano» procedía de
 - Escuchar por los altavoces del piano a −9 dB y confirmar que el volumen es suficiente y que no hay aspereza en los *ff*.
 - Tocar *ff* con auriculares a −3 dB (subiendo 3 dB el amplificador si hace falta) y revisar en **Ver diagnóstico** la línea «Nivel» (pico y muestras recortadas).
 - `test\hardware.py` y `test\live-integration.py` están actualizados al nuevo modelo y compilan, pero no se ejecutaron porque emiten sonido real.
+
+## 4. Revisión específica posterior: perfiles y transiciones
+
+Se confirmaron estos fallos del flujo anterior y se añadieron regresiones:
+
+| Caso | Causa comprobada | Corrección |
+|---|---|---|
+| Detectar podía cambiar de aparato | El botón borraba API/dispositivo antes de buscar | Se conserva la selección; solo se prueba ese endpoint y API. Sin selección se usa el WASAPI predeterminado, no se infiere ASIO por marca |
+| Nombres similares podían confundirse | Se aceptaba la primera coincidencia por una palabra; se descartaban números de modelo | Audio exige nombre exacto y único. Las pistas MIDI no deciden salidas. Las salidas del navegador se ofrecen también sin host nativo |
+| Ganancia atrasada sobre otro perfil | Debounce de 60 ms sin identidad de destino y petición HTTP sin versión de configuración | Se cancela el temporizador al cambiar y el servidor exige el `configurationId` vigente. También se reconcilia una ganancia guardada mientras configure estaba en vuelo |
+| Diagnóstico atrasado restauraba un stream anterior | Un GET de estado podía terminar después de configure/close | La respuesta atrasada no sustituye un estado más reciente |
+| IR o cola anterior sobre otra salida | El sink se cambiaba antes de retirar la convolución y el nivel anterior | Transición de muestras silenciada, voces/colas desconectadas, IR anterior retirada y nivel inicial exacto antes de habilitar sonido. Si el navegador pierde el sink explícito se silencia |
+| IR cargada mientras cambiaba la salida | La carga asíncrona solo conservaba el id del perfil | Se verifica también su API/dispositivo antes de asignarla. Si cambió, el archivo queda disponible, pero no se aplica automáticamente |
+| Alternativa con salida/volumen ajenos al perfil | Un fallo podía llevar al predeterminado de Windows o al standalone | Muestras solo en el mismo endpoint WASAPI exacto; sin correspondencia, aviso y silencio. Standalone/MIDI requieren selección explícita; se libera el standalone privado al abandonarlo |
+
+Una IR requiere dispositivo explícito: no puede seguir al predeterminado móvil de Windows. Cambiar manualmente de dispositivo/API retira su IR y reduce la ganancia a −12 dB o menos; **cambiar entre perfiles guardados no modifica sus ajustes**. El cambio rápido ya no toca un acorde por sí solo: la comprobación sonora es explícita.
+
+### Validación de esta revisión
+
+- **73 pruebas Node**, incluidas detección, nombres ambiguos, colas/IR, ganancias caducadas y respuestas de estado atrasadas.
+- **Edge real con salida silenciada**: perfiles, cuatro motores, cambios rápidos, ganancia pendiente al cambiar de perfil, ganancia guardada durante configure, carga de IR interrumpida por cambio de dispositivo, recuperación y errores sin encaminamiento alternativo inseguro. Los drivers/puertos se simulan; no constituye prueba física.
+- **13 pruebas DSP nativas**, sin cambiar el callback, el instrumento, la convolución, el techo ni la rampa de un bloque del host.
+- **ASIO real, sin notas ni entradas MIDI abiertas**: búfer 64, latencia de salida declarada **3,492 ms**, **0 underruns**, **0 excesos del presupuesto de procesamiento**. Ganancia en caliente sin cambiar el proceso, rechazo de peticiones antiguas/sin identificador y detección limitada al endpoint elegido. Pico instrumental/salida 0 y motor silenciado durante toda la prueba; cierre correcto.
+
+No se usó micrófono ni captura acústica. No se repitió una escucha o interpretación humana; las cifras del driver no son latencia extremo a extremo. Se conservan las ganancias y el margen del estudio anterior.

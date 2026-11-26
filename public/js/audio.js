@@ -20,10 +20,17 @@ export function overloadCurve(points = 8193) {
 }
 
 export class SampleEngine {
-  constructor(base = 'samples/skex-warm/') {
+  constructor(base = 'samples/skex-warm/', onRoutingError = () => {}) {
     this.base = base;
     this.buffers = new Map();
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.ctx.addEventListener('sinkchange', () => {
+      if (this.outputDeviceId && this.ctx.sinkId !== this.outputDeviceId) {
+        this.pre.gain.value = 0;
+        this.stopAll(true);
+        onRoutingError(new Error('La salida del navegador cambió; el sonido se ha silenciado para no trasladar su corrección a otro dispositivo.'));
+      }
+    });
     this.master = this.ctx.createGain();
     this.master.gain.value = SAMPLE_LEVEL;
     // No compressor: dynamics stay intact. The WaveShaper only sees ±1, so the signal is scaled into it and the curve
@@ -35,6 +42,7 @@ export class SampleEngine {
     this.master.connect(this.pre).connect(overload).connect(this.ctx.destination);
     this.conv = null; this.correction = '';
     this.voices = new Set();
+    this.tails = new Set();
     this.loaded = 0; this.total = 0;
   }
 
@@ -62,6 +70,25 @@ export class SampleEngine {
     if (!this.ctx.setSinkId && id) throw new Error('Este navegador no permite elegir una salida de audio');
     if ((this.ctx.sinkId || '') === (id || '')) return;
     await this.ctx.setSinkId(id || '');
+  }
+
+  /** A route transition stays muted until its sink, correction and exact initial gain are all ready. */
+  async configureOutput({ deviceId = '', correction = '', gainDb }) {
+    this.pre.gain.value = 0;
+    this.stopAll(true);
+    for (const v of this.tails) {
+      v.src.disconnect(); v.g.disconnect();
+      try { v.src.stop(); } catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+    }
+    this.tails.clear();
+    await this.setCorrection(''); // discard the previous convolution's tail before changing the physical output
+    this.outputDeviceId = deviceId;
+    await this.setSink(deviceId);
+    await this.setCorrection(correction);
+    this._gainDb = gainDb;
+    this.master.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.master.gain.setValueAtTime(SAMPLE_LEVEL * dbToGain(gainDb), this.ctx.currentTime);
+    this.pre.gain.value = 1 / OVERLOAD_RANGE;
   }
 
   /** Load all samples; notes in `priority` first. onProgress(loaded,total). */
@@ -127,7 +154,7 @@ export class SampleEngine {
     g.gain.setTargetAtTime(0, off, 0.07); // damper: ~0.3 s release
     src.stop(off + 0.6);
     const v = { src, g, live }; this.voices.add(v);
-    src.onended = () => { this.voices.delete(v); src.disconnect(); g.disconnect(); };
+    src.onended = () => { this.voices.delete(v); this.tails.delete(v); src.disconnect(); g.disconnect(); };
     return v;
   }
 
@@ -156,6 +183,7 @@ export class SampleEngine {
     voice.g.gain.cancelScheduledValues(now);
     voice.g.gain.setTargetAtTime(0, now, 0.03);
     this.voices.delete(voice);
+    this.tails.add(voice);
     try { voice.src.stop(now + 0.2); } catch (e) { if (e.name !== 'InvalidStateError') throw e; }
   }
   stopAll(all = true) {
@@ -208,15 +236,19 @@ export class PianoteqEngine {
       if (!r.ok) { const j = await r.json(); throw new Error(j.error || `HTTP ${r.status}`); }
       return r.json();
     });
-    this.queue = call.catch((e) => { this.state = 'unavailable'; this.info.reason = e.message; this.onError(e); });
+    this.queue = call.catch((e) => { this.state = 'unavailable'; this.info = { ...this.info, state: 'unavailable', reason: e.message }; this.onError(e); });
     return call;
   }
   async refresh() {
+    const previous = this.info;
+    let info;
     try {
       const r = await fetch(this.base + '/status', { signal: AbortSignal.timeout(5000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      this.info = await r.json();
-    } catch (e) { this.info = { state: 'unavailable', reason: `servidor no disponible (${e.message})` }; }
+      info = await r.json();
+    } catch (e) { info = { state: 'unavailable', reason: `servidor no disponible (${e.message})` }; }
+    if (previous !== this.info) return this.info; // a newer configure/close won while this GET was in flight
+    this.info = info;
     this.state = this.info.state;
     return this.info;
   }
@@ -224,6 +256,12 @@ export class PianoteqEngine {
   async activate() {
     this.info = await this.request(this.base + '/activate', undefined, 60000);
     this.state = this.info.state;
+  }
+  async deactivate() {
+    if (this.state === 'off') return;
+    await this.request(this.base + '/close');
+    this.info = { ...this.info, state: 'off' };
+    this.state = 'off';
   }
   set gainDb(_) {} // the standalone application keeps its own volume (its preferences are never modified)
   async resume() {}
@@ -264,11 +302,12 @@ export class LiveEngine extends PianoteqEngine {
   /** Silently opens each plausible driver for this profile's device and reports the lowest stable declared latency. */
   async detect(hints, profile) {
     const result = await this.request(this.base + '/detect', { hints, profile }, 90000);
+    this.info = { ...this.info, state: 'off', configurationId: null };
     this.state = 'off';
     return result;
   }
   /** Changes the output gain of the running stream (one-block ramp in the host; no reopening, no click). */
-  setGain(gainDb) { return this.request(this.base + '/gain', { gainDb }); }
+  setGain(gainDb) { return this.request(this.base + '/gain', { gainDb, configurationId: this.info.configurationId }); }
   async devices() {
     const r = await fetch(this.base + '/devices', { signal: AbortSignal.timeout(65000) });
     const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
@@ -279,6 +318,7 @@ export class LiveEngine extends PianoteqEngine {
   async deactivate() {
     this._pending = [];
     await this.request(this.base + '/close');
+    this.info = { ...this.info, state: 'off', configurationId: null };
     this.state = 'off';
   }
 }
