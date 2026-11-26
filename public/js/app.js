@@ -139,7 +139,8 @@ const sound = {
       if (this.pianoteq.ready) { await this.select(this.pianoteq, 'Pianoteq'); return; }
     }
     await this.loadSamples();
-    await this.select(this.samples, 'Muestras');
+    if (this.samples.synthetic && !this.problem) this.problem = 'No hay muestras de Pianoteq instaladas: suena un piano sintético básico. Consulta el README para obtener un sonido realista.';
+    await this.select(this.samples, this.samples.synthetic ? 'Sonido básico' : 'Muestras');
   },
   /** Effective output right now: 'pc' | 'piano' | 'piano-internal'. */
   get where() { return this.current && this.current === this.clavinova ? 'piano-internal' : this.name === 'Clavinova' ? 'piano' : 'pc'; },
@@ -198,7 +199,8 @@ function updatePills() {
   else if (sound.current === sound.samples) {
     const s = sound.samples;
     if (!s.ready) txt = `Cargando sonido ${s.loaded}/${s.total || 88}`;
-    else if (sound.where === 'piano') txt = `SK-EX · ${s.correction ? 'corrección: ' + irLabel(s.correction) : 'sin corrección'}`;
+    else if (sound.where === 'piano') txt = `${s.synthetic ? 'Sonido básico' : 'SK-EX'} · ${s.correction ? 'corrección: ' + irLabel(s.correction) : 'sin corrección'}`;
+    else if (s.synthetic) { txt = 'Sonido básico'; cls = 'warn'; }
     else { txt = 'Muestras SK-EX'; cls = S().engine === 'samples' ? 'ok' : 'warn'; }
   } else if (sound.current === sound.clavinova) txt = 'Sonido propio del Clavinova';
   if (sound.problem) cls = 'warn';

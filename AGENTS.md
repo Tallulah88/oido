@@ -1,6 +1,16 @@
 # Continuar Oído
 
-Aplicación personal local para Windows y Yamaha CLP-825; código en este repositorio, datos y recursos personales fuera de Git. No existe repositorio remoto configurado.
+Aplicación personal local para Windows y Yamaha CLP-825; código en este repositorio, datos y recursos personales fuera de Git. Repositorio **público**: `origin` = https://github.com/Tallulah88/oido (cuenta personal Tallulah88, rama `master`).
+
+## Commits y sincronización (criterio permanente)
+
+- En cada hito relevante, tras las comprobaciones correspondientes (`npm test` y las pruebas del área cambiada), crear un commit descriptivo y hacer `git push origin master` (y `--tags` si hay etiquetas). No acumular fases enteras sin sincronizar ni reescribir historial publicado.
+- Publicar solo como **Tallulah88**: antes de crear repositorios o forzar operaciones, comprobar la identidad. En este equipo `gh` está autenticado con otra cuenta (`jpastoal`, vía `GH_TOKEN`); no usarla para este repositorio.
+- El repositorio es público. Antes de cada commit revisar `git status`/`git diff --cached`: nunca añadir `data\`, `public\samples`, `public\ir`, IR propias, preferencias/estados/presets de Pianoteq, `tools\live-env`, `test\out`, tokens, licencias ni rutas/datos personales. Si algo se cuela, no hacer push y corregirlo antes.
+- Lo privado se respalda con `tools\backup-private.ps1` en un destino fuera del repositorio, nunca en GitHub.
+- Mantener el README útil para terceros (clon limpio sin Pianoteq → «Sonido básico») y la licencia MIT/avisos de terceros en `LICENSE`.
+
+## Contexto técnico
 
 - Leer `README.md`, `docs\DECISIONS.md`, `docs\PHASE3.md`, `docs\PHASE4.md` y `docs\PHASE5.md` según el área que se vaya a cambiar. Los informes anteriores son históricos, no el estado actual de todas las capacidades.
 - Mantener **Shigeru Kawai SK-EX Warm original**; IR solo para altavoces. Auriculares: standalone privado TOPPING ASIO. Altavoces: host VST3 propio + IR seleccionada, WASAPI compartido; muestras como alternativa explícita.

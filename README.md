@@ -1,5 +1,36 @@
 # Oído · oído, lectura y piano
 
+> *Ear training, staff reading and rhythm practice answered on a real MIDI piano. Local web app for Windows (Node.js + Edge/Chrome Web MIDI), Spanish UI, MIT license.*
+
+Oído reproduce un sonido —una nota en contexto tonal, un intervalo, un acorde, una melodía o un ritmo— o muestra una partitura, y tú respondes **tocando tu piano digital** conectado por USB/MIDI. Evalúa la respuesta, explica el error, enseña lo que aún no dominas y programa repasos según tu progreso. Siete modalidades, práctica diaria guiada, estadísticas por contexto y control desde los pedales.
+
+Se desarrolló para un equipo concreto (Yamaha Clavinova CLP-825, Pianoteq 9 con el Shigeru Kawai SK-EX y unos auriculares TOPPING), pero funciona con cualquier teclado MIDI y sin Pianoteq.
+
+## Empezar desde este repositorio
+
+Requisitos: **Windows 10/11**, [Node.js](https://nodejs.org) ≥18 y **Microsoft Edge o Google Chrome** (Web MIDI). No hay dependencias npm ni compilación.
+
+```powershell
+git clone https://github.com/Tallulah88/oido.git
+cd oido
+npm start          # o: node server.mjs
+```
+
+Abre `http://localhost:8765` en Edge o Chrome, permite el acceso MIDI y conecta el teclado. También puedes ejecutar `Oido.vbs`: abre Edge con un perfil propio y apaga el servidor unos 90 s después de cerrar la ventana. Sin piano puedes responder con el teclado de pantalla o las filas `Z…M`/`Q…U` del PC. El progreso se guarda en `data\` (excluido de Git).
+
+**Sonido.** Elige una de estas opciones; la aplicación pasa automáticamente a la siguiente disponible:
+
+1. **Pianoteq en vivo** (realista, opcional): Pianoteq instalado en `C:\Program Files\Modartt\Pianoteq N`, con licencia y el instrumento *Shigeru Kawai SK-EX* (preset *SK-EX Warm*). Oído usa una copia privada de las preferencias y no las modifica. Si no puede usarlo, pasa a la opción siguiente.
+2. **Muestras renderizadas**: con Pianoteq disponible, `python tools\render_samples.py` genera 88 muestras en `public\samples` (no se redistribuyen por la licencia de Pianoteq).
+3. **Sonido básico**: un piano sintético sencillo generado en el navegador cuando no hay muestras. Sirve para practicar, pero no es un timbre realista.
+4. **El propio piano**: en Ajustes, «sonido interno del Clavinova» envía las notas al instrumento por MIDI.
+
+La ruta con corrección de sala por los altavoces del piano (`tools\live-*`, Python 3.12) y las IR de `public\ir` son específicas del equipo original; consulta [`tools/live-README.md`](tools/live-README.md) si quieres adaptarlas. Algunos nombres de dispositivos (Clavinova, TOPPING) se detectan por defecto, pero las salidas se pueden elegir en Ajustes.
+
+El resto de este documento describe el uso cotidiano en el equipo original.
+
+## Uso cotidiano
+
 Abre **Oído** desde el escritorio o el menú Inicio; también puedes ejecutar `Oido.vbs`. Enciende el Clavinova, elige dónde escuchar y empieza un ejercicio. Responde tocando el piano; también funcionan el teclado de pantalla y el del PC.
 
 La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque habitual apaga el servidor y su Pianoteq privado después de unos 90 segundos sin actividad de la ventana. No cierra otros programas musicales.
@@ -134,6 +165,33 @@ Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env`
 
 La prueba de render requiere `mido`, `numpy` y `soundfile`, ya instalados. Para regenerar las 88 muestras, cierra Oído y ejecuta `python tools\render_samples.py`. Se usa una copia privada de preferencias en modo solo lectura; se valida toda la biblioteca antes de sustituirla y se conserva la anterior como `.backup-…`. Los WAV y preferencias temporales se eliminan.
 
-La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios; `musical.js` contiene lectura/ritmo y `notation.js` el grabado limitado. La fuente musical local Bravura está distribuida sin modificaciones bajo SIL OFL, junto a su licencia en `public\fonts`; no se descarga al practicar. El repositorio Git **local** conserva la versión anterior y esta fase; no incluye datos, muestras, IR ni preferencias/licencias personales. No se ha publicado nada.
+La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios; `musical.js` contiene lectura/ritmo y `notation.js` el grabado limitado. La fuente musical local Bravura está distribuida sin modificaciones bajo SIL OFL, junto a su licencia en `public\fonts`; no se descarga al practicar.
+
+## Licencia
+
+El código propio de Oído se publica bajo la [licencia MIT](LICENSE). Bravura conserva su licencia SIL OFL 1.1. Pianoteq es software propietario de Modartt y **no** se incluye: tampoco sus muestras renderizadas, presets, preferencias ni estados. Las dependencias opcionales de Python (`pedalboard`, GPL-3.0; `sounddevice`, `soundfile`, `numpy`) se instalan desde PyPI y no se redistribuyen.
+
+## Copia externa y recuperación
+
+El repositorio público [github.com/Tallulah88/oido](https://github.com/Tallulah88/oido) contiene el código, las pruebas, la documentación y todo el historial de desarrollo. **No contiene** (por privacidad, tamaño o licencia):
+
+| Elemento | Ubicación | Cómo recuperarlo |
+|---|---|---|
+| Progreso y copias diarias | `data\progress.json`, `data\backups` | Solo desde una copia privada propia |
+| IR propias y originales | `data\ir`, `public\ir` | Copia privada o nueva medición REW |
+| Muestras renderizadas | `public\samples` | Copia privada o `python tools\render_samples.py` |
+| Pianoteq, licencia e instrumento | `C:\Program Files\Modartt`, `%APPDATA%\Modartt` | Reinstalar y activar desde la cuenta de Modartt |
+| Estado Warm privado | `%LOCALAPPDATA%\Oido\runtime\live-warm` | Recrearlo según `tools/live-README.md` |
+| Entorno Python del directo | `tools\live-env` | `py -3.12 -m venv tools\live-env` + `tools\live-requirements.txt` |
+| Perfil de Edge y acceso directo | `%LOCALAPPDATA%\Oido\edge-profile`, Escritorio | Se recrean; el acceso directo apunta a `Oido.vbs` |
+
+Para guardar lo privado en un ZIP **fuera del repositorio** (otro disco o una nube privada):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\backup-private.ps1 -Destination D:\Copias\Oido
+# -IncludeLicensed añade el estado Warm de Pianoteq, que puede contener datos de licencia: no lo compartas.
+```
+
+Restaurar: clona el repositorio, instala Node.js, descomprime el ZIP sobre la carpeta clonada (y `localappdata\…` en `%LOCALAPPDATA%`), y ejecuta `npm test` y `Oido.vbs`. No restaures un progreso antiguo encima de uno más reciente.
 
 Consulta [`docs/PHASE5.md`](docs/PHASE5.md) para la consolidación y el protocolo físico actual. [`docs/PHASE4.md`](docs/PHASE4.md) documenta la ampliación musical; [`docs/DECISIONS.md`](docs/DECISIONS.md) y [`docs/PHASE3.md`](docs/PHASE3.md), las decisiones de sonido. `AGENTS.md` orienta la continuación.

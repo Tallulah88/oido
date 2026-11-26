@@ -187,7 +187,31 @@ class Context {
   createDynamicsCompressor() { return Object.assign(new AudioNode(), { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {} }); }
   createBufferSource() { return new AudioNode(); }
   createWaveShaper() { return new AudioNode(); }
+  get sampleRate() { return 22050; }
+  createBuffer(channels, length, rate) { const data = new Float32Array(length); return { duration: length / rate, getChannelData: () => data }; }
 }
+
+test('a checkout without rendered samples plays a bounded synthetic piano; other load failures stay explicit', async () => {
+  const oldContext = globalThis.AudioContext, oldFetch = globalThis.fetch;
+  globalThis.AudioContext = Context;
+  try {
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    const s = new SampleEngine();
+    await s.load();
+    assert.ok(s.synthetic && s.ready);
+    const result = await s.play([{ t: 0, notes: [21, 60, 108], dur: 1, vel: 0.8 }]);
+    assert.equal(s.voices.size, 3); assert.ok(result.endsIn > 1);
+    for (const n of [21, 60, 108]) {
+      const data = s.buffers.get(n).getChannelData();
+      const peak = data.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+      assert.ok(data.every(Number.isFinite) && Math.abs(peak - 0.5) < 1e-6, `note ${n}`);
+    }
+    globalThis.fetch = async () => ({ ok: false, status: 500 });
+    const broken = new SampleEngine();
+    await assert.rejects(broken.load(), /HTTP 500/);
+    assert.ok(!broken.synthetic && !broken.ready);
+  } finally { globalThis.AudioContext = oldContext; globalThis.fetch = oldFetch; }
+});
 
 test('sample monitoring isolates channels and sostenuto, clears sustain on panic and bounds active polyphony', () => {
   const old = globalThis.AudioContext; globalThis.AudioContext = Context;

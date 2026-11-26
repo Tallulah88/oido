@@ -54,7 +54,17 @@ export class SampleEngine {
 
   /** Load all samples; notes in `priority` first. onProgress(loaded,total). */
   async load(priority = [], onProgress = () => {}) {
-    const m = await (await fetch(this.base + 'manifest.json')).json();
+    const res = await fetch(this.base + 'manifest.json');
+    if (res.status === 404) {
+      // Fresh public checkout: the Pianoteq-rendered library is not redistributed.
+      this.synthetic = true;
+      this.manifest = { low: 21, high: 108 };
+      this.total = this.loaded = 88;
+      onProgress(this.loaded, this.total);
+      return;
+    }
+    if (!res.ok) throw new Error(`No se pudo leer el índice de muestras (HTTP ${res.status})`);
+    const m = await res.json();
     this.manifest = m;
     const all = [];
     for (let n = m.low; n <= m.high; n++) all.push(n);
@@ -91,7 +101,7 @@ export class SampleEngine {
   }
 
   _voice(n, when, dur, vel, live = false) {
-    const buf = this.buffers.get(n);
+    const buf = this.buffers.get(n) ?? (this.synthetic ? this._synth(n) : null);
     if (!buf) throw new Error(`La nota ${n} todavía no está cargada`);
     if (this.voices.size >= 96) this._release(this.voices.values().next().value);
     const src = this.ctx.createBufferSource(); src.buffer = buf;
@@ -105,6 +115,25 @@ export class SampleEngine {
     const v = { src, g, live }; this.voices.add(v);
     src.onended = () => { this.voices.delete(v); src.disconnect(); g.disconnect(); };
     return v;
+  }
+
+  /** Basic additive piano-like tone, generated once per note when no sample library exists. */
+  _synth(n) {
+    const rate = this.ctx.sampleRate, f0 = 440 * 2 ** ((n - 69) / 12);
+    const len = Math.round(rate * 4), buf = this.ctx.createBuffer(1, len, rate), out = buf.getChannelData(0);
+    const base = 0.9 + 3.5 * Math.max(0, (108 - n) / 87);
+    let peak = 0;
+    for (let k = 1; k <= 10; k++) {
+      const f = f0 * k * Math.sqrt(1 + 0.0004 * k * k);
+      if (k > 1 && f > rate * 0.45) break;
+      const amp = 1 / k ** 1.4, w = 2 * Math.PI * f / rate, tau = base / (1 + 0.6 * (k - 1)) * rate;
+      for (let i = 0; i < len; i++) out[i] += amp * Math.sin(w * i) * Math.exp(-i / tau);
+    }
+    const attack = Math.round(rate * 0.004);
+    for (let i = 0; i < len; i++) { if (i < attack) out[i] *= i / attack; peak = Math.max(peak, Math.abs(out[i])); }
+    for (let i = 0; i < len; i++) out[i] *= 0.5 / (peak || 1);
+    this.buffers.set(n, buf);
+    return buf;
   }
 
   _release(voice) {

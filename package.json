@@ -1,6 +1,9 @@
 {
   "name": "oido",
   "private": true,
+  "description": "Ear training and piano practice with a MIDI piano: notes, intervals, chords, melodies, staff reading and rhythm.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/Tallulah88/oido.git" },
   "type": "module",
   "engines": { "node": ">=18" },
   "scripts": {
