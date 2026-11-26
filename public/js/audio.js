@@ -247,6 +247,19 @@ export class LiveEngine extends PianoteqEngine {
     this.info = await this.request(this.base + '/configure', fields, 65000);
     this.state = this.info.state;
   }
+  /** Silently opens each plausible driver for this output and reports the lowest stable declared latency. */
+  async detect(target, hints, profile) {
+    const result = await this.request(this.base + '/detect', { target, hints, profile }, 90000);
+    this.state = 'off';
+    return result;
+  }
+  async devices() {
+    const r = await fetch(this.base + '/devices', { signal: AbortSignal.timeout(65000) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+  /** The host reads the instrument itself (lower latency than relaying through the browser). */
+  get nativeMidi() { return !!this.info?.info?.midiInput?.open?.length; }
   async deactivate() {
     this._pending = [];
     await this.request(this.base + '/close');
@@ -261,7 +274,7 @@ export class MidiOutEngine {
   async resume() {}
   get outputLatency() { return 0; }
   play(events) {
-    if (!this.ready) throw new Error('El Clavinova dejó de estar disponible por MIDI');
+    if (!this.ready) throw new Error('El piano dejó de estar disponible por MIDI');
     let end = 0;
     const t0 = performance.now() + 30;
     for (const { ms, bytes } of schedule(events)) {

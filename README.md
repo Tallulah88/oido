@@ -81,6 +81,18 @@ El pedal derecho conserva su función musical. Con los atajos activados, los men
 
 ## Sonido y salidas
 
+Cada salida (PC/auriculares y altavoces del piano) tiene **su propio perfil** en Ajustes:
+
+- **Motor:** Pianoteq en vivo, standalone (solo PC) o muestras.
+- **Controlador y salida:** ASIO, WASAPI compartido o WASAPI exclusivo.
+- **Búfer**, **frecuencia de muestreo**, **corrección acústica** y **volumen**.
+
+**Detectar** prueba en silencio los controladores plausibles y elige el de menor latencia estable. No hay nombres de dispositivos fijos: sirve cualquier interfaz, DAC o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada y underruns). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
+
+Los mensajes MIDI irrelevantes del piano (por ejemplo CC19, volumen o program change) se descartan y se cuentan, sin tumbar el motor. Detalles y medidas: [`docs/PHASE6.md`](docs/PHASE6.md).
+
+Lo que sigue describe la configuración de referencia de este proyecto:
+
 **Auriculares:** Pianoteq en vivo, preset **Shigeru Kawai SK-EX Warm original**, sin corrección de sala. La monitorización permite oír lo que tocas con el volumen del piano al mínimo. Se usan preferencias privadas con la entrada MIDI nativa deshabilitada: así el piano no entra dos veces en Pianoteq ni elude el interruptor de monitorización. Tus preferencias originales se copian, no se editan.
 
 **Altavoces del Clavinova:** **Pianoteq VST3 en vivo → IR seleccionada → Line (Clavinova)** por USB. Conserva el modelado, las velocidades y los pedales del **SK-EX Warm original**, no una recreación por muestras. En Ajustes, «Pianoteq en vivo si está disponible» es el modo habitual; «Muestras» conserva la alternativa anterior. La cabecera muestra el motor efectivo y si hay corrección. «Ninguna» respeta el bypass: no se impone otro filtro. No se cambia la salida predeterminada de Windows, que sigue siendo TOPPING en este equipo.
@@ -115,7 +127,7 @@ Para probar una versión anterior, usa otro checkout y otro directorio de datos,
 
 ## Diagnóstico y límites de lo comprobado
 
-En **Ajustes → Diagnóstico → Comprobar piano, pedales y sonido**, pulsa **Empezar / reiniciar**, toca y suelta tres notas y pisa y suelta cada pedal. Después, con el volumen físico bajo, pulsa **Enviar nota suave** y confirma por dónde la oyes. Esta comprobación no puntúa, no graba, no modifica ajustes y se borra al salir.
+En **Ajustes → Diagnóstico → Comprobar piano, pedales y sonido**, pulsa **Empezar / reiniciar**, toca y suelta tres notas y pisa y suelta cada pedal. Después, con el volumen físico bajo, pulsa **Enviar nota suave** y confirma por dónde la oyes. Por último, toca algo rápido y valora el retraso (*Inmediato*, *Ligero* o *Molesto*). Se guardan las últimas 10 valoraciones junto con la latencia digital, para afinar la configuración con tu experiencia real. Esta comprobación no puntúa, no graba, no modifica ajustes y se borra al salir.
 
 **Ver diagnóstico** muestra motor, salida efectiva, estado del contexto de audio y versión de progreso. Incluye contadores y los últimos 20 mensajes recibidos de puertos MIDI reales: las simulaciones no incrementan esos contadores. Los tiempos son de recepción en el navegador, no de ataque acústico. Los registros habituales están en `data\server.log` y `data\server.log.err`.
 

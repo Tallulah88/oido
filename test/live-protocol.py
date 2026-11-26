@@ -19,7 +19,7 @@ def main():
         assert client.ready["outputStreams"] == 0
         assert client.ready["instrument"]["factoryParametersCompared"] == 215
         assert client.ready["instrument"]["maximumNormalizedFactoryDifference"] == 0
-        hardware.require(client.request("configure", route="speakers", api="asio", block=64))
+        hardware.require(client.request("configure", **hardware.output("speakers", "asio", block=64)))
         hardware.require(client.request("midi", messages=[
             [0x90, 60, 64], [0x90, 64, 64], [0xB0, 64, 127]]))
         time.sleep(0.1)
@@ -32,12 +32,12 @@ def main():
         report["panicCallbackBudgetExceeded"] = panic_status["processingExceededBlockBudget"]
         report["panicOutputUnderflows"] = panic_status["reportedOutputUnderflows"]
         assert panic_status["lastOutputSamplePeak"] == 0
-        hardware.require(client.request("configure", route="headphones", api="asio", block=64))
+        hardware.require(client.request("configure", **hardware.output("headphones", "asio", block=64)))
         status = hardware.require(client.request("status"))
         assert status["active"] and status["config"]["ir"] is None
         report["directAsioSwitch"] = True
-        hardware.require(client.request("configure", route="speakers", api="wasapi", block=128))
-        invalid = client.request("configure", route="speakers", api="wasapi", exclusive=True, block=128)
+        hardware.require(client.request("configure", **hardware.output("speakers", "wasapi", block=128)))
+        invalid = client.request("configure", **hardware.output("speakers", "wasapi", exclusive=True, block=128))
         assert not invalid["ok"] and invalid["error"] == "ValueError"
         status = hardware.require(client.request("status"))
         assert status["active"] and not status["config"]["exclusive"]
@@ -48,7 +48,7 @@ def main():
         report["quit"] = client.close()
     client = hardware.Client()
     try:
-        hardware.require(client.request("configure", route="headphones", api="asio", block=64))
+        hardware.require(client.request("configure", **hardware.output("headphones", "asio", block=64)))
         client.process.stdin.close()
         client.process.wait(timeout=20)
     finally:

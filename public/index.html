@@ -17,7 +17,7 @@
     </div>
     <div class="seg" id="out-switch" role="radiogroup" aria-label="Dónde escuchar">
       <button role="radio" data-output="pc" title="Auriculares o altavoces del PC (Pianoteq en vivo)">🎧 Auriculares</button>
-      <button role="radio" data-output="piano" title="Altavoces del Clavinova, con corrección de sala">🎹 Altavoces del piano</button>
+      <button role="radio" data-output="piano" title="Altavoces del piano digital (su salida de audio USB), con su propia corrección">🎹 Altavoces del piano</button>
     </div>
     <nav>
       <button id="btn-panic" title="Silenciar todas las notas" aria-label="Silenciar todas las notas">■</button>
@@ -90,32 +90,33 @@
             <label>Escuchar por
               <select name="output">
                 <option value="pc">Auriculares / altavoces del PC</option>
-                <option value="piano">Altavoces del Clavinova (SK-EX con corrección)</option>
-                <option value="piano-internal">Altavoces del Clavinova (su propio sonido, por MIDI)</option>
+                <option value="piano">Altavoces del piano (sonido de Oído, con corrección opcional)</option>
+                <option value="piano-internal">Altavoces del piano (su propio sonido, por MIDI)</option>
               </select></label>
-            <div class="mode-pc">
-              <label>Motor
-                <select name="engine">
-                  <option value="auto">Pianoteq en vivo (si no está disponible, muestras)</option>
-                  <option value="samples">Muestras grabadas de Pianoteq (navegador)</option>
-                </select></label>
-              <label class="check"><input type="checkbox" name="monitor"> Oír por aquí lo que toco en el piano (con el volumen del piano al mínimo)</label>
-              <p class="muted small" id="engine-info"></p>
-            </div>
-            <div class="mode-piano">
-              <label>Salida de audio del piano
-                <span><select name="pianoOut" id="sel-sink"></select>
-                <button type="button" id="btn-sinks">Buscar</button></span></label>
-              <label>Corrección de sala
-                <span><select name="correction" id="sel-ir"></select>
+            <label>Piano MIDI <select name="midiIn" id="sel-midi"></select></label>
+            <div class="mode-live" id="audio-profile">
+              <p class="small" id="profile-title"></p>
+              <label>Motor <select data-prof="engine" id="sel-engine"></select></label>
+              <label>Controlador y salida
+                <span><select data-prof="route" id="sel-route"></select>
+                <button type="button" id="btn-detect" title="Prueba en silencio cada controlador plausible y elige el de menor latencia estable">Detectar</button></span></label>
+              <label>Búfer <select data-prof="block" id="sel-block"></select></label>
+              <label>Frecuencia de muestreo <select data-prof="rate" id="sel-rate"><option value="44100">44,1 kHz</option><option value="48000">48 kHz</option></select></label>
+              <label>Corrección acústica
+                <span><select data-prof="correction" id="sel-ir"></select>
                 <button type="button" id="btn-ir-add">Añadir…</button>
                 <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista">✕</button></span></label>
               <input type="file" id="file-ir" accept=".wav,audio/wav" hidden>
-              <label>Motor de altavoces <select name="speakerEngine"><option value="auto">Pianoteq en vivo si está disponible</option><option value="samples">Muestras · ruta anterior</option></select></label>
-              <label>Volumen del directo <input type="range" name="speakerGain" min="0" max="0.2" step="0.01"></label>
-              <label class="check"><input type="checkbox" name="monitorPiano"> <span>Oír lo que toco con este mismo sonido (pon <i>Local Control</i> en Off en el piano para no oír dos pianos)</span></label>
-              <p class="muted small" id="sink-info"></p>
+              <label>Volumen del motor en vivo <input type="range" data-prof="gain" id="rng-gain" min="0" max="1" step="0.01"></label>
+              <p class="muted small" id="profile-info" role="status"></p>
             </div>
+            <div class="mode-pc">
+              <label class="check"><input type="checkbox" name="monitor"> Oír por aquí lo que toco en el piano (con el volumen del piano al mínimo)</label>
+            </div>
+            <div class="mode-piano">
+              <label class="check"><input type="checkbox" name="monitorPiano"> <span>Oír lo que toco con este mismo sonido (pon <i>Local Control</i> en Off en el piano para no oír dos pianos)</span></label>
+            </div>
+            <label class="check"><input type="checkbox" name="strictLatency"> Modo de baja latencia: si el motor en vivo falla, no monitorizar lo que toco con un motor más lento (avisa en rojo)</label>
             <label>Volumen de las muestras <input type="range" name="volume" min="0" max="1" step="0.05"></label>
           </fieldset>
           <fieldset><legend>Notas en una tonalidad</legend>
@@ -158,12 +159,19 @@
         <h3>Diagnóstico</h3>
         <details id="piano-check">
           <summary>Comprobar piano, pedales y sonido</summary>
-          <p>Enciende el Clavinova y conecta el USB. Pulsa «Empezar»; toca y suelta tres notas y cada pedal. El teclado de pantalla no cuenta.</p>
+          <p>Enciende el piano y conecta el USB. Pulsa «Empezar»; toca y suelta tres notas y cada pedal. El teclado de pantalla no cuenta.</p>
           <button type="button" id="btn-check-midi">Empezar / reiniciar</button>
           <p id="check-midi" class="small" role="status"></p>
           <p>Con el volumen bajo, envía una nota para comprobar que la oyes por la salida elegida. No se graba audio ni se guarda esta prueba.</p>
           <button type="button" id="btn-check-audio">Enviar nota suave</button>
           <p id="check-audio" class="small" role="status"></p>
+          <p>Latencia al tocar (sin micrófono): con «Oír lo que toco» activado, toca notas cortas y firmes. Si tu instrumento tiene sonido propio, déjalo bajo como referencia instantánea: oír dos ataques separados indica retraso. ¿Cómo lo notas?</p>
+          <div id="latency-verdict">
+            <button type="button" data-verdict="immediate">Inmediato</button>
+            <button type="button" data-verdict="slight">Ligero retraso</button>
+            <button type="button" data-verdict="annoying">Retraso molesto</button>
+          </div>
+          <p id="check-latency" class="small" role="status"></p>
         </details>
         <p class="muted small">El búfer de Pianoteq no es la latencia total. Los tiempos del navegador son estimaciones del controlador, no mediciones acústicas.</p>
         <button id="btn-diagnostics">Ver diagnóstico</button>

@@ -9,7 +9,7 @@ const worker = `
 import readline from 'node:readline';
 const emit = (value) => console.log(JSON.stringify(value));
 const status = { configured: false, active: false, midiMessages: 0 };
-setTimeout(() => emit({ event: 'ready', noNativeMidiInput: true,
+setTimeout(() => emit({ event: 'ready', noNativeMidiInput: true, midiInputsOpen: 0, outputStreams: 0, devices: [], midiPorts: [],
   instrument: { preset: 'Shigeru Kawai SK-EX Warm', factoryParametersCompared: 215,
     maximumNormalizedFactoryDifference: 0 } }), Number(process.argv[1] ?? 0));
 const input = readline.createInterface({ input: process.stdin });

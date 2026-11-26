@@ -125,3 +125,13 @@ Las preferencias del instrumento están en `%APPDATA%\Modartt\Pianoteq93.prefs`;
 Próxima mejora de mayor impacto: una canción/host aislado para Pianoteq + convolución en vivo con medición real de ida y vuelta. Después, validar retención y ergonomía con práctica humana antes de añadir dictados o lectura temporal.
 
 La continuación y revisión de estas conclusiones está en [Fase 3](PHASE3.md) y [Fase 4](PHASE4.md). Las cifras y limitaciones anteriores corresponden a la segunda fase; no se sustituyen retroactivamente por resultados nuevos.
+
+## Fase 6: audio de baja latencia (decisiones revisadas)
+
+- **Filtrar en vez de rechazar MIDI.** La protección del preset rechazaba cualquier CC desconocido y tumbaba el directo con los CC19/CC88 del CLP-825. Ahora se reenvía solo lo musical y el resto se descarta y se cuenta. La protección se mantiene.
+- **Host propio también para auriculares.** El motor en vivo pasa a ser el predeterminado en ambas salidas, con el controlador elegido por perfil. El standalone privado queda como alternativa. Motivo: mismo motor, MIDI nativo opcional y configuración efectiva observable.
+- **Perfiles por salida y sin dispositivos fijos.** Los nombres de este equipo solo aparecen como valores por defecto de las pruebas de hardware, sustituibles por variables de entorno.
+- **Latencia sin micrófono.** Por decisión del usuario, no se mide con el micrófono de la webcam y se retira una conclusión basada en él. Se informan solo cifras digitales etiquetadas; la percepción se recoge con una valoración guiada.
+- **No modificar el driver Yamaha.** Su modo *Stable* fija 15,3 ms. Se recomienda el modo *Low Latency* en su panel, sin cambiarlo automáticamente.
+
+Detalle y evidencia en [Fase 6](PHASE6.md).

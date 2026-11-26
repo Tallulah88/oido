@@ -2,13 +2,41 @@ export const panic = () => Array.from({ length: 16 }, (_, ch) => [
   0xb0 | ch, 64, 0, 0xb0 | ch, 66, 0, 0xb0 | ch, 67, 0, 0xb0 | ch, 120, 0,
 ]).flat();
 
-export function validateMidi(bytes) {
-  if (!Array.isArray(bytes) || bytes.length > 4096 || bytes.length % 3 ||
+/** Controllers that reach an instrument. CC88 is the high-resolution velocity prefix
+ * (Clavinovas and other pianos send it with notes); everything else is dropped, never fatal. */
+export const MUSICAL_CC = Object.freeze([64, 66, 67, 88, 120, 123]);
+const messageLength = (status) => ((status & 0xf0) === 0xc0 || (status & 0xf0) === 0xd0 ? 2 : 3);
+
+/** Structural validation: a flat list of complete channel-voice messages. */
+export function parseMidi(bytes) {
+  if (!Array.isArray(bytes) || !bytes.length || bytes.length > 4096 ||
       bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)) throw new Error('MIDI inválido');
-  for (let i = 0; i < bytes.length; i += 3) {
-    if (![0x80, 0x90, 0xb0].includes(bytes[i] & 0xf0) || bytes[i + 1] > 127 || bytes[i + 2] > 127) throw new Error('Mensaje MIDI no admitido');
+  const messages = [];
+  for (let i = 0; i < bytes.length;) {
+    const status = bytes[i];
+    if (status < 0x80 || status > 0xef) throw new Error('Mensaje MIDI no admitido');
+    const length = messageLength(status), message = bytes.slice(i, i + length);
+    if (message.length !== length || message.slice(1).some((b) => b > 127)) throw new Error('Mensaje MIDI incompleto');
+    messages.push(message); i += length;
   }
-  return bytes;
+  return messages;
+}
+export function validateMidi(bytes) { parseMidi(bytes); return bytes; }
+/** Null when an instrument may receive it, otherwise a short reason for counters. */
+export function midiDropReason(message) {
+  const kind = message[0] & 0xf0;
+  if (kind === 0xb0) return MUSICAL_CC.includes(message[1]) ? null : `cc${message[1]}`;
+  if (kind === 0xc0) return 'program';
+  return null;
+}
+export function filterMusicalMidi(bytes) {
+  const kept = [], dropped = {};
+  for (const message of parseMidi(bytes)) {
+    const reason = midiDropReason(message);
+    if (reason) dropped[reason] = (dropped[reason] ?? 0) + 1;
+    else kept.push(...message);
+  }
+  return { bytes: kept, dropped };
 }
 export function validateEvents(events) {
   if (!Array.isArray(events) || events.length > 512) throw new Error('Guion de audio inválido');

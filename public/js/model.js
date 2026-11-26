@@ -1,18 +1,34 @@
 import { EXERCISES } from './exercises.js';
 import { emptyExerciseState, restoreContexts, CONTEXT_LIMIT } from './progress.js';
+import { PROFILE_DEFAULTS, normalizeProfile } from './audio-profile.js';
 
 export const DEFAULTS = {
-  output: 'pc', engine: 'auto', volume: 0.8, notation: 'es',
+  output: 'pc', volume: 0.8, notation: 'es',
   keyMode: 'fixed', fixedKey: 'C', keyChangeEvery: 8, contextMode: 'always',
   range: 'narrow', sessionLength: 20, wash: false, autoNext: true,
-  pianoOut: '', correction: 'ir/clp825-bass-boost.wav', monitor: true, monitorPiano: false,
-  speakerEngine: 'auto', speakerGain: 0.12,
+  audio: { pc: { ...PROFILE_DEFAULTS.pc }, piano: { ...PROFILE_DEFAULTS.piano } },
+  strictLatency: true, midiIn: '', monitor: true, monitorPiano: false,
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
   readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80,
+  latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
 };
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v, max = 1e8) => Number.isInteger(v) && v >= 0 ? Math.min(v, max) : 0;
 const bounded = (v, lo, hi, fallback) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
+
+/**
+ * Per-output audio profiles. Older progress files stored one engine choice, a browser sink label and one speaker
+ * correction; they are carried into the profiles so nobody loses a chosen correction or volume.
+ */
+export function migrateAudio(settings) {
+  const old = object(settings) ? settings : {};
+  if (object(old.audio)) return { pc: normalizeProfile(old.audio.pc, 'pc'), piano: normalizeProfile(old.audio.piano, 'piano') };
+  const pc = { engine: old.engine === 'samples' ? 'samples' : 'live' };
+  const piano = { engine: old.speakerEngine === 'samples' ? 'samples' : 'live' };
+  if (typeof old.correction === 'string') piano.correction = old.correction;
+  if (Number.isFinite(old.speakerGain)) piano.gain = old.speakerGain;
+  return { pc: normalizeProfile(pc, 'pc'), piano: normalizeProfile(piano, 'piano') };
+}
 
 /** Repair invalid fields, not a damaged JSON file. Recovery of the original file is the server's responsibility. */
 export function normalizeProgress(raw) {
@@ -23,27 +39,29 @@ export function normalizeProgress(raw) {
   }
   const s = { ...DEFAULTS, ...(object(raw.settings) ? raw.settings : {}) };
   if (s.engine === 'clavinova') { s.output = 'piano-internal'; s.engine = 'auto'; }
-  if (s.engine === 'pianoteq') s.engine = 'auto';
   if (s.sink && /clavinova/i.test(s.sinkLabel ?? '')) s.output = 'piano';
+  s.audio = migrateAudio(raw.settings);
   const enums = {
-    output: ['pc', 'piano', 'piano-internal'], engine: ['auto', 'samples'],
-    speakerEngine: ['auto', 'samples'],
+    output: ['pc', 'piano', 'piano-internal'],
     notation: ['es', 'en'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
     readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
-  for (const k of ['wash', 'autoNext', 'monitor', 'monitorPiano', 'exactOctave', 'exactInversion', 'pedalControls']) {
+  for (const k of ['wash', 'autoNext', 'monitor', 'monitorPiano', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency']) {
     if (typeof s[k] !== 'boolean') s[k] = DEFAULTS[k];
   }
   s.volume = bounded(s.volume, 0, 1, DEFAULTS.volume);
-  s.speakerGain = bounded(s.speakerGain, 0, 0.2, DEFAULTS.speakerGain);
+  s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
   s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));
-  s.pianoOut = typeof s.pianoOut === 'string' ? s.pianoOut.slice(0, 250) : '';
-  s.correction = typeof s.correction === 'string' && /^(?:|(?:ir|user-ir)\/[^/\\]+\.wav)$/i.test(s.correction) ? s.correction : DEFAULTS.correction;
+  s.latencyChecks = (Array.isArray(s.latencyChecks) ? s.latencyChecks : []).filter((c) => object(c) &&
+    ['immediate', 'slight', 'annoying'].includes(c.verdict) && typeof c.at === 'string').slice(-10).map((c) => ({
+    at: c.at.slice(0, 40), verdict: c.verdict, output: typeof c.output === 'string' ? c.output.slice(0, 20) : '',
+    route: typeof c.route === 'string' ? c.route.slice(0, 200) : '',
+    midiToDacMs: Number.isFinite(c.midiToDacMs) ? Math.round(c.midiToDacMs * 10) / 10 : null }));
   const settings = Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, s[k]]));
   const exercises = {};
   for (const [id, ex] of Object.entries(EXERCISES)) {

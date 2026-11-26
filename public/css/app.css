@@ -44,8 +44,9 @@ code { color: var(--accent); }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button.on { background: var(--accent); color: #1a1206; font-weight: 600; }
 .settings[data-output="pc"] .mode-piano, .settings[data-output="piano"] .mode-pc,
-.settings[data-output="piano-internal"] .mode-pc, .settings[data-output="piano-internal"] .mode-piano { display: none; }
-.mode-pc, .mode-piano { display: grid; gap: .7rem; }
+.settings[data-output="piano-internal"] .mode-pc, .settings[data-output="piano-internal"] .mode-piano, .settings[data-output="piano-internal"] .mode-live { display: none; }
+.mode-pc, .mode-piano, .mode-live { display: grid; gap: .7rem; }
+.mode-live { border-left: 2px solid var(--line); padding-left: .8rem; }
 nav { display: flex; gap: .4rem; }
 nav button { padding: .4em .7em; }
 
@@ -170,3 +171,4 @@ input[type=number] { width: 5rem; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+#latency-verdict { display: flex; flex-wrap: wrap; gap: .5rem; }

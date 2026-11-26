@@ -130,9 +130,15 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     const script = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' });
     assert.equal(script.status, 400);
     assert.equal((await (await fetch(url + '/api/live/status')).json()).available, false);
+    const profile = { engine: 'live', api: 'wasapi', device: 'Any output', block: 0, exclusive: false, gain: 0 };
     for (const correction of ['user-ir/%ZZ.wav', 'user-ir/%2e%2e%5csecret.wav', '../secret.wav']) {
-      const request = { mode: 'auto', device: 'Line (Clavinova)', gain: 0.12, correction };
-      assert.equal((await fetch(url + '/api/live/configure', { method: 'POST', body: JSON.stringify(request) })).status, 400);
+      const request = { target: 'piano', profile: { ...profile, correction } };
+      const r = await fetch(url + '/api/live/configure', { method: 'POST', body: JSON.stringify(request) });
+      assert.equal(r.status, 400); assert.match((await r.json()).error, /corrección/);
+    }
+    for (const request of [{ target: 'tv', profile }, { target: 'pc', profile: { ...profile, device: '' } }, { target: 'pc', profile: { ...profile, engine: 'samples' } }]) {
+      const r = await fetch(url + '/api/live/configure', { method: 'POST', body: JSON.stringify(request) });
+      assert.equal(r.status, 400, JSON.stringify(request));
     }
     assert.equal((await fetch(url + '/api/live/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' })).status, 400);
     assert.equal((await fetch(url + '/api/live/close', { method: 'POST' })).status, 200);

@@ -1,9 +1,16 @@
 param(
   [Parameter(Mandatory=$true)][string]$Destination,
-  [string]$Source = (Join-Path $env:APPDATA 'Modartt\Pianoteq93.prefs')
+  [string]$Source = ''
 )
 $ErrorActionPreference = 'Stop'
 try {
+  if (-not $Source) {
+    # Newest installed Pianoteq version (e.g. Pianoteq93.prefs); override with -Source.
+    $Source = Get-ChildItem (Join-Path $env:APPDATA 'Modartt') -Filter 'Pianoteq*.prefs' -ErrorAction Stop |
+      Where-Object Name -match '^Pianoteq(\d+)\.prefs$' |
+      Sort-Object { [int]($_.Name -replace '\D', '') } -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (-not $Source) { throw 'Sin preferencias' }
+  }
   $xml = New-Object System.Xml.XmlDocument
   $xml.PreserveWhitespace = $true
   $xml.Load($Source)

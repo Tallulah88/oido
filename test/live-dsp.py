@@ -164,10 +164,22 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(timeline.block(128), [])
         self.assertFalse(timeline.live or timeline.script or timeline.pending)
 
-    def test_rejects_preset_changes_and_unbalanced_notes(self):
-        for message in ([0xC0, 1], [0xB0, 7, 127], [0x90, 60, 128], [0x90, True, 72]):
+    def test_structural_errors_raise_but_unknown_controllers_are_dropped_not_fatal(self):
+        for message in ([0x90, 60, 128], [0x90, True, 72], [0x90, 60], [0xF0, 1, 2], []):
             with self.assertRaises(ValueError):
                 core.midi_bytes(message)
+        # Regression: a Clavinova sends CC88 (high-resolution velocity) and CC19 with notes. Any ValueError here
+        # used to fail /api/live/midi and drop the whole live engine to browser samples.
+        timeline = core.Timeline()
+        stream = [[0xB0, 88, 12], [0x90, 60, 72], [0xB0, 19, 0], [0xB0, 64, 127], [0xC0, 1], [0xB0, 7, 127],
+                  [0xB0, 67, 127], [0x80, 60, 0]]
+        for message in stream:
+            timeline.midi(message)
+        self.assertEqual(timeline.immediate, [(0xB0, 88, 12), (0x90, 60, 72), (0xB0, 64, 127), (0xB0, 67, 127), (0x80, 60, 0)])
+        self.assertEqual([core.midi_drop_reason(tuple(m)) for m in ([0xB0, 19, 0], [0xC0, 1], [0xB0, 7, 127])],
+                         ["cc19", "program", "cc7"])
+
+    def test_rejects_unbalanced_notes(self):
         with self.assertRaises(ValueError):
             core.Timeline().play([{"atMs": 0, "bytes": [0x90, 60, 72]}])
 

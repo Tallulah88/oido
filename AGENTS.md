@@ -13,8 +13,10 @@ Aplicación personal local para Windows y Yamaha CLP-825; código en este reposi
 
 ## Contexto técnico
 
-- Leer `README.md`, `docs\DECISIONS.md`, `docs\PHASE3.md`, `docs\PHASE4.md` y `docs\PHASE5.md` según el área que se vaya a cambiar. Los informes anteriores son históricos, no el estado actual de todas las capacidades.
-- Mantener **Shigeru Kawai SK-EX Warm original**; IR solo para altavoces. Auriculares: standalone privado TOPPING ASIO. Altavoces: host VST3 propio + IR seleccionada, WASAPI compartido; muestras como alternativa explícita.
+- Leer `README.md`, `docs\DECISIONS.md`, `docs\PHASE3.md`, `docs\PHASE4.md`, `docs\PHASE5.md` y `docs\PHASE6.md` según el área que se vaya a cambiar. Los informes anteriores son históricos, no el estado actual de todas las capacidades.
+- Mantener **Shigeru Kawai SK-EX Warm original**; IR solo para altavoces. Perfiles por salida en `settings.audio.{pc,piano}` (`public\js\audio-profile.js`): motor en vivo por defecto (host VST3 propio con ASIO/WASAPI elegido), standalone y muestras como alternativas explícitas. No codificar nombres de dispositivos en la lógica; las pruebas de hardware usan variables `OIDO_TEST_*` (ver `docs\PHASE6.md`).
+- Política MIDI única (`public\js\midi-events.js` y `tools\live-core.py`): reenviar notas, pedales 64/66/67, CC88 y pánico; descartar y contar el resto. Un mensaje irrelevante nunca debe hacer fallar un lote ni tumbar el motor (causa de «Directo no disponible» con CC19/CC88).
+- Latencia: informar solo cifras digitales (latencia declarada por el driver y tiempos del host) etiquetadas como tales. **No medir con el micrófono de la webcam** (decisión del usuario). La sensación real se registra con la valoración guiada de «Comprobar piano». No cambiar ajustes del driver Yamaha ni del sistema sin aprobación.
 - Las preferencias de Pianoteq contienen licencias. No imprimir, copiar a documentación ni versionar sus valores. Usar `tools\prepare-pianoteq.ps1` y modo solo lectura.
 - No adoptar, matar ni modificar procesos/canciones/configuraciones de otras aplicaciones. El servidor administra solo su standalone privado y su árbol JSONL `lib\live-host.mjs` → `tools\live-host.py`. Esperar cierre completo al cambiar de motor.
 - `npm test` es aislado. `python test\e2e.py` crea servidor, perfil y archivos temporales. No dirigir `--url` al servidor cotidiano.

@@ -22,9 +22,38 @@ from pedalboard import Convolution, load_plugin
 import soundfile as sf
 
 ROOT = Path(__file__).resolve().parent.parent
-PRESET = "Shigeru Kawai SK-EX Warm"
-PLUGIN = r"C:\Program Files\Common Files\VST3\Pianoteq 9.vst3\Contents\x86_64-win\Pianoteq 9.vst3"
+
+
+def _latest(pattern_root, pattern, inner=""):
+    """Newest installed Pianoteq by version number; environment variables override discovery."""
+    candidates = []
+    for found in Path(pattern_root).glob(pattern):
+        version = re.search(r"(\d+)(?:\.(\d+))?", found.name)
+        target = found / inner if inner else found
+        if version and target.exists():
+            candidates.append(((int(version.group(1)), int(version.group(2) or 0)), target))
+    return str(max(candidates)[1]) if candidates else ""
+
+
+PRESET = os.environ.get("OIDO_PIANOTEQ_PRESET") or "Shigeru Kawai SK-EX Warm"
+def _plugin():
+    bundle = _latest(r"C:\Program Files\Common Files\VST3", "Pianoteq *.vst3", r"Contents\x86_64-win")
+    return next((str(p) for p in Path(bundle).glob("*.vst3")), "") if bundle else ""
+
+
+def _standalone():
+    folder = _latest(r"C:\Program Files\Modartt", "Pianoteq *")
+    return next((str(p) for p in Path(folder).glob("Pianoteq *.exe")
+                 if not re.search(r"setup|uninst", p.name, re.I)), "") if folder else ""
+
+
+PLUGIN = os.environ.get("OIDO_PIANOTEQ_VST3") or _plugin()
+STANDALONE = os.environ.get("OIDO_PIANOTEQ_EXE") or _standalone()
 RATE = 44100
+RATES = (44100, 48000)
+# Musical controllers reaching the instrument. CC88 is MIDI's high-resolution velocity prefix
+# (sent by e.g. Yamaha Clavinovas); Pianoteq refines note velocity with it and no parameter changes.
+MUSICAL_CC = frozenset((64, 66, 67, 88, 120, 123))
 IR = ROOT / "public" / "ir" / "clp825-bass-boost.wav"
 RUNTIME = Path(os.environ["LOCALAPPDATA"]) / "Oido" / "runtime"
 SNAPSHOT_DIRECTORY = RUNTIME / "live-warm"
@@ -236,8 +265,10 @@ def factory_reference():
                 device.clear()
         with private_directory(private.parent):
             xml.write("Pianoteq93.prefs", encoding="utf-8", xml_declaration=True)
+        if not STANDALONE:
+            raise RuntimeError("Pianoteq standalone not found; set OIDO_PIANOTEQ_EXE")
         process = subprocess.Popen([
-            r"C:\Program Files\Modartt\Pianoteq 9\Pianoteq 9.exe",
+            STANDALONE,
             "--headless", "--quiet", "--no-audio-prefs",
             "--prefs", str(private), "--prefs-read-only", "--preset", PRESET,
             "--serve", f"127.0.0.1:{port}", "--do-not-block-screensaver",
@@ -294,6 +325,8 @@ def factory_plugin(*, use_snapshot=True):
     if snapshot is None:
         parameters, reference_facts = factory_reference()
     try:
+        if not PLUGIN:
+            raise RuntimeError("Pianoteq VST3 not found; set OIDO_PIANOTEQ_VST3")
         plugin = load_plugin(PLUGIN, initialization_timeout=20)
         if snapshot is None:
             if not plugin.is_instrument or not exact_preset_in_state(plugin):
@@ -322,22 +355,43 @@ def factory_plugin(*, use_snapshot=True):
         raise
 
 
+def resample_ir(kernel, source, target):
+    """Band-limited FFT resampling of a whole impulse; explicit and reported, never silent."""
+    if source == target:
+        return kernel
+    frames = len(kernel)
+    out_frames = max(1, round(frames * target / source))
+    size = 1 << math.ceil(math.log2(max(frames, out_frames) * 2))
+    spectrum = np.fft.rfft(kernel.astype(np.float64), n=size, axis=0)
+    out_size = round(size * target / source)
+    bins = out_size // 2 + 1
+    resized = np.zeros((bins, kernel.shape[1]), dtype=np.complex128)
+    keep = min(bins, spectrum.shape[0])
+    resized[:keep] = spectrum[:keep]
+    result = np.fft.irfft(resized, n=out_size, axis=0) * (out_size / size)
+    return np.ascontiguousarray(result[:out_frames], dtype=np.float32)
+
+
 class ExactConvolver:
     """Compensate JUCE's hidden IR normalisation, then verify the whole impulse."""
-    def __init__(self, path=IR, block=128):
-        kernel, rate = sf.read(path, dtype="float32", always_2d=True)
-        if rate != RATE or kernel.shape[1] not in (1, 2) or not np.isfinite(kernel).all():
-            raise ValueError("IR must be finite mono/stereo at 44100 Hz; no implicit resampling")
-        if not 1 <= len(kernel) <= 10 * RATE:
+    def __init__(self, path=IR, block=128, rate=RATE):
+        kernel, source_rate = sf.read(path, dtype="float32", always_2d=True)
+        if rate not in RATES or kernel.shape[1] not in (1, 2) or not np.isfinite(kernel).all():
+            raise ValueError("IR must be finite mono/stereo and the output rate 44100 or 48000 Hz")
+        if not 8000 <= source_rate <= 192000:
+            raise ValueError("IR sample rate is outside 8-192 kHz")
+        if not 1 <= len(kernel) <= 10 * source_rate:
             raise ValueError("IR length is outside the experiment's bounds")
+        kernel = resample_ir(kernel, source_rate, rate)
+        self.rate = rate
         if kernel.shape[1] == 1:
             kernel = np.repeat(kernel, 2, axis=1)
         self.block = block
-        self.effect = Convolution(np.ascontiguousarray(kernel.T), mix=1.0, sample_rate=RATE)
+        self.effect = Convolution(np.ascontiguousarray(kernel.T), mix=1.0, sample_rate=rate)
         count = math.ceil((len(kernel) + block) / block) * block
         impulse = np.zeros((2, count), dtype=np.float32)
         impulse[:, 0] = 1
-        measured = self.effect(impulse, RATE, buffer_size=block, reset=True)
+        measured = self.effect(impulse, rate, buffer_size=block, reset=True)
         target = np.zeros_like(measured)
         target[:, :len(kernel)] = kernel.T
         gains = []
@@ -353,43 +407,57 @@ class ExactConvolver:
             raise RuntimeError("Convolution changed IR shape/delay; refusing approximate correction")
         self.facts = {
             "ir": Path(path).name, "irFrames": len(kernel),
-            "rate": RATE, "normalisationCompensation": gains,
+            "rate": rate, "irSourceRate": source_rate, "resampled": source_rate != rate,
+            "normalisationCompensation": gains,
             "wholeImpulseMaxError": self.max_error, "impulsePeakIndex": np.argmax(np.abs(kernel), axis=0).tolist(),
-            "wetOnly": True,
+            "wetOnly": True, "addedLatencyFrames": 0,
         }
         self.reset()
 
     def reset(self):
         self.effect.reset()
-        self.effect(np.zeros((2, self.block), dtype=np.float32), RATE,
+        self.effect(np.zeros((2, self.block), dtype=np.float32), self.rate,
                     buffer_size=self.block, reset=False)
         self.effect.reset()
 
     def process(self, audio):
-        result = self.effect(audio, RATE, buffer_size=self.block, reset=False)
+        result = self.effect(audio, self.rate, buffer_size=self.block, reset=False)
         if result.shape != audio.shape:
             raise RuntimeError("Convolver returned a buffered/short block")
         return result * self.gains[:, None]
 
 
 def midi_bytes(value):
-    if not isinstance(value, list) or not value or any(type(v) is not int for v in value):
+    """Structural validation only: a well-formed channel-voice message as a tuple."""
+    if not isinstance(value, (list, tuple)) or not value or any(type(v) is not int for v in value):
         raise ValueError("midi bytes must be an integer list")
     status = value[0]
+    if not 0x80 <= status <= 0xEF:
+        raise ValueError("Only channel MIDI is accepted; SysEx/system messages are disabled")
     kind = status & 0xF0
-    if kind not in (0x80, 0x90, 0xA0, 0xB0, 0xD0, 0xE0) or not 0x80 <= status <= 0xEF:
-        raise ValueError("Only musical channel MIDI is accepted; program changes/SysEx are disabled")
-    if len(value) != (2 if kind == 0xD0 else 3) or any(not 0 <= v <= 127 for v in value[1:]):
+    if len(value) != (2 if kind in (0xC0, 0xD0) else 3) or any(not 0 <= v <= 127 for v in value[1:]):
         raise ValueError("Invalid MIDI message length or data")
-    if kind == 0xB0 and value[1] not in (64, 66, 67, 120, 123):
-        raise ValueError("Only musical pedals and panic CCs are allowed; preset controls are disabled")
     return tuple(value)
+
+
+def midi_drop_reason(message):
+    """None when the instrument may receive it; otherwise a short counter key.
+
+    Unknown or preset-affecting input is dropped and counted, never an engine failure:
+    pianos send vendor controllers (e.g. Clavinova CC19) alongside notes."""
+    kind = message[0] & 0xF0
+    if kind in (0x80, 0x90, 0xA0, 0xD0, 0xE0):
+        return None
+    if kind == 0xB0:
+        return None if message[1] in MUSICAL_CC else f"cc{message[1]}"
+    return "program" if kind == 0xC0 else "other"
 
 
 class Timeline:
     """Sample-clock scheduling and note ownership: stopping a script preserves live keys."""
     MAX_EVENTS = 8192
-    def __init__(self):
+    def __init__(self, rate=RATE):
+        self.rate = rate
         self.frame = 0
         self.serial = itertools.count()
         self.pending = []
@@ -427,7 +495,9 @@ class Timeline:
     def midi(self, value):
         if len(self.immediate) >= self.max_events:
             raise ValueError("MIDI queue full")
-        self.immediate.append(midi_bytes(value))
+        message = midi_bytes(value)
+        if midi_drop_reason(message) is None:
+            self.immediate.append(message)
 
     def stop(self):
         self.pending.clear()
@@ -440,7 +510,7 @@ class Timeline:
         return self.sequence
 
     @staticmethod
-    def prepare(events):
+    def prepare(events, rate=RATE):
         if not isinstance(events, list) or len(events) > Timeline.MAX_EVENTS:
             raise ValueError("play.events must be a bounded list")
         validated = []
@@ -453,7 +523,7 @@ class Timeline:
             message = midi_bytes(event.get("bytes"))
             if message[0] & 0xF0 not in (0x80, 0x90):
                 raise ValueError("Scheduled scripts accept only notes; pedals remain live MIDI")
-            validated.append((round(ms * RATE / 1000), message))
+            validated.append((round(ms * rate / 1000), message))
         counts = collections.Counter()
         for _, message in sorted(validated, key=lambda e: e[0]):
             key = message[0] & 0x0F, message[1]
@@ -472,7 +542,7 @@ class Timeline:
         return self.sequence
 
     def play(self, events):
-        return self.play_prepared(self.prepare(events))
+        return self.play_prepared(self.prepare(events, self.rate))
 
     def block(self, frames):
         output, self.releases = self.releases, []
@@ -482,7 +552,7 @@ class Timeline:
         end = self.frame + frames
         while self.pending and self.pending[0][0] < end:
             frame, _, message = heapq.heappop(self.pending)
-            self._emit(message, self.script, max(0, frame - self.frame) / RATE, output)
+            self._emit(message, self.script, max(0, frame - self.frame) / self.rate, output)
         self.frame = end
         return output
 

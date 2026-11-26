@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -10,6 +11,18 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+# The maintainer's rig; other setups override these exact PortAudio names with environment variables.
+DEVICES = {
+    ("speakers", "asio"): os.environ.get("OIDO_TEST_SPEAKERS_ASIO", "Yamaha Steinberg USB ASIO"),
+    ("speakers", "wasapi"): os.environ.get("OIDO_TEST_SPEAKERS_WASAPI", "Line (Clavinova)"),
+    ("headphones", "asio"): os.environ.get("OIDO_TEST_HEADPHONES_ASIO", "Topping USB Audio Device"),
+    ("headphones", "wasapi"): os.environ.get("OIDO_TEST_HEADPHONES_WASAPI", "Speakers (TOPPING USB DAC)"),
+}
+
+
+def output(route, api, **fields):
+    """Host configure fields for a named test route ('speakers' or 'headphones')."""
+    return dict(fields, api=api, device=DEVICES[(route, api)], label=route)
 
 
 class Client:
@@ -135,7 +148,7 @@ def exercise(client, configuration, seconds):
 
 
 def cancellation_checks(client):
-    require(client.request("configure", route="speakers", api="wasapi", block=128, gain=0.08))
+    require(client.request("configure", **output("speakers", "wasapi", block=128, gain=0.08)))
     require(client.request("midi", messages=[[0x90, 60, 64], [0x90, 64, 64]]))
     events = [{"atMs": 0, "bytes": [0x90, 60, 72]},
               {"atMs": 5000, "bytes": [0x80, 60, 64]},
@@ -161,14 +174,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seconds", type=int, default=12)
     cases = {
-        "shared": {"route": "speakers", "api": "wasapi", "block": 128, "gain": 0.08},
-        "yamaha64": {"route": "speakers", "api": "asio", "block": 64, "gain": 0.08},
-        "yamaha128": {"route": "speakers", "api": "asio", "block": 128, "gain": 0.08},
-        "native": {"route": "speakers", "api": "wasapi", "exclusive": True, "block": 0, "gain": 0.08},
-        "native-low": {"route": "speakers", "api": "wasapi", "exclusive": True, "block": 0,
-                       "latencyMs": 3, "gain": 0.08},
-        "topping64": {"route": "headphones", "api": "asio", "block": 64, "gain": 0.08},
-        "topping-shared": {"route": "headphones", "api": "wasapi", "block": 128, "gain": 0.08},
+        "shared": output("speakers", "wasapi", block=128, gain=0.08),
+        "yamaha64": output("speakers", "asio", block=64, gain=0.08),
+        "yamaha128": output("speakers", "asio", block=128, gain=0.08),
+        "native": output("speakers", "wasapi", exclusive=True, block=0, gain=0.08),
+        "native-low": output("speakers", "wasapi", exclusive=True, block=0, latencyMs=3, gain=0.08),
+        "topping64": output("headphones", "asio", block=64, gain=0.08),
+        "topping-shared": output("headphones", "wasapi", block=128, gain=0.08),
     }
     parser.add_argument("--case", action="append", choices=cases)
     args = parser.parse_args()

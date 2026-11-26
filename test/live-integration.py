@@ -15,6 +15,9 @@ import ctypes
 from ctypes import wintypes
 
 ROOT = Path(__file__).resolve().parent.parent
+# The maintainer's rig; set these for another instrument's USB audio endpoint.
+PIANO_ENDPOINT = os.environ.get("OIDO_TEST_SPEAKERS_WASAPI", "Line (Clavinova)")
+PIANO_ENDPOINT_METER = os.environ.get("OIDO_TEST_SPEAKERS_METER", "Clavinova")
 spec = importlib.util.spec_from_file_location("live_hardware", ROOT / "test" / "live-hardware.py")
 hardware = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hardware)
@@ -79,8 +82,9 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
                 return json.load(response)
 
         def configure(correction, gain=0.08):
-            return request("/api/live/configure", {"mode": "auto", "device": "Line (Clavinova)",
-                "gain": gain, "correction": correction})
+            return request("/api/live/configure", {"target": "piano", "profile": {
+                "engine": "live", "api": "wasapi", "device": PIANO_ENDPOINT, "exclusive": False, "block": 128,
+                "gain": gain, "correction": correction}})
 
         def status():
             return request("/api/live/status", method="GET")["info"]
@@ -93,18 +97,19 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
                 if "Oído at " in line:
                     url = line.strip().split("Oído at ")[1].replace("localhost", "127.0.0.1")
                     break
-            try:
+            present = any(d["api"] == "wasapi" and d["name"] == PIANO_ENDPOINT
+                          for d in request("/api/live/devices", method="GET")["devices"])
+            if present:
                 configured = configure("ir/clp825-bass-boost.wav")
-            except urllib.error.HTTPError as error:
-                reason = json.load(error).get("error", "")
-                if not allow_missing or "Chosen output missing/ambiguous" not in reason:
-                    raise RuntimeError(reason) from error
+            else:
+                if not allow_missing:
+                    raise RuntimeError(f"{PIANO_ENDPOINT} is not connected")
                 evidence = request("/api/diagnostics", method="GET")["live"]
                 assert evidence["instrument"]["factoryParametersCompared"] == 215
-                assert evidence["preferencesUnchanged"]
+                # The host stays warm here; its exit guard and finish_report's prefs hash cover preferences.
                 native = request("/api/pianoteq/activate")
                 assert native["state"] == "ready" and "TOPPING" in native["device"].upper(), native
-                report.update(nodeVstUsb=False, unverifiedReason="Clavinova endpoint unavailable; physical power/USB state not checked",
+                report.update(nodeVstUsb=False, unverifiedReason=f"{PIANO_ENDPOINT} unavailable; physical power/USB state not checked",
                               verifiedStartup=evidence["instrument"], restoredNativeHeadphones=native)
                 request("/api/shutdown")
                 server.wait(timeout=15)
@@ -133,7 +138,7 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
             assert report["corrected"]["callbackClockPacingOk"]
             assert not report["corrected"]["callbackError"]
             peaks = report["endpoint"]["peak"]
-            assert max(v for k, v in peaks.items() if "Clavinova" in k) > 0
+            assert max(v for k, v in peaks.items() if PIANO_ENDPOINT_METER in k) > 0
             assert max(v for k, v in peaks.items() if "TOPPING" in k) == 0
             assert max(report["afterPanic"]["peak"].values()) == 0
             request("/api/live/midi", {"bytes": [0x90, 55, 64]})

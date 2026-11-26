@@ -226,6 +226,9 @@ No se registra estado/licencia del plugin. Ejemplos:
 
 ## Integración Node actual
 
+> Fase 6: el host abre ahora el ASIO/WASAPI de cada perfil de salida, puede leer el piano con MIDI nativo
+> y filtra (no rechaza) los mensajes no musicales. Estado actual y medidas en [`docs/PHASE6.md`](../docs/PHASE6.md).
+
 `lib\live-host.mjs` implementa este puente con promesas identificadas, límites,
 plazos y epochs de cancelación. El servidor expone `/api/live/status`,
 `configure`, `midi`, `play`, `stop` y `close`; serializa cambios de ruta y espera

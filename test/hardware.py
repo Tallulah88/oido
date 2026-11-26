@@ -49,8 +49,9 @@ def main():
         b = p.chromium.launch(channel='msedge', headless=False, args=['--autoplay-policy=no-user-gesture-required'])
         ctx = b.new_context(permissions=['midi', 'midi-sysex', 'microphone'])
         page = ctx.new_page()
-        page.route('**/api/progress', lambda r: r.fulfill(json={}) if r.request.method == 'GET'
-                   else r.fulfill(json={'ok': True, 'revision': 0}))
+        # This probe exercises the standalone engine (owned process, crash recovery); live has its own tests.
+        page.route('**/api/progress', lambda r: r.fulfill(json={'settings': {'audio': {'pc': {'engine': 'standalone'}}}})
+                   if r.request.method == 'GET' else r.fulfill(json={'ok': True, 'revision': 0}))
         page.goto(URL)
         page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
         page.wait_for_function('() => window.oido.sound.samples?.ready')
@@ -76,6 +77,13 @@ def main():
         page.wait_for_function('() => !window.oido.sound.switching')
         page.evaluate('''() => { const t=window.oido.trainer;
           window.oido.store.data.exercises.absolute.introduced=[0,6]; t.start('absolute'); }''')
+        for _ in range(60):  # session-start introductions need a click, as in e2e.introductions
+            phase = page.evaluate('window.oido.trainer.phase')
+            if phase == 'answering':
+                break
+            if phase == 'overlay':
+                page.locator('#ov-go').click()
+            page.wait_for_timeout(250)
         page.wait_for_function('() => window.oido.trainer.phase === "answering"')
         # Identify the target using the private prefs path, never a process-name wildcard.
         command = """Get-CimInstance Win32_Process | Where-Object {
@@ -90,9 +98,12 @@ def main():
                 break
             page.wait_for_timeout(100)
         page.evaluate('window.oido.sound.play([{t:0,notes:[60],dur:0.2,vel:0.4}]).catch(() => {})')
-        page.wait_for_function('() => window.oido.sound.current === window.oido.sound.samples && window.oido.trainer.phase === "paused"', timeout=15000)
+        # Either the server's supervisor already restarted Pianoteq (usually ~1 s) or warm samples took over.
+        page.wait_for_function('''() => { const s = window.oido.sound; return window.oido.trainer.phase === "paused" && !s.busy &&
+          (s.current === s.samples || (s.current === s.pianoteq && s.pianoteq.ready)); }''', timeout=15000)
         assert page.evaluate('window.oido.trainer.session.n') == 0
-        result['crashRecovery'] = 'Owned process killed; warm samples selected; same question paused, no score added'
+        result['crashRecovery'] = ('Owned process killed; same question paused, no score added; now on ' +
+                                  page.evaluate('window.oido.sound.name'))
         meter = subprocess.Popen(['powershell', '-NoProfile', '-File', str(ROOT / 'tools' / 'audio-meter.ps1'),
                                   '-Seconds', '4'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         assert meter.stdout.readline().strip() == 'ready'
@@ -100,7 +111,11 @@ def main():
         output, error = meter.communicate(timeout=8)
         assert meter.returncode == 0, error
         result['fallbackEndpoint'] = json.loads(output)
-        assert result['fallbackEndpoint']['peak'].get('TOPPING USB DAC', 0) > 0.001
+        device = api('/api/pianoteq/status').get('device') or ''
+        if any(device.lower() in name.lower() or name.lower() in device.lower() for name in result['fallbackEndpoint']['peak']):
+            assert max(result['fallbackEndpoint']['peak'].values()) > 0.001
+        else:  # ASIO output bypasses the Windows endpoint meter: nothing digital to compare here
+            result['fallbackEndpoint']['unmeteredDriver'] = device
         api('/api/pianoteq/retry', {})
         for _ in range(60):
             if api('/api/pianoteq/status')['state'] == 'ready':

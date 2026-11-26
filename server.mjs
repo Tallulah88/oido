@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ProgressFiles } from './lib/storage.mjs';
-import { schedule, validateEvents, validateMidi, panic } from './public/js/midi-events.js';
+import { schedule, validateEvents, filterMusicalMidi, panic } from './public/js/midi-events.js';
+import { normalizeProfile, candidates, CEILING } from './public/js/audio-profile.js';
 import { validateIr } from './lib/wav.mjs';
 import { LiveHost, liveEvents } from './lib/live-host.mjs';
 
@@ -18,14 +19,14 @@ const DATA = path.resolve(opt('--data-dir', path.join(ROOT, 'data')));
 const PORT = Number(opt('--port', 8765));
 const AUTO_EXIT = args.includes('--auto-exit');
 const PT_PORT = Number(opt('--pianoteq-port', 8766));
-const PT_PRESET = 'Shigeru Kawai SK-EX Warm';
+const PT_PRESET = process.env.OIDO_PIANOTEQ_PRESET || 'Shigeru Kawai SK-EX Warm';
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
 fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
 
 // ───────────────────────────── Pianoteq bridge ─────────────────────────────
 const agent = new http.Agent({ keepAlive: true, maxSockets: 4 });
-const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set(), starting: null };
+const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set(), starting: null, dropped: {} };
 let midiQueue = Promise.resolve();
 let closing = false;
 const live = new LiveHost(ROOT, args.includes('--no-pianoteq'));
@@ -40,6 +41,7 @@ function routeChange(action) {
 }
 
 function findPianoteq() {
+  if (process.env.OIDO_PIANOTEQ_EXE) return fs.existsSync(process.env.OIDO_PIANOTEQ_EXE) ? process.env.OIDO_PIANOTEQ_EXE : null;
   const base = 'C:\\Program Files\\Modartt';
   try {
     const dirs = fs.readdirSync(base).filter((d) => /^Pianoteq \d+/.test(d)).sort((a, b) => parseInt(b.split(' ')[1]) - parseInt(a.split(' ')[1]));
@@ -233,26 +235,76 @@ const listIr = () => [
   ...fs.readdirSync(USER_IR).filter((f) => /\.wav$/i.test(f)).sort().map((f) => ({ url: `user-ir/${encodeURIComponent(f)}`, name: f.replace(/\.wav$/i, ''), builtin: false })),
 ];
 const irName = (s) => path.basename(String(s ?? '')).replace(/[^\w .()+-]/g, '_').replace(/\.wav$/i, '').slice(0, 80) + '.wav';
-function liveConfiguration(raw) {
-  const invalid = (message) => { const error = new Error(message); error.status = 400; throw error; };
-  if (!raw || !['auto', 'live'].includes(raw.mode)) invalid('Modo de directo inválido');
-  if (typeof raw.device !== 'string' || raw.device !== 'Line (Clavinova)') invalid('El directo validado requiere Line (Clavinova); otras salidas pueden usar muestras');
-  if (!Number.isFinite(raw.gain) || raw.gain < 0 || raw.gain > 0.2) invalid('Ganancia de directo inválida');
-  let irPath = '';
-  if (raw.correction !== '') {
-    if (typeof raw.correction !== 'string' || !/^(ir|user-ir)\/[^/\\]+\.wav$/i.test(raw.correction)) invalid('Ruta de corrección inválida');
-    const [folder, encoded] = raw.correction.split('/');
-    let name;
-    try { name = decodeURIComponent(encoded); } catch { invalid('Nombre de corrección inválido'); }
-    if (path.basename(name) !== name) invalid('Nombre de corrección inválido');
-    const base = folder.toLowerCase() === 'ir' ? path.join(PUBLIC, 'ir') : USER_IR;
-    try {
-      irPath = fs.realpathSync(path.join(base, name));
-      if (!irPath.startsWith(fs.realpathSync(base) + path.sep)) invalid('Corrección fuera de su carpeta');
-      validateIr(fs.readFileSync(irPath));
-    } catch (error) { invalid(`No se pudo validar la corrección: ${error.message}`); }
+const invalid = (message) => { const error = new Error(message); error.status = 400; throw error; };
+function correctionPath(correction) {
+  if (correction === '') return '';
+  if (typeof correction !== 'string' || !/^(ir|user-ir)\/[^/\\]+\.wav$/i.test(correction)) invalid('Ruta de corrección inválida');
+  const [folder, encoded] = correction.split('/');
+  let name;
+  try { name = decodeURIComponent(encoded); } catch { invalid('Nombre de corrección inválido'); }
+  if (path.basename(name) !== name) invalid('Nombre de corrección inválido');
+  const base = folder.toLowerCase() === 'ir' ? path.join(PUBLIC, 'ir') : USER_IR;
+  try {
+    const irPath = fs.realpathSync(path.join(base, name));
+    if (!irPath.startsWith(fs.realpathSync(base) + path.sep)) invalid('Corrección fuera de su carpeta');
+    validateIr(fs.readFileSync(irPath));
+    return irPath;
+  } catch (error) { invalid(`No se pudo validar la corrección: ${error.message}`); }
+}
+function midiRouting(raw) {
+  if (raw === undefined) return undefined;
+  const inputs = raw?.inputs ?? [], ignoreCC = raw?.ignoreCC ?? [];
+  if (!Array.isArray(inputs) || inputs.length > 8 || inputs.some((n) => typeof n !== 'string' || !n || n.length > 200) ||
+    !Array.isArray(ignoreCC) || ignoreCC.some((c) => ![66, 67].includes(c))) invalid('Entrada MIDI nativa inválida');
+  return { inputs, ignoreCC };
+}
+/** A complete, explicit host configuration: no silent default-device fallback. */
+function liveConfiguration(raw, devices = live.devices ?? []) {
+  if (!raw || !['pc', 'piano'].includes(raw.target)) invalid('Salida de directo inválida');
+  correctionPath(raw.profile?.correction ?? ''); // reject, rather than silently drop, a bad correction path
+  const profile = normalizeProfile(raw.profile, raw.target);
+  if (profile.engine !== 'live' || !profile.api || !profile.device) invalid('Perfil de directo incompleto: falta el controlador o el dispositivo');
+  let rate = profile.rate;
+  if (profile.api === 'wasapi' && !profile.exclusive) {
+    // Shared WASAPI must run at the Windows mixer rate; Oído never asks Windows to resample silently.
+    const device = devices.find((d) => d.api === 'wasapi' && d.name === profile.device);
+    if (device && [44100, 48000].includes(device.defaultRate)) rate = device.defaultRate;
   }
-  return { route: 'speakers', api: 'wasapi', block: 128, device: raw.device, gain: raw.gain, irPath, measurementWindow: 2048 };
+  return { label: raw.target, api: profile.api, device: profile.device, block: profile.block, rate, exclusive: profile.exclusive,
+    gain: profile.gain, ceiling: CEILING[raw.target], irPath: correctionPath(profile.correction), measurementWindow: 2048,
+    ...(raw.midi !== undefined ? { midi: midiRouting(raw.midi) } : {}) };
+}
+let liveRequested = null;
+/** Opens each plausible driver silently (the host is muted until the first note) and keeps the lowest reported latency. */
+async function detectOutput(raw) {
+  if (!raw || !['pc', 'piano'].includes(raw.target)) invalid('Salida inválida');
+  const hints = Array.isArray(raw.hints) ? raw.hints.filter((h) => typeof h === 'string').slice(0, 8) : [];
+  await live.refreshDevices();
+  const devices = live.devices ?? [];
+  const results = [];
+  for (const candidate of candidates(devices, raw.target, hints)) {
+    const profile = { ...raw.profile, engine: 'live', ...candidate };
+    const result = { ...candidate };
+    try {
+      const config = liveConfiguration({ target: raw.target, profile }, devices);
+      result.rate = config.rate;
+      const snapshot = await live.configure(config);
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const info = (await live.status()).info ?? snapshot.info;
+      if (!info?.active || info.callbackError) throw new Error(info?.callbackError || 'salida inactiva');
+      result.reportedLatencyMs = Math.round(info.effective.reportedOutputLatencyMs * 10) / 10;
+      result.underflows = info.reportedOutputUnderflows;
+      result.ok = result.underflows === 0 && info.processingExceededBlockBudget === 0;
+      if (!result.ok) result.error = 'cortes durante la prueba';
+    } catch (error) {
+      result.ok = false; result.error = error.message;
+      if (live.state !== 'ready') await live.start().catch(() => {});
+    }
+    results.push(result);
+  }
+  await live.deactivate();
+  const ok = results.filter((r) => r.ok).sort((a, b) => a.reportedLatencyMs - b.reportedLatencyMs);
+  return { target: raw.target, results, best: ok[0] ?? null };
 }
 async function handleIr(req, res, url) {
   if (req.method === 'GET') return send(res, 200, listIr());
@@ -308,8 +360,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 4 });
     if (url.pathname === '/api/diagnostics') return send(res, 200, {
       app: 'oido', version: 4, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
-      pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device },
-      live: await live.status(),
+      pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device, droppedMidi: pt.dropped },
+      live: { ...(await live.status()), requested: liveRequested },
     });
     if (url.pathname === '/api/pianoteq/status') return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
     if (url.pathname === '/api/pianoteq/activate' && req.method === 'POST') {
@@ -317,21 +369,32 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
     }
     if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'pc' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
-    if (url.pathname === '/api/live/status') return send(res, 200, await live.status());
-    if (url.pathname === '/api/live/configure' && req.method === 'POST') {
-      const config = liveConfiguration(await readJson(req));
+    if (url.pathname === '/api/live/status') return send(res, 200, { ...(await live.status()), requested: liveRequested });
+    if (url.pathname === '/api/live/devices') {
+      const result = await routeChange(async () => { await live.refreshDevices(); return { devices: live.devices, midiPorts: live.midiPorts }; });
+      return send(res, 200, result);
+    }
+    if (['/api/live/configure', '/api/live/detect'].includes(url.pathname) && req.method === 'POST') {
+      const body = await readJson(req);
+      const detect = url.pathname.endsWith('/detect');
+      if (!detect) liveConfiguration(body); // reject malformed profiles before touching any engine
       const result = await routeChange(async () => {
         routeTarget = 'live';
         if (pt.starting) await pt.starting;
         await stopOwnedPianoteq();
         if ((await pianoteqProcesses(true)).length) throw new Error('Hay otro Pianoteq o Cantabile abierto; no se bloquearán sus preferencias. Usa muestras o cierra esa instancia.');
-        try { return await live.configure(config); }
-        catch (error) { await live.close(); live.fail(error); throw error; }
+        if (detect) { liveRequested = null; return detectOutput(body); }
+        try {
+          await live.start();
+          const effective = liveConfiguration(body);
+          liveRequested = { ...effective, irPath: effective.irPath ? path.basename(effective.irPath) : '' };
+          return await live.configure(effective);
+        } catch (error) { if (live.state !== 'ready') { await live.close(); live.fail(error); } throw error; }
       });
-      return send(res, 200, result);
+      return send(res, 200, detect ? result : { ...result, requested: liveRequested });
     }
     if (url.pathname === '/api/live/close' && req.method === 'POST') {
-      await routeChange(async () => { await live.close(); routeTarget = 'pc'; });
+      await routeChange(async () => { await live.deactivate(); liveRequested = null; routeTarget = 'pc'; });
       return send(res, 200, { ok: true });
     }
     if (url.pathname.startsWith('/api/live/') && req.method === 'POST') {
@@ -341,7 +404,7 @@ const server = http.createServer(async (req, res) => {
         else if (op === 'midi') await live.midi((await readJson(req)).bytes);
         else if (op === 'stop') { if (live.state === 'ready') await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
         else return send(res, 404, { error: 'Operación de directo desconocida' });
-      } catch (error) { if (/inválid|no admitido|Demasiadas notas/.test(error.message)) error.status = 400; throw error; }
+      } catch (error) { if (/inválid|no admitido|incompleto|Demasiadas notas/.test(error.message)) error.status = 400; throw error; }
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/pianoteq/play' && req.method === 'POST') {
@@ -355,9 +418,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/pianoteq/stop' && req.method === 'POST') { await stopAll(url.searchParams.has('all')); return send(res, 200, { ok: true }); }
     if (url.pathname === '/api/pianoteq/midi' && req.method === 'POST') {
       const { bytes } = await readJson(req);
-      try { validateMidi(bytes); } catch (e) { e.status = 400; throw e; }
+      let filtered;
+      try { filtered = filterMusicalMidi(bytes); } catch (e) { e.status = 400; throw e; }
+      for (const [reason, n] of Object.entries(filtered.dropped)) pt.dropped[reason] = (pt.dropped[reason] ?? 0) + n;
       if (pt.state !== 'ready') return send(res, 503, { error: pt.state });
-      await midiSend(bytes);
+      if (filtered.bytes.length) await midiSend(filtered.bytes);
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/shutdown' && req.method === 'POST') { send(res, 200, { ok: true }); return shutdown(); }
@@ -386,7 +451,8 @@ const server = http.createServer(async (req, res) => {
 
 server.on('error', (e) => { log('Server cannot start', e.message); process.exit(1); });
 server.requestTimeout = 15000;
-server.listen(PORT, '127.0.0.1', () => { log(`Oído at http://localhost:${server.address().port}`); startPianoteq(); });
+// No engine starts here: the browser chooses one, and low-latency drivers (ASIO) may admit a single client.
+server.listen(PORT, '127.0.0.1', () => { log(`Oído at http://localhost:${server.address().port}`); });
 
 if (AUTO_EXIT) {
   let lastCheck = Date.now();

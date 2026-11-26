@@ -6,7 +6,7 @@ export class Midi extends EventTarget {
     super();
     this.access = null;
     this.status = 'init'; // init | unsupported | denied | nodevice | connected
-    this.inputs = []; this.outputs = [];
+    this.inputs = []; this.outputs = []; this.available = []; this.preferred = '';
     this.pedals = new Map(); this.held = new Map();
     this.diagnostics = { messages: 0, attacks: 0, releases: 0, pedals: 0, lastEvents: [] };
   }
@@ -25,8 +25,11 @@ export class Midi extends EventTarget {
 
   _scan() {
     const connected = [...this.access.inputs.values()].filter((i) => i.state === 'connected');
-    const pianos = connected.filter((i) => /clavinova|yamaha|digital piano/i.test(i.name));
-    const ins = pianos.length ? pianos : connected.filter((i) => !/loop|virtual|oido/i.test(i.name)).slice(0, 1);
+    const physical = connected.filter((i) => !VIRTUAL.test(i.name));
+    // One instrument at a time: two listened ports would double every answer. The user may pin one by name.
+    const pinned = this.preferred && physical.find((i) => i.name === this.preferred);
+    const ins = pinned ? [pinned] : physical.slice(0, 1);
+    this.available = physical.map((i) => i.name);
     const lost = this.inputs.filter((i) => !ins.some((j) => j.id === i.id));
     for (const i of lost) {
       i.onmidimessage = null;
@@ -82,6 +85,15 @@ export class Midi extends EventTarget {
   /** Inject a note from the on-screen / computer keyboard (or tests). */
   simulate(type, detail) { this._emit(type, { time: performance.now(), source: 'screen', ...detail }); }
 
-  findOutput(name) { return this.outputs.find((o) => o.name === name) ?? this.outputs.find((o) => /clavinova|yamaha|digital piano/i.test(o.name)); }
+  findOutput(name) {
+    const words = (n) => new Set(String(n ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !['midi', 'port', 'usb'].includes(w)));
+    const input = words(name ?? this.inputs[0]?.name);
+    return this.outputs.find((o) => o.name === name) ?? this.outputs.find((o) => [...words(o.name)].some((w) => input.has(w)));
+  }
+  /** Prefer an input by exact name (empty: the first physical input). */
+  prefer(name) { this.preferred = name || ''; if (this.access) this._scan(); }
   get deviceName() { return this.inputs[0]?.name?.replace(/-\d+$/, '').replace(/\s+\d+$/, '') ?? ''; }
+  /** Names that help find the same instrument among audio devices (port name, manufacturer). */
+  get hints() { const i = this.inputs[0]; return i ? [i.name, i.manufacturer].filter(Boolean) : []; }
 }
+const VIRTUAL = /loop|virtual|oido|through|wavetable|microsoft gs/i;

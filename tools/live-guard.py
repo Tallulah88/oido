@@ -23,14 +23,13 @@ class PreferenceGuard:
         self.handles = []
         self.before = {}
         try:
-            for path in [self.directory / "Pianoteq93.prefs"]:
+            # Every installed Pianoteq version's preferences (they hold licences); none is fine.
+            for path in sorted(self.directory.glob("Pianoteq*.prefs")) if self.directory.is_dir() else []:
                 handle = self.kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
                 if handle == wintypes.HANDLE(-1).value:
                     raise RuntimeError("Cannot protect original preferences; no plugin was started")
                 self.handles.append(handle)
                 self.before[path] = hashlib.sha256(path.read_bytes()).digest()
-            if not any(p.name == "Pianoteq93.prefs" for p in self.before):
-                raise RuntimeError("Expected Pianoteq preferences are absent")
         except BaseException:
             for handle in self.handles:
                 self.kernel.CloseHandle(handle)
