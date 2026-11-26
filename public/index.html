@@ -34,6 +34,7 @@
         <h1>Entrena tu oído</h1>
         <p class="muted" id="today-line"></p>
       </div>
+      <div id="practice-plan" class="practice-plan"></div>
       <div id="cards" class="cards"></div>
       <div id="midi-help" class="notice hidden"></div>
       <p class="muted small tips">Atajos: <kbd>Espacio</kbd> repetir nota · <kbd>⇧ Espacio</kbd> repetir cadencia · <kbd>Enter</kbd> no lo sé / continuar · <kbd>Esc</kbd> salir.
@@ -53,6 +54,7 @@
         <div id="p-context" class="context"></div>
         <div id="p-prompt" class="prompt" role="status">Escucha…</div>
         <div id="p-feedback" class="feedback" aria-live="polite"></div>
+        <div id="p-sequence" class="sequence-progress hidden" role="status"></div>
         <div id="p-items" class="items"></div>
         <div class="level-progress" title="Progreso hacia el siguiente nivel">
           <span class="muted small">Preparación del nivel</span>
@@ -106,7 +108,9 @@
                 <button type="button" id="btn-ir-add">Añadir…</button>
                 <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista">✕</button></span></label>
               <input type="file" id="file-ir" accept=".wav,audio/wav" hidden>
-              <label class="check"><input type="checkbox" name="monitorPiano"> <span>Oír lo que toco con este mismo sonido corregido (pon <i>Local Control</i> en Off en el piano para no oír dos pianos)</span></label>
+              <label>Motor de altavoces <select name="speakerEngine"><option value="auto">Pianoteq en vivo si está disponible</option><option value="samples">Muestras · ruta anterior</option></select></label>
+              <label>Volumen del directo <input type="range" name="speakerGain" min="0" max="0.2" step="0.01"></label>
+              <label class="check"><input type="checkbox" name="monitorPiano"> <span>Oír lo que toco con este mismo sonido (pon <i>Local Control</i> en Off en el piano para no oír dos pianos)</span></label>
               <p class="muted small" id="sink-info"></p>
             </div>
             <label>Volumen de las muestras <input type="range" name="volume" min="0" max="1" step="0.05"></label>
@@ -129,6 +133,7 @@
             <label class="check"><input type="checkbox" name="pedalControls"> Usar los pedales izquierdo y central como controles (no se envían al motor)</label>
             <label>Intervalos <select name="intervalMode"><option value="ascending">Melódicos ascendentes</option><option value="descending">Melódicos descendentes</option><option value="harmonic">Armónicos (simultáneos)</option></select></label>
             <label>Tríadas <select name="inversions"><option value="root">Posición fundamental</option><option value="mixed">Con inversiones</option></select></label>
+            <label class="check"><input type="checkbox" name="exactInversion"> Tríadas: reproducir también la inversión (misma clase de nota en el bajo; otras octavas permitidas)</label>
           </fieldset>
           <fieldset><legend>Visualización</legend>
             <label>Nombres de las notas <select name="notation"><option value="es">Do Re Mi</option><option value="en">C D E</option></select></label>

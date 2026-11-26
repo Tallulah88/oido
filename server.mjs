@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { ProgressFiles } from './lib/storage.mjs';
 import { schedule, validateEvents, validateMidi, panic } from './public/js/midi-events.js';
 import { validateIr } from './lib/wav.mjs';
+import { LiveHost, liveEvents } from './lib/live-host.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -27,6 +28,16 @@ const agent = new http.Agent({ keepAlive: true, maxSockets: 4 });
 const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set(), starting: null };
 let midiQueue = Promise.resolve();
 let closing = false;
+const live = new LiveHost(ROOT, args.includes('--no-pianoteq'));
+let routeTarget = 'pc', routeQueue = Promise.resolve();
+function routeChange(action) {
+  const call = routeQueue.catch(() => {}).then(async () => {
+    if (closing) throw new Error('El servidor se está cerrando');
+    return action();
+  });
+  routeQueue = call;
+  return call;
+}
 
 function findPianoteq() {
   const base = 'C:\\Program Files\\Modartt';
@@ -65,8 +76,11 @@ function midiSend(bytes) {
   return call;
 }
 
-function pianoteqProcesses() {
-  return new Promise((res) => execFile('tasklist', ['/FO', 'CSV', '/NH'], (e, out) => res(e ? [] : out.split('\n').filter((l) => /"Pianoteq \d+/i.test(l)))));
+function pianoteqProcesses(includeHosts = false) {
+  return new Promise((resolve, reject) => execFile('tasklist', ['/FO', 'CSV', '/NH'], (error, out) => {
+    if (error) return reject(new Error('No se pudieron consultar las otras aplicaciones musicales'));
+    resolve(out.split('\n').filter((line) => /^"Pianoteq \d+/i.test(line) || (includeHosts && /^"Cantabile\b/i.test(line))));
+  }));
 }
 
 function startPianoteq() {
@@ -78,6 +92,7 @@ function startPianoteq() {
 }
 async function launchPianoteq() {
   if (args.includes('--no-pianoteq')) { pt.state = 'unavailable'; pt.reason = 'Pianoteq desactivado en esta ejecución'; return; }
+  if (routeTarget !== 'pc' || live.proc) { pt.state = 'off'; return; }
   pt.state = 'starting'; pt.reason = '';
   if (pt.proc) {
     try { await rpc('getInfo'); await ensurePreset(); return await checkAudio(); }
@@ -94,13 +109,13 @@ async function launchPianoteq() {
     pt.state = 'unavailable'; pt.reason = 'Pianoteq ya está abierto en otra ventana (ocupa la tarjeta de sonido). Ciérralo y pulsa "Reintentar".';
     return;
   }
-  if (closing) return;
+  if (closing || routeTarget !== 'pc') return;
   log('Launching', exe);
   const privatePrefs = path.join(process.env.LOCALAPPDATA ?? DATA, 'Oido', 'runtime', `pianoteq-${PT_PORT}.prefs`);
   await new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
     '-File', path.join(ROOT, 'tools', 'prepare-pianoteq.ps1'), '-Destination', privatePrefs],
   { windowsHide: true }, (error) => error ? reject(new Error('No se pudieron preparar las preferencias privadas de Pianoteq')) : resolve()));
-  if (closing) return;
+  if (closing || routeTarget !== 'pc') { pt.state = 'off'; return; }
   // --prefs-read-only: uses the user's audio device / licence but never modifies their preferences
   pt.proc = spawn(exe, ['--headless', '--prefs', privatePrefs, '--prefs-read-only', '--serve', `127.0.0.1:${PT_PORT}`, '--preset', PT_PRESET, '--do-not-block-screensaver', '--midi-channel', 'all', '--midi-transpose', '0'],
     { stdio: 'ignore', windowsHide: true });
@@ -159,11 +174,8 @@ function playEvents(events) {
   }
 }
 
-async function shutdown() {
-  if (closing) return;
-  closing = true;
-  log('Shutting down');
-  try { await stopAll(true); } catch (e) { log('Panic during shutdown', e.message); }
+async function stopOwnedPianoteq() {
+  try { await stopAll(true); } catch (e) { log('Panic during close', e.message); }
   if (pt.ownProcess && pt.proc) {
     const proc = pt.proc;
     const exited = new Promise((resolve) => proc.once('exit', resolve));
@@ -171,7 +183,18 @@ async function shutdown() {
     try { await rpc('quit'); } catch (e) { log('Pianoteq quit failed', e.message); proc.kill(); }
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
     if (pt.proc === proc) proc.kill();
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
+    if (pt.proc === proc) throw new Error('No se pudo cerrar el Pianoteq privado; no se abrirá otro motor');
   }
+  pt.state = 'off'; pt.ownProcess = false; pt.device = null;
+}
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  log('Shutting down');
+  await routeQueue.catch((e) => log('Audio switch during shutdown', e.message));
+  try { await live.close(); } catch (e) { log('Live close failed', e.message); }
+  try { await stopOwnedPianoteq(); } catch (e) { log('Native close failed', e.message); }
   server.close(); agent.destroy();
   setTimeout(() => process.exit(0), 300);
 }
@@ -210,6 +233,27 @@ const listIr = () => [
   ...fs.readdirSync(USER_IR).filter((f) => /\.wav$/i.test(f)).sort().map((f) => ({ url: `user-ir/${encodeURIComponent(f)}`, name: f.replace(/\.wav$/i, ''), builtin: false })),
 ];
 const irName = (s) => path.basename(String(s ?? '')).replace(/[^\w .()+-]/g, '_').replace(/\.wav$/i, '').slice(0, 80) + '.wav';
+function liveConfiguration(raw) {
+  const invalid = (message) => { const error = new Error(message); error.status = 400; throw error; };
+  if (!raw || !['auto', 'live'].includes(raw.mode)) invalid('Modo de directo inválido');
+  if (typeof raw.device !== 'string' || raw.device !== 'Line (Clavinova)') invalid('El directo validado requiere Line (Clavinova); otras salidas pueden usar muestras');
+  if (!Number.isFinite(raw.gain) || raw.gain < 0 || raw.gain > 0.2) invalid('Ganancia de directo inválida');
+  let irPath = '';
+  if (raw.correction !== '') {
+    if (typeof raw.correction !== 'string' || !/^(ir|user-ir)\/[^/\\]+\.wav$/i.test(raw.correction)) invalid('Ruta de corrección inválida');
+    const [folder, encoded] = raw.correction.split('/');
+    let name;
+    try { name = decodeURIComponent(encoded); } catch { invalid('Nombre de corrección inválido'); }
+    if (path.basename(name) !== name) invalid('Nombre de corrección inválido');
+    const base = folder.toLowerCase() === 'ir' ? path.join(PUBLIC, 'ir') : USER_IR;
+    try {
+      irPath = fs.realpathSync(path.join(base, name));
+      if (!irPath.startsWith(fs.realpathSync(base) + path.sep)) invalid('Corrección fuera de su carpeta');
+      validateIr(fs.readFileSync(irPath));
+    } catch (error) { invalid(`No se pudo validar la corrección: ${error.message}`); }
+  }
+  return { route: 'speakers', api: 'wasapi', block: 128, device: raw.device, gain: raw.gain, irPath, measurementWindow: 2048 };
+}
 async function handleIr(req, res, url) {
   if (req.method === 'GET') return send(res, 200, listIr());
   const name = irName(url.searchParams.get('name'));
@@ -233,12 +277,18 @@ async function handleIr(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  lastSeen = Date.now();
-  const url = new URL(req.url, 'http://x');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   try {
-    const origin = req.headers.origin;
     const listeningPort = server.address()?.port ?? PORT;
+    if (![`localhost:${listeningPort}`, `127.0.0.1:${listeningPort}`].includes(req.headers.host) ||
+      req.headers['sec-fetch-site'] === 'cross-site') return send(res, 403, { error: 'Solicitud local no admitida' });
+    const origin = req.headers.origin;
     if (origin && ![`http://localhost:${listeningPort}`, `http://127.0.0.1:${listeningPort}`].includes(origin)) return send(res, 403, { error: 'Origen no admitido' });
+    lastSeen = Date.now();
+    let url;
+    try { url = new URL(req.url, 'http://x'); decodeURIComponent(url.pathname); }
+    catch { return send(res, 400, { error: 'URL inválida' }); }
     if (url.pathname === '/api/progress') {
       if (req.method === 'GET') {
         progress.refresh();
@@ -255,13 +305,45 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true, revision });
       }
     }
-    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 2 });
+    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 3 });
     if (url.pathname === '/api/diagnostics') return send(res, 200, {
-      app: 'oido', version: 2, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
+      app: 'oido', version: 3, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
       pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device },
+      live: await live.status(),
     });
     if (url.pathname === '/api/pianoteq/status') return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
-    if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/pianoteq/activate' && req.method === 'POST') {
+      await routeChange(async () => { routeTarget = 'pc'; await live.close(); if (pt.state !== 'ready') await startPianoteq(); });
+      return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
+    }
+    if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'pc' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/live/status') return send(res, 200, await live.status());
+    if (url.pathname === '/api/live/configure' && req.method === 'POST') {
+      const config = liveConfiguration(await readJson(req));
+      const result = await routeChange(async () => {
+        routeTarget = 'live';
+        if (pt.starting) await pt.starting;
+        await stopOwnedPianoteq();
+        if ((await pianoteqProcesses(true)).length) throw new Error('Hay otro Pianoteq o Cantabile abierto; no se bloquearán sus preferencias. Usa muestras o cierra esa instancia.');
+        try { return await live.configure(config); }
+        catch (error) { await live.close(); live.fail(error); throw error; }
+      });
+      return send(res, 200, result);
+    }
+    if (url.pathname === '/api/live/close' && req.method === 'POST') {
+      await routeChange(async () => { await live.close(); routeTarget = 'pc'; });
+      return send(res, 200, { ok: true });
+    }
+    if (url.pathname.startsWith('/api/live/') && req.method === 'POST') {
+      const op = url.pathname.slice('/api/live/'.length);
+      try {
+        if (op === 'play') await live.request('play', { events: liveEvents((await readJson(req)).events) });
+        else if (op === 'midi') await live.midi((await readJson(req)).bytes);
+        else if (op === 'stop') { if (live.state === 'ready') await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
+        else return send(res, 404, { error: 'Operación de directo desconocida' });
+      } catch (error) { if (/inválid|no admitido|Demasiadas notas/.test(error.message)) error.status = 400; throw error; }
+      return send(res, 200, { ok: true });
+    }
     if (url.pathname === '/api/pianoteq/play' && req.method === 'POST') {
       const { events, stop } = await readJson(req);
       try { validateEvents(events); } catch (e) { e.status = 400; throw e; }

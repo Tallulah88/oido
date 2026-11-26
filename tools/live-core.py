@@ -1,0 +1,494 @@
+"""Isolated live DSP and factory state; no physical device or original preference writes."""
+import collections
+import contextlib
+from datetime import datetime
+import hashlib
+import heapq
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import time
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from pedalboard import Convolution, load_plugin
+import soundfile as sf
+
+ROOT = Path(__file__).resolve().parent.parent
+PRESET = "Shigeru Kawai SK-EX Warm"
+PLUGIN = r"C:\Program Files\Common Files\VST3\Pianoteq 9.vst3\Contents\x86_64-win\Pianoteq 9.vst3"
+RATE = 44100
+IR = ROOT / "public" / "ir" / "clp825-bass-boost.wav"
+RUNTIME = Path(os.environ["LOCALAPPDATA"]) / "Oido" / "runtime"
+SNAPSHOT_DIRECTORY = RUNTIME / "live-warm"
+SNAPSHOT_METADATA = "warm-snapshot.json"
+
+
+@contextlib.contextmanager
+def private_directory(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    previous = Path.cwd()
+    try:
+        os.chdir(directory)
+        yield
+    finally:
+        os.chdir(previous)
+
+
+def restrict_private_directory(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    identity = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    sid = re.search(rb'"(S-\d+(?:-\d+)+)"', identity.stdout)
+    if identity.returncode or sid is None:
+        raise RuntimeError("Cannot identify the executing user for private state permissions")
+    result = subprocess.run([
+        "icacls", str(directory), "/inheritance:r", "/grant:r",
+        "*" + sid[1].decode("ascii") + ":(OI)(CI)F",
+        "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise RuntimeError("Cannot restrict our private state/preferences directory")
+
+
+def exact_preset_in_state(plugin):
+    xml = ET.fromstring(plugin.raw_state[8:].rstrip(b"\0"))
+    count, encoded = xml.find("IComponent").text.split(".", 1)
+    alphabet = ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+"
+    bits = sum(alphabet.index(c) << (i * 6) for i, c in enumerate(encoded))
+    component = bits.to_bytes((len(encoded) * 6 + 7) // 8, "little")[:int(count)]
+    return (PRESET.encode() + b"\0") in component and b"EQ_Test" not in component
+
+
+def compare_factory_parameters(plugin, parameters):
+    by_name = {parameter.name: parameter for parameter in plugin._parameters}
+    if not parameters or any(p["name"] not in by_name for p in parameters):
+        raise RuntimeError("Factory reference parameters cannot all be matched to the VST")
+    differences = [abs(p["normalized_value"] - by_name[p["name"]].raw_value) for p in parameters]
+    if any(not math.isfinite(value) or value > 1e-6 for value in differences):
+        raise RuntimeError("Native default is not the original Warm factory preset; output refused")
+    return {"factoryParametersCompared": len(parameters),
+            "maximumNormalizedFactoryDifference": max(differences)}
+
+
+def native_parameters(plugin):
+    return [{"name": parameter.name, "normalized_value": parameter.raw_value}
+            for parameter in plugin._parameters]
+
+
+def compare_native_parameters(plugin, parameters):
+    actual = native_parameters(plugin)
+    if len(actual) != len(parameters) or any(a["name"] != b["name"]
+                                           for a, b in zip(actual, parameters)):
+        raise RuntimeError("Full native parameter layout differs from the verified snapshot")
+    differences = [abs(a["normalized_value"] - b["normalized_value"])
+                   for a, b in zip(actual, parameters)]
+    if not differences or any(not math.isfinite(value) or value > 1e-6 for value in differences):
+        raise RuntimeError("Full native parameters were not restored from the verified snapshot")
+    return {"allNativeParametersCompared": len(actual),
+            "maximumNormalizedNativeDifference": max(differences)}
+
+
+def restore_verified_state(plugin, state, metadata):
+    if plugin.name != metadata["plugin"] or plugin.version != metadata["version"]:
+        raise RuntimeError("Private Warm snapshot belongs to a different plugin/version")
+    if hashlib.sha256(state).hexdigest() != metadata["stateSha256"]:
+        raise RuntimeError("Private Warm snapshot integrity failed; output refused")
+    type(plugin).raw_state.__set__(plugin, state)
+    plugin.reset()
+    if not plugin.is_instrument or not exact_preset_in_state(plugin):
+        raise RuntimeError("Full-state restoration did not recover original Warm")
+    return {**compare_factory_parameters(plugin, metadata["factoryParameters"]),
+            **compare_native_parameters(plugin, metadata["nativeParameters"]),
+            "factoryStateSha256Verified": True}
+
+
+def make_snapshot_metadata(plugin, parameters, state):
+    if len(parameters) != 215 or not exact_preset_in_state(plugin):
+        raise RuntimeError("Snapshot requires the independently verified original Warm")
+    compare_factory_parameters(plugin, parameters)
+    return {
+        "schema": 1, "plugin": plugin.name, "version": plugin.version, "preset": PRESET,
+        "createdAt": datetime.now().astimezone().isoformat(),
+        "stateBytes": len(state), "stateSha256": hashlib.sha256(state).hexdigest(),
+        "referenceModified": False,
+        "factoryParameters": [{"name": p["name"], "normalized_value": p["normalized_value"]}
+                              for p in parameters],
+        "nativeParameters": native_parameters(plugin),
+    }
+
+
+def write_snapshot(state, metadata):
+    if not metadata.get("sameInstanceVerified") or not metadata.get("secondInstanceVerified"):
+        raise RuntimeError("Unproven cross-instance state cannot become the private snapshot")
+    if hashlib.sha256(state).hexdigest() != metadata["stateSha256"]:
+        raise RuntimeError("Snapshot bytes changed before persistence")
+    restrict_private_directory(SNAPSHOT_DIRECTORY)
+    filename = f"warm-state-{uuid.uuid4().hex}.bin"
+    metadata = dict(metadata, stateFile=filename)
+    with private_directory(SNAPSHOT_DIRECTORY):
+        previous = None
+        if Path(SNAPSHOT_METADATA).exists():
+            try:
+                previous = json.loads(Path(SNAPSHOT_METADATA).read_text(encoding="utf-8")).get("stateFile")
+            except (ValueError, AttributeError):
+                pass
+        try:
+            with Path(filename).open("xb") as output:
+                output.write(state)
+                output.flush()
+                os.fsync(output.fileno())
+            with Path(SNAPSHOT_METADATA + ".new").open("w", encoding="utf-8") as output:
+                json.dump(metadata, output, allow_nan=False)
+                output.flush()
+                os.fsync(output.fileno())
+            # Publish metadata last; readers never pair a new payload with old metadata.
+            os.replace(SNAPSHOT_METADATA + ".new", SNAPSHOT_METADATA)
+        except BaseException:
+            Path(filename).unlink(missing_ok=True)
+            Path(SNAPSHOT_METADATA + ".new").unlink(missing_ok=True)
+            raise
+        if previous and previous != filename and snapshot_filename(previous):
+            Path(previous).unlink(missing_ok=True)
+    return metadata
+
+
+def snapshot_filename(name):
+    return (isinstance(name, str) and name.startswith("warm-state-") and name.endswith(".bin") and
+            len(name) == len("warm-state-") + 32 + len(".bin") and
+            all(c in "0123456789abcdef" for c in name[len("warm-state-"):-4]))
+
+
+def read_snapshot():
+    path = SNAPSHOT_DIRECTORY / SNAPSHOT_METADATA
+    if not path.exists():
+        return None
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        if (metadata["schema"] != 1 or metadata["preset"] != PRESET or
+                metadata["referenceModified"] is not False or
+                metadata["sameInstanceVerified"] is not True or
+                metadata["secondInstanceVerified"] is not True or
+                not snapshot_filename(metadata["stateFile"]) or
+                len(metadata["factoryParameters"]) != 215 or
+                not 1 <= metadata["stateBytes"] <= 4 * 1024 * 1024):
+            raise ValueError("Invalid snapshot metadata")
+        for parameters in (metadata["factoryParameters"], metadata["nativeParameters"]):
+            if not 1 <= len(parameters) <= 8192 or any(
+                    not isinstance(p["name"], str) or
+                    type(p["normalized_value"]) not in (int, float) or
+                    not math.isfinite(p["normalized_value"]) or
+                    not 0 <= p["normalized_value"] <= 1 for p in parameters):
+                raise ValueError("Invalid snapshot parameter reference")
+        state = (SNAPSHOT_DIRECTORY / metadata["stateFile"]).read_bytes()
+        if len(state) != metadata["stateBytes"] or hashlib.sha256(state).hexdigest() != metadata["stateSha256"]:
+            raise ValueError("Snapshot integrity failed")
+        return state, metadata
+    except (OSError, ValueError, KeyError, TypeError):
+        raise RuntimeError("Private Warm snapshot is invalid; no default-preset fallback") from None
+
+
+def factory_reference():
+    """Read-only, MIDI-disabled private preferences; no physical output is configured."""
+    directory_name = f"live-reference-{uuid.uuid4().hex}"
+    private = RUNTIME / directory_name / "Pianoteq93.prefs"
+    process = None
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        port = reserve.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/jsonrpc"
+
+    def rpc(method):
+        request = urllib.request.Request(url, json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": [],
+        }).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=3) as response:
+            result = json.load(response)
+        if "error" in result:
+            raise RuntimeError("Our factory reference RPC failed")
+        return result["result"]
+
+    try:
+        restrict_private_directory(private.parent)
+        with private_directory(RUNTIME):
+            prepared = subprocess.run([
+                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                str(ROOT / "tools" / "prepare-pianoteq.ps1"),
+                "-Destination", str(Path(directory_name) / "Pianoteq93.prefs"),
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if prepared.returncode:
+            raise RuntimeError("Cannot prepare our private factory-reference preferences")
+        xml = ET.parse(private)
+        setup = xml.find('.//*[@name="midi-setup"]/midi-setup')
+        if setup is None or setup.get("listen-all") != "0" or len(setup):
+            raise RuntimeError("Private reference still has native MIDI subscriptions")
+        # Remove device names in the private copy as well as asking the CLI for a clean setup.
+        for name in ("audio-setup", "audio-setup-prev"):
+            device = xml.find(f'.//*[@name="{name}"]/DEVICESETUP')
+            if device is not None:
+                device.clear()
+        with private_directory(private.parent):
+            xml.write("Pianoteq93.prefs", encoding="utf-8", xml_declaration=True)
+        process = subprocess.Popen([
+            r"C:\Program Files\Modartt\Pianoteq 9\Pianoteq 9.exe",
+            "--headless", "--quiet", "--no-audio-prefs",
+            "--prefs", str(private), "--prefs-read-only", "--preset", PRESET,
+            "--serve", f"127.0.0.1:{port}", "--do-not-block-screensaver",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.perf_counter() + 20
+        # Ownership check before any RPC: never adopt a foreign process on a raced port.
+        while True:
+            if process.poll() is not None or time.perf_counter() > deadline:
+                raise RuntimeError("Our factory reference did not start")
+            check = subprocess.run([
+                "powershell", "-NoProfile", "-Command",
+                f"$c=Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue; "
+                f"if($c -and @($c | Where-Object OwningProcess -ne {process.pid}).Count -eq 0)"
+                " { exit 0 } else { exit 1 }",
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if check.returncode == 0:
+                break
+            time.sleep(0.1)
+        info = rpc("getInfo")[0]
+        if info.get("current_preset", {}).get("name") != PRESET or info.get("modified") is not False:
+            raise RuntimeError("Our factory reference is not original/unmodified Warm")
+        parameters = rpc("getParameters")
+        reference_audio = rpc("getAudioDeviceInfo")
+        if (not isinstance(reference_audio, dict) or reference_audio.get("status") != "stopped" or
+                reference_audio.get("audio_output_device_name") or
+                reference_audio.get("buffer_size") not in ("", 0, None)):
+            description = {key: reference_audio.get(key) for key in (
+                "device_type", "audio_output_device_name", "status", "buffer_size"
+            )} if isinstance(reference_audio, dict) else {}
+            raise RuntimeError("Factory reference audio-device check failed: " + json.dumps(description))
+        return parameters, {
+            "referenceClosedBeforeOutput": True, "referenceSentMidiCommands": False,
+            "referencePrivatePreferences": True, "referenceNativeMidiDisabled": True,
+            "referenceReportedNoAudioDevice": True,
+            "referenceAudioStatus": "stopped", "referenceOutputNameEmpty": True,
+            "referenceBufferSizeEmpty": True,
+        }
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=15)
+        if private.parent.exists():
+            with private_directory(private.parent):
+                for filename in ("Pianoteq93.prefs", "Pianoteq93.prefs.tmp"):
+                    Path(filename).unlink(missing_ok=True)
+            private.parent.rmdir()
+
+
+def factory_plugin(*, use_snapshot=True):
+    """Restore a verified full private state, or retain the original bootstrap gate."""
+    started = time.perf_counter()
+    snapshot = read_snapshot() if use_snapshot else None
+    if snapshot is None:
+        parameters, reference_facts = factory_reference()
+    try:
+        plugin = load_plugin(PLUGIN, initialization_timeout=20)
+        if snapshot is None:
+            if not plugin.is_instrument or not exact_preset_in_state(plugin):
+                raise RuntimeError("Instrument/preset verification failed; no output opened")
+            comparison = compare_factory_parameters(plugin, parameters)
+        else:
+            state, metadata = snapshot
+            comparison = restore_verified_state(plugin, state, metadata)
+        return plugin, {
+            "plugin": plugin.name, "version": plugin.version,
+            "preset": PRESET,
+            "loadSeconds": time.perf_counter() - started,
+            "reportedPluginLatencySamples": plugin.reported_latency_samples,
+            "soundParametersWrittenByHost": 0,
+            "factorySource": ("Private cross-instance verified complete VST raw_state" if snapshot else
+                              "Our private read-only standalone --preset Warm; getInfo.modified=false"),
+            "requiresOriginalWarmNativeDefault": snapshot is None,
+            "factoryPrivateSnapshot": snapshot is not None,
+            **(reference_facts if snapshot is None else {}),
+            "exactWarmNameInVstState": True,
+            **comparison,
+        }
+    except BaseException:
+        if "plugin" in locals():
+            del plugin
+        raise
+
+
+class ExactConvolver:
+    """Compensate JUCE's hidden IR normalisation, then verify the whole impulse."""
+    def __init__(self, path=IR, block=128):
+        kernel, rate = sf.read(path, dtype="float32", always_2d=True)
+        if rate != RATE or kernel.shape[1] not in (1, 2) or not np.isfinite(kernel).all():
+            raise ValueError("IR must be finite mono/stereo at 44100 Hz; no implicit resampling")
+        if not 1 <= len(kernel) <= 10 * RATE:
+            raise ValueError("IR length is outside the experiment's bounds")
+        if kernel.shape[1] == 1:
+            kernel = np.repeat(kernel, 2, axis=1)
+        self.block = block
+        self.effect = Convolution(np.ascontiguousarray(kernel.T), mix=1.0, sample_rate=RATE)
+        count = math.ceil((len(kernel) + block) / block) * block
+        impulse = np.zeros((2, count), dtype=np.float32)
+        impulse[:, 0] = 1
+        measured = self.effect(impulse, RATE, buffer_size=block, reset=True)
+        target = np.zeros_like(measured)
+        target[:, :len(kernel)] = kernel.T
+        gains = []
+        for wanted, actual in zip(target, measured):
+            denominator = np.dot(actual.astype("float64"), actual.astype("float64"))
+            if denominator <= 1e-12:
+                raise RuntimeError("Convolution calibration was silent")
+            gains.append(np.dot(wanted.astype("float64"), actual.astype("float64")) / denominator)
+        self.gains = np.array(gains, dtype=np.float32)
+        error = measured * self.gains[:, None] - target
+        self.max_error = float(np.max(np.abs(error)))
+        if self.max_error > 2e-6:
+            raise RuntimeError("Convolution changed IR shape/delay; refusing approximate correction")
+        self.facts = {
+            "ir": Path(path).name, "irFrames": len(kernel),
+            "rate": RATE, "normalisationCompensation": gains,
+            "wholeImpulseMaxError": self.max_error, "impulsePeakIndex": np.argmax(np.abs(kernel), axis=0).tolist(),
+            "wetOnly": True,
+        }
+        self.reset()
+
+    def reset(self):
+        self.effect.reset()
+        self.effect(np.zeros((2, self.block), dtype=np.float32), RATE,
+                    buffer_size=self.block, reset=False)
+        self.effect.reset()
+
+    def process(self, audio):
+        result = self.effect(audio, RATE, buffer_size=self.block, reset=False)
+        if result.shape != audio.shape:
+            raise RuntimeError("Convolver returned a buffered/short block")
+        return result * self.gains[:, None]
+
+
+def midi_bytes(value):
+    if not isinstance(value, list) or not value or any(type(v) is not int for v in value):
+        raise ValueError("midi bytes must be an integer list")
+    status = value[0]
+    kind = status & 0xF0
+    if kind not in (0x80, 0x90, 0xA0, 0xB0, 0xD0, 0xE0) or not 0x80 <= status <= 0xEF:
+        raise ValueError("Only musical channel MIDI is accepted; program changes/SysEx are disabled")
+    if len(value) != (2 if kind == 0xD0 else 3) or any(not 0 <= v <= 127 for v in value[1:]):
+        raise ValueError("Invalid MIDI message length or data")
+    if kind == 0xB0 and value[1] not in (64, 66, 67, 120, 123):
+        raise ValueError("Only musical pedals and panic CCs are allowed; preset controls are disabled")
+    return tuple(value)
+
+
+class Timeline:
+    """Sample-clock scheduling and note ownership: stopping a script preserves live keys."""
+    MAX_EVENTS = 8192
+    def __init__(self):
+        self.frame = 0
+        self.serial = itertools.count()
+        self.pending = []
+        self.live = collections.Counter()
+        self.script = collections.Counter()
+        self.immediate = []
+        self.releases = []
+        self.sequence = 0
+        self.max_events = self.MAX_EVENTS
+
+    def _emit(self, message, owner, offset, output):
+        message = tuple(message)
+        kind, channel = message[0] & 0xF0, message[0] & 0x0F
+        if kind in (0x80, 0x90):
+            key = channel, message[1]
+            on = kind == 0x90 and message[2] > 0
+            if on:
+                # A live retrigger is still one held key; overlapping scripts need reference counts.
+                owner[key] = 1 if owner is self.live else owner[key] + 1
+                output.append((message, offset))
+            elif owner[key]:
+                owner[key] -= 1
+                if not owner[key]:
+                    del owner[key]
+                if not self.live[key] and not self.script[key]:
+                    output.append(((0x80 | channel, message[1], message[2]), offset))
+        else:
+            output.append((message, offset))
+            if kind == 0xB0 and message[1] in (120, 123):
+                for counter in (self.live, self.script):
+                    for key in list(counter):
+                        if key[0] == channel:
+                            del counter[key]
+
+    def midi(self, value):
+        if len(self.immediate) >= self.max_events:
+            raise ValueError("MIDI queue full")
+        self.immediate.append(midi_bytes(value))
+
+    def stop(self):
+        self.pending.clear()
+        output = []
+        for (channel, note), count in list(self.script.items()):
+            for _ in range(count):
+                self._emit((0x80 | channel, note, 64), self.script, 0, output)
+        # Only script note-offs: do not clear live keys or their sustain pedal.
+        self.releases.extend(output)
+        return self.sequence
+
+    @staticmethod
+    def prepare(events):
+        if not isinstance(events, list) or len(events) > Timeline.MAX_EVENTS:
+            raise ValueError("play.events must be a bounded list")
+        validated = []
+        for event in events:
+            if not isinstance(event, dict):
+                raise ValueError("Invalid scheduled event")
+            ms = event.get("atMs")
+            if type(ms) not in (float, int) or not math.isfinite(ms) or not 0 <= ms <= 300000:
+                raise ValueError("atMs must be finite and between 0 and 300000")
+            message = midi_bytes(event.get("bytes"))
+            if message[0] & 0xF0 not in (0x80, 0x90):
+                raise ValueError("Scheduled scripts accept only notes; pedals remain live MIDI")
+            validated.append((round(ms * RATE / 1000), message))
+        counts = collections.Counter()
+        for _, message in sorted(validated, key=lambda e: e[0]):
+            key = message[0] & 0x0F, message[1]
+            counts[key] += 1 if message[0] & 0xF0 == 0x90 and message[2] else -1
+            if counts[key] < 0:
+                raise ValueError("Scheduled note-off has no matching note-on")
+        if any(counts.values()):
+            raise ValueError("Scheduled notes must have matching note-offs")
+        return tuple(validated)
+
+    def play_prepared(self, validated):
+        self.stop()
+        self.sequence += 1
+        self.pending = [(self.frame + offset, next(self.serial), message) for offset, message in validated]
+        heapq.heapify(self.pending)
+        return self.sequence
+
+    def play(self, events):
+        return self.play_prepared(self.prepare(events))
+
+    def block(self, frames):
+        output, self.releases = self.releases, []
+        immediate, self.immediate = self.immediate, []
+        for message in immediate:
+            self._emit(message, self.live, 0, output)
+        end = self.frame + frames
+        while self.pending and self.pending[0][0] < end:
+            frame, _, message = heapq.heappop(self.pending)
+            self._emit(message, self.script, max(0, frame - self.frame) / RATE, output)
+        self.frame = end
+        return output
+
+    def panic(self):
+        self.pending.clear()
+        self.immediate.clear()
+        self.releases.clear()
+        self.live.clear()
+        self.script.clear()

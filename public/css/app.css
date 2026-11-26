@@ -48,6 +48,10 @@ main { flex: 1; position: relative; overflow: hidden; }
 /* Home */
 .hero h1 { margin: .2rem 0; font-size: 2rem; font-weight: 650; }
 .hero p { margin: 0 0 1.2rem; }
+.practice-plan { max-width: 1100px; display: flex; align-items: center; justify-content: space-between; gap: 1.2rem; background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.3rem; margin-bottom: 1.2rem; }
+.practice-plan h2 { margin: 0; font-size: 1.25rem; }
+.practice-plan p { margin: .4rem 0; line-height: 1.45; }
+.practice-plan button { flex-shrink: 0; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.2rem; max-width: 1100px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.3rem 1.4rem; display: flex; flex-direction: column; gap: .7rem; }
 .card h2 { margin: 0; font-size: 1.3rem; }
@@ -76,6 +80,8 @@ main { flex: 1; position: relative; overflow: hidden; }
 .feedback { font-size: clamp(2.2rem, 6vw, 4.5rem); font-weight: 700; min-height: 1.25em; text-align: center; transition: color .15s; }
 .feedback.ok { color: var(--ok); } .feedback.bad { color: var(--bad); } .feedback.reveal { color: var(--target); }
 .feedback.pop { animation: pop .25s ease-out; }
+.sequence-feedback { font-size: clamp(1.2rem, 2.4vw, 2rem); max-width: 900px; }
+.sequence-progress { color: var(--muted); font-size: 1.2rem; letter-spacing: .15em; }
 @keyframes pop { from { transform: scale(.85); opacity: .3; } to { transform: scale(1); opacity: 1; } }
 .items { display: flex; gap: .45rem; flex-wrap: wrap; justify-content: center; max-width: 760px; }
 .item { min-width: 3.1rem; text-align: center; padding: .45em .6em; border-radius: 9px; background: var(--card); border: 2px solid var(--line); font-weight: 600; position: relative; }
@@ -110,7 +116,7 @@ svg.kb { width: 100%; height: 100%; }
 .kpi b { display: block; font-size: 1.7rem; }
 .kpi span { color: var(--muted); font-size: .85rem; }
 .rows { display: flex; flex-direction: column; gap: .35rem; margin-bottom: 1.4rem; }
-.row { display: grid; grid-template-columns: 5.5rem 1fr 7.5rem; gap: .8rem; align-items: center; }
+.row { display: grid; grid-template-columns: 9rem 1fr 13rem; gap: .8rem; align-items: center; }
 .row .bar { height: 12px; }
 .row .bar div { transition: none; }
 .row.locked { opacity: .35; }
@@ -121,6 +127,7 @@ svg.kb { width: 100%; height: 100%; }
 .session-history { width: 100%; border-collapse: collapse; margin-bottom: 1rem; font-variant-numeric: tabular-nums; }
 .session-history th, .session-history td { text-align: left; padding: .45rem; border-bottom: 1px solid var(--line); }
 .session-history th { color: var(--muted); font-weight: 400; }
+.session-scope { display: block; color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; max-width: 290px; }
 .actions { display: flex; gap: .6rem; margin-top: 1rem; }
 .settings fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0 0 1rem; padding: .8rem 1.1rem 1rem; display: grid; gap: .7rem; }
 .settings legend { color: var(--accent); padding: 0 .4rem; }
@@ -134,6 +141,7 @@ input[type=number] { width: 5rem; }
   .topbar { flex-wrap: wrap; gap: .6rem; }
   .pills { flex-wrap: wrap; }
   .settings label, .level-row { flex-wrap: wrap; }
+  .practice-plan { flex-wrap: wrap; }
   .settings select { max-width: 100%; }
   .stage { min-height: 400px; }
 }

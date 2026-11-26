@@ -123,3 +123,5 @@ Hay Git local con una línea base de fase uno y una versión de esta fase. `data
 Las preferencias del instrumento están en `%APPDATA%\Modartt\Pianoteq93.prefs`; las privadas de ejecución, en `%LOCALAPPDATA%\Oido\runtime`. Contienen información sensible: no imprimirlas ni incorporarlas a Git, informes o adjuntos. Las canciones de Cantabile y la configuración de Equalizer APO no se cambiaron.
 
 Próxima mejora de mayor impacto: una canción/host aislado para Pianoteq + convolución en vivo con medición real de ida y vuelta. Después, validar retención y ergonomía con práctica humana antes de añadir dictados o lectura temporal.
+
+La continuación y revisión de estas conclusiones está en [Fase 3](PHASE3.md). Las cifras y limitaciones anteriores corresponden a la segunda fase; no se sustituyen retroactivamente por resultados nuevos.

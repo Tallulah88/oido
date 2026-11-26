@@ -1,0 +1,176 @@
+"""Focused hardware-independent checks for the new live DSP/scheduler."""
+import importlib.util
+import hashlib
+from pathlib import Path
+import unittest
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+import uuid
+import tempfile
+
+import numpy as np
+import soundfile as sf
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("live_core", ROOT / "tools" / "live-core.py")
+core = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(core)
+
+
+class LiveTests(unittest.TestCase):
+    def test_corrupt_private_snapshot_refuses_default_fallback(self):
+        directory = ROOT / "test" / "out" / ("live-state-fixture-" + uuid.uuid4().hex)
+        state = b"non-sensitive fake state"
+        metadata = {
+            "schema": 1, "plugin": "Fake", "version": "1", "preset": core.PRESET,
+            "stateBytes": len(state), "stateSha256": hashlib.sha256(state).hexdigest(),
+            "referenceModified": False, "sameInstanceVerified": True, "secondInstanceVerified": True,
+            "factoryParameters": [{"name": str(i), "normalized_value": 0.5} for i in range(215)],
+            "nativeParameters": [{"name": "Fake", "normalized_value": 0.5}],
+        }
+        try:
+            with patch.object(core, "SNAPSHOT_DIRECTORY", directory), patch.object(
+                    core, "restrict_private_directory"):
+                saved = core.write_snapshot(state, metadata)
+                self.assertEqual(core.read_snapshot()[0], state)
+                with core.private_directory(directory):
+                    Path(saved["stateFile"]).write_bytes(state + b"corrupted")
+                with patch.object(core, "load_plugin") as load:
+                    with self.assertRaises(RuntimeError):
+                        core.factory_plugin()
+                    load.assert_not_called()
+                with core.private_directory(directory):
+                    Path(core.SNAPSHOT_METADATA).write_text("{broken", encoding="utf-8")
+                with self.assertRaises(RuntimeError):
+                    core.read_snapshot()
+                core.write_snapshot(state, metadata)
+                self.assertEqual(core.read_snapshot()[0], state)
+        finally:
+            if directory.exists():
+                for path in directory.iterdir():
+                    path.unlink()
+                directory.rmdir()
+
+    def test_restoration_checks_parameters_outside_the_factory_reference(self):
+        state = b"fake native state"
+        parameters = [SimpleNamespace(name="Dynamics", raw_value=0.7),
+                      SimpleNamespace(name="MidiController", raw_value=0.9)]
+
+        class FakePlugin:
+            name, version, is_instrument = "Fake", "1", True
+            _parameters = parameters
+
+            @property
+            def raw_state(self):
+                return state
+
+            @raw_state.setter
+            def raw_state(self, value):
+                parameters[0].raw_value = 0.5
+
+            def reset(self):
+                pass
+
+        metadata = {
+            "plugin": "Fake", "version": "1", "stateSha256": hashlib.sha256(state).hexdigest(),
+            "factoryParameters": [{"name": "Dynamics", "normalized_value": 0.5}],
+            "nativeParameters": [{"name": "Dynamics", "normalized_value": 0.5},
+                                 {"name": "MidiController", "normalized_value": 0.1}],
+        }
+        with patch.object(core, "exact_preset_in_state", return_value=True):
+            with self.assertRaises(RuntimeError):
+                core.restore_verified_state(FakePlugin(), state, metadata)
+
+    def test_factory_gate_rejects_a_changed_sound_parameter(self):
+        plugin = SimpleNamespace(_parameters=[SimpleNamespace(name="Dynamics", raw_value=0.5)])
+        result = core.compare_factory_parameters(plugin, [{"name": "Dynamics", "normalized_value": 0.5}])
+        self.assertEqual(result["maximumNormalizedFactoryDifference"], 0)
+        with self.assertRaises(RuntimeError):
+            core.compare_factory_parameters(plugin, [{"name": "Dynamics", "normalized_value": 0.6}])
+
+    def test_full_ir_preserved_across_small_blocks(self):
+        convolution = core.ExactConvolver(block=128)
+        kernel, _ = sf.read(core.IR, dtype="float32")
+        blocks = []
+        for offset in range(0, len(kernel) + 128, 128):
+            x = np.zeros((2, 128), dtype=np.float32)
+            if not offset:
+                x[:, 0] = 1
+            blocks.append(convolution.process(x))
+        actual = np.concatenate(blocks, axis=1).T
+        np.testing.assert_allclose(actual[:len(kernel)], kernel, atol=2e-6, rtol=0)
+        self.assertLess(float(np.max(np.abs(actual[len(kernel):]))), 2e-6)
+
+    def test_uploaded_mono_ir_outside_project_keeps_its_exact_scale(self):
+        with tempfile.TemporaryDirectory(prefix="oido-live-ir-") as directory:
+            path = Path(directory) / "custom.wav"
+            kernel = np.array([0.5, 0.25, -0.125, 0.0625], dtype=np.float32)
+            sf.write(path, kernel, core.RATE, subtype="FLOAT")
+            convolution = core.ExactConvolver(path=path, block=128)
+            impulse = np.zeros((2, 128), dtype=np.float32)
+            impulse[:, 0] = 1
+            actual = convolution.process(impulse)
+            np.testing.assert_allclose(actual[:, :len(kernel)], np.tile(kernel, (2, 1)), atol=2e-6, rtol=0)
+            self.assertLess(float(np.max(np.abs(actual[:, len(kernel):]))), 2e-6)
+
+    def test_stop_releases_script_but_not_live(self):
+        timeline = core.Timeline()
+        timeline.midi([0x90, 60, 72])
+        timeline.play([{"atMs": 0, "bytes": [0x90, 60, 90]},
+                       {"atMs": 100, "bytes": [0x80, 60, 64]}])
+        timeline.block(128)
+        timeline.stop()
+        self.assertEqual(timeline.block(128), [])
+        timeline.midi([0x80, 60, 64])
+        self.assertEqual(timeline.block(128)[0][0], (0x80, 60, 64))
+        self.assertFalse(timeline.pending)
+
+    def test_duplicate_live_attack_retriggers_but_one_release_cannot_leave_a_stuck_key(self):
+        timeline = core.Timeline()
+        timeline.midi([0x90, 60, 72])
+        timeline.midi([0x90, 60, 96])
+        timeline.midi([0x80, 60, 0])
+        self.assertEqual(timeline.block(128), [
+            ((0x90, 60, 72), 0), ((0x90, 60, 96), 0), ((0x80, 60, 0), 0)])
+        self.assertFalse(timeline.live)
+
+    def test_stop_script_only_sends_note_off(self):
+        timeline = core.Timeline()
+        timeline.play([{"atMs": 0, "bytes": [0x90, 48, 72]},
+                       {"atMs": 100, "bytes": [0x80, 48, 64]}])
+        timeline.block(128)
+        timeline.stop()
+        self.assertEqual(timeline.block(128), [((0x80, 48, 64), 0)])
+
+    def test_invalid_replacement_does_not_cancel_valid_sequence(self):
+        timeline = core.Timeline()
+        timeline.play([{"atMs": 10, "bytes": [0x90, 60, 72]},
+                       {"atMs": 100, "bytes": [0x80, 60, 64]}])
+        before = list(timeline.pending)
+        with self.assertRaises(ValueError):
+            timeline.play([{"atMs": float("nan"), "bytes": [0x90, 60, 72]}])
+        self.assertEqual(timeline.pending, before)
+
+    def test_sample_clock_boundaries_and_panic(self):
+        timeline = core.Timeline()
+        timeline.play([{"atMs": 128 / core.RATE * 1000, "bytes": [0x90, 60, 72]},
+                       {"atMs": 256 / core.RATE * 1000, "bytes": [0x80, 60, 64]}])
+        self.assertFalse(timeline.block(128))
+        self.assertEqual(timeline.block(128), [((0x90, 60, 72), 0)])
+        timeline.midi([0xB0, 64, 127])
+        timeline.panic()
+        self.assertEqual(timeline.block(128), [])
+        self.assertFalse(timeline.live or timeline.script or timeline.pending)
+
+    def test_rejects_preset_changes_and_unbalanced_notes(self):
+        for message in ([0xC0, 1], [0xB0, 7, 127], [0x90, 60, 128], [0x90, True, 72]):
+            with self.assertRaises(ValueError):
+                core.midi_bytes(message)
+        with self.assertRaises(ValueError):
+            core.Timeline().play([{"atMs": 0, "bytes": [0x90, 60, 72]}])
+
+
+if __name__ == "__main__":
+    unittest.main()

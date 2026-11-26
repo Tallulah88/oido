@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LiveHost, liveEvents } from '../lib/live-host.mjs';
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const worker = `
+import readline from 'node:readline';
+const emit = (value) => console.log(JSON.stringify(value));
+const status = { configured: false, active: false, midiMessages: 0 };
+setTimeout(() => emit({ event: 'ready', noNativeMidiInput: true,
+  instrument: { preset: 'Shigeru Kawai SK-EX Warm', factoryParametersCompared: 215,
+    maximumNormalizedFactoryDifference: 0 } }), Number(process.argv[1] ?? 0));
+const input = readline.createInterface({ input: process.stdin });
+input.on('line', (line) => {
+  const { id, op, ...fields } = JSON.parse(line);
+  if (op === 'configure') { status.configured = status.active = true; status.config = fields; }
+  if (op === 'midi') {
+    status.midiMessages += fields.messages.length;
+    status.first ??= fields.messages[0]; status.last = fields.messages.at(-1);
+  }
+  if (op === 'malformed') { console.log('{broken json}'); return; }
+  if (op === 'null') { emit(null); return; }
+  emit({ id, ok: true, result: status });
+  if (op === 'quit') { emit({ event: 'guard', preferencesUnchanged: true }); input.close(); process.exit(0); }
+});
+input.on('close', () => process.exit(0));
+`;
+const fake = (delay = 0) => {
+  const host = new LiveHost(root, false, () => spawn(process.execPath,
+    ['--input-type=module', '-e', worker, String(delay)], { stdio: ['pipe', 'pipe', 'ignore'] }));
+  host.python = process.execPath;
+  return host;
+};
+
+test('live scheduler keeps every overlapping release and bounds the final positive note', () => {
+  const events = liveEvents([{ t: 0, dur: 1, notes: [60] }, { t: 0.5, dur: 1, notes: [60] },
+    { t: 299.9999, dur: 0.0001, notes: [61] }]);
+  assert.deepEqual(events.filter((e) => e.bytes[1] === 60).map((e) => e.atMs), [0, 500, 1000, 1500]);
+  assert.deepEqual(events.slice(-2).map((e) => e.atMs), [299999, 300000]);
+  assert.throws(() => liveEvents([{ t: 0, dur: -1, notes: [60] }]), /inválid/);
+});
+
+test('JSONL host batches complete MIDI without loss and closes its owned process gracefully', async () => {
+  const host = fake();
+  try {
+    await host.configure({ route: 'speakers', gain: 0 });
+    const messages = Array.from({ length: 1365 }, (_, i) => [i % 2 ? 0x80 : 0x90, i % 128, i % 2 ? 0 : 90]).flat();
+    await host.midi(messages);
+    const status = await host.status();
+    assert.equal(status.info.midiMessages, 1365);
+    assert.deepEqual(status.info.first, messages.slice(0, 3));
+    assert.deepEqual(status.info.last, messages.slice(-3));
+    assert.equal(host.pending.size, 0);
+    await host.close();
+    assert.equal(host.proc, null); assert.equal(host.preferencesUnchanged, true);
+  } finally { await host.close(); }
+});
+
+test('closing during startup rejects preparation and cannot resurrect a stream', async () => {
+  const host = fake(250);
+  const prepared = host.start();
+  const rejected = assert.rejects(prepared, /cancelad|cerró/);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await host.close(); await rejected;
+  assert.equal(host.proc, null); assert.equal(host.pending.size, 0);
+});
+
+test('malformed JSON and valid JSON with the wrong shape fail closed instead of crashing Node', async () => {
+  for (const op of ['malformed', 'null']) {
+    const host = fake();
+    try {
+      await host.configure({});
+      await assert.rejects(host.request(op), /JSONL/);
+      await host.close();
+      assert.equal(host.proc, null); assert.equal(host.pending.size, 0);
+    } finally { await host.close(); }
+  }
+});

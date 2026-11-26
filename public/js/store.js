@@ -7,7 +7,7 @@ export class ProgressStore {
   }
   report(message) { this.status = message; this.notify(message); }
   cache() {
-    try { localStorage.setItem('oido-progress', JSON.stringify({ data: this.data, revision: this.revision, dirty: !!this.pending, conflict: this.conflict })); }
+    try { localStorage.setItem('oido-progress', JSON.stringify({ data: this.data, revision: this.revision, dirty: !!(this.pending || this.inFlight), conflict: this.conflict })); }
     catch { this.report('No se pudo guardar una copia en el navegador. Se intentará guardar en el servidor.'); }
   }
   async load() {
@@ -31,8 +31,11 @@ export class ProgressStore {
     } catch (e) {
       this.data = normalizeProgress(cached?.data ?? cached ?? {});
       this.revision = cached?.revision ?? '0';
+      this.conflict = !!cached?.conflict;
       if (cached?.dirty) this.pending = JSON.stringify(this.data);
-      this.report(`Servidor no disponible (${e.message}). Progreso local; el guardado se reintentará.`);
+      this.report(this.conflict
+        ? `Servidor no disponible (${e.message}). La copia local sigue en conflicto y protegida; resuélvelo en Ajustes cuando vuelva el servidor.`
+        : `Servidor no disponible (${e.message}). Progreso local; el guardado se reintentará.`);
     }
   }
   save(now = false) {
@@ -46,7 +49,7 @@ export class ProgressStore {
     if (this.busy || this.conflict || !this.pending) return this.busy;
     this.busy = (async () => {
       while (this.pending && !this.conflict) {
-        const body = this.pending; this.pending = null;
+        const body = this.pending; this.pending = null; this.inFlight = body;
         try {
           const r = await fetch('/api/progress', {
             method: 'PUT', body, headers: { 'Content-Type': 'application/json', 'If-Match': `"${this.revision}"` },
@@ -54,6 +57,7 @@ export class ProgressStore {
           if (r.status === 409) {
             this.conflict = true;
             this.pending ??= body;
+            this.inFlight = null;
             this.report('El archivo cambió en otra ventana o fuera de Oído. Esta copia queda protegida: en Ajustes puedes exportarla y cargar el archivo del servidor. No se sobrescribirá.');
             this.cache();
             break;
@@ -61,10 +65,12 @@ export class ProgressStore {
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const saved = await r.json();
           this.revision = String(saved.revision ?? this.revision);
+          this.inFlight = null;
           this.cache();
           this.report('');
         } catch (e) {
           this.pending ??= body;
+          this.inFlight = null;
           this.cache();
           this.report(`No se pudo guardar en disco (${e.message}). La copia local está pendiente; se reintentará.`);
           break;

@@ -4,7 +4,7 @@
 //   newQuestion(ctx) -> question;  evaluate(q, midi) -> {ok, answer}
 //   questionScript(q, {withContext}) / contextScript(q) / resolutionScript(q) / introScript(item, ctx)
 //   targetsFor(q) -> MIDI notes to highlight when revealing
-import { pc, pcName, DEGREES, cadence, resolution, noteName } from './theory.js';
+import { pc, pcName, DEGREES, cadence, resolution, noteName, MAJOR } from './theory.js';
 
 const ev = (t, notes, dur, vel = 1) => ({ t, notes: [].concat(notes), dur, vel });
 
@@ -158,22 +158,74 @@ export const chords = {
     const item = ctx.pick(ctx.items), root = 48 + Math.floor(ctx.rand() * 12);
     const inversion = ctx.settings.inversions === 'mixed' ? Math.floor(ctx.rand() * 3) : 0;
     const targets = CHORDS[item].offsets.map((n, i) => root + n + (i < inversion ? 12 : 0)).sort((a, b) => a - b);
-    return { item, root, inversion, targets, target: targets[0] };
+    return { item, root, inversion, targets, target: targets[0], exactBass: !!ctx.settings.exactInversion, variant: `${root}:${inversion}` };
   },
   evaluate(q, notes) {
     const pcs = [...new Set(notes.map((n) => pc(n - q.root)))].sort((a, b) => a - b);
     const answer = CHORDS.findIndex((c) => c.offsets.join(',') === pcs.join(','));
-    return { ok: answer === q.item, answer };
+    const bassOk = !q.exactBass || (notes.length > 0 && pc(Math.min(...notes)) === pc(q.targets[0]));
+    return { ok: answer === q.item && bassOk, answer, bassOk };
   },
   questionScript(q) { return { events: [ev(0, q.targets, 1.8, 0.85)], targetAt: 0 }; },
   introScript(item) { return [ev(0, CHORDS[item].offsets.map((n) => 60 + n), 1.8, 0.8)]; },
   resolutionScript() { return []; },
-  describe(q, sys) { return `${pcName(q.root, sys)} · ${this.itemLabel(q.item)}`; },
-  answerText(q, notes, sys) { return notes.map((n) => noteName(n, sys)).join(' · '); },
-  contextText(q, sys) { return `Raíz: ${pcName(q.root, sys)} · ${q.inversion ? `${q.inversion}.ª inversión` : 'posición fundamental'} · se aceptan otras octavas`; },
+  describe(q, sys) { return `${pcName(q.root, sys)} · ${this.itemLabel(q.item)}${q.exactBass ? ` · bajo ${pcName(q.targets[0], sys)}` : ''}`; },
+  answerText(q, notes, sys) {
+    const result = this.evaluate(q, notes);
+    return result.answer === q.item && !result.bassOk ? `La tríada es correcta; el bajo era ${pcName(q.targets[0], sys)}`
+      : notes.map((n) => noteName(n, sys)).join(' · ');
+  },
+  contextText(q, sys) { return `Raíz: ${pcName(q.root, sys)} · ${q.exactBass ? 'reproduce también la inversión (nota más grave)' : `${q.inversion ? `${q.inversion}.ª inversión` : 'posición fundamental'} · se aceptan otras octavas`}`; },
   prompt: 'Toca las tres notas y mantenlas un instante',
   introText: 'Escucha el color de la tríada. Reproduce sus tres notas; las octavas y duplicaciones no cambian su identidad.',
   hasContext: false,
 };
 
-export const EXERCISES = { functional, intervals, chords, absolute };
+const CONTOURS = ['Sube', 'Baja', 'Sube y baja', 'Baja y sube', 'Notas repetidas'];
+const scaleNote = (degree) => 12 * Math.floor(degree / 7) + MAJOR[((degree % 7) + 7) % 7];
+export const melodies = {
+  id: 'melodies', title: 'Memoria de melodías', inputMode: 'sequence', listenWhole: true,
+  subtitle: 'Escucha una frase completa y reprodúcela de memoria. Cambian las notas y la tonalidad; responde sin pistas visuales.',
+  levels: [{ items: [0, 1], length: 3 }, { items: [0, 1, 2, 3], length: 4 }, { items: [0, 1, 2, 3, 4], length: 5 }],
+  itemLabel: (item) => CONTOURS[item] ?? 'Otra dirección',
+  levelLabel(level) { return `${this.levels[level].length} notas · ${this.levels[level].items.map(this.itemLabel).join(' / ')}`; },
+  newQuestion(ctx) {
+    const item = ctx.pick(ctx.items), length = this.levels[ctx.state?.level ?? 0].length;
+    const anchor = 55 + Math.floor(ctx.rand() * 12);
+    const startDegree = Math.floor(ctx.rand() * 3);
+    let degree = startDegree;
+    const offsets = [scaleNote(degree)];
+    const turn = 1 + Math.floor(ctx.rand() * (length - 2));
+    for (let i = 1; i < length; i++) {
+      const step = 1 + (ctx.rand() < 0.3 ? 1 : 0);
+      const sign = item === 1 || (item === 2 && i > turn) || (item === 3 && i <= turn) ? -1 : 1;
+      degree += item === 4 && i === turn ? 0 : sign * step;
+      offsets.push(scaleNote(degree));
+    }
+    const targets = offsets.map((n) => anchor + n - offsets[0]);
+    return { item, anchor, targets, target: targets[0], variant: `${anchor}:${offsets.map((n) => n - offsets[0]).join(',')}` };
+  },
+  evaluate(q, notes) {
+    const errorPosition = q.targets.findIndex((n, i) => notes[i] !== n);
+    return { ok: notes.length === q.targets.length && errorPosition === -1, answer: q.item,
+      errorPosition: errorPosition < 0 && notes.length !== q.targets.length ? q.targets.length : errorPosition };
+  },
+  questionScript(q) { return { events: q.targets.map((n, i) => ev(i * 0.6, n, 0.45, 0.85)), targetAt: 0 }; },
+  introScript(item, ctx) {
+    const q = this.newQuestion({ ...ctx, state: { level: 0 }, items: [item], pick: () => item, rand: () => 0.4 });
+    return this.questionScript(q).events;
+  },
+  resolutionScript() { return []; },
+  describe(q, sys) { return q.targets.map((n) => noteName(n, sys, true)).join(' → '); },
+  answerText(q, notes, sys) {
+    const i = q.targets.findIndex((n, index) => notes[index] !== n);
+    if (i < 0) return 'La frase tiene otra longitud';
+    return `Nota ${i + 1}: tocaste ${noteName(notes[i], sys, true)}; era ${noteName(q.targets[i], sys, true)}`;
+  },
+  contextText(q, sys) { return `Primera nota: ${noteName(q.anchor, sys, true)} · ${q.targets.length} notas · misma octava · ritmo libre`; },
+  prompt: 'Reproduce la frase completa, una nota cada vez',
+  introText: 'Escucha toda la frase antes de tocar. Recuerda su dirección y sus distancias, no solo las teclas. La primera nota es una referencia; aquí se evalúa el orden y la altura, no el ritmo.',
+  hasContext: false,
+};
+
+export const EXERCISES = { functional, intervals, chords, melodies, absolute };

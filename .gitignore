@@ -2,8 +2,13 @@ data/
 test/out/
 __pycache__/
 node_modules/
+tools/live-env/
+tools/live-presets/
 public/samples/
 public/ir/
 *.prefs
 *.prefs.bak
+warm-state-*.bin
+warm-snapshot.json
+*.vstpreset
 *.log

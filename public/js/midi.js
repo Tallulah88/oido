@@ -8,6 +8,7 @@ export class Midi extends EventTarget {
     this.status = 'init'; // init | unsupported | denied | nodevice | connected
     this.inputs = []; this.outputs = [];
     this.pedals = new Map(); this.held = new Map();
+    this.diagnostics = { messages: 0, attacks: 0, releases: 0, pedals: 0, lastEvents: [] };
   }
 
   async init() {
@@ -50,6 +51,15 @@ export class Midi extends EventTarget {
     const [st, d1, d2] = data;
     if (data.length !== 3 || ![st, d1, d2].every(Number.isInteger) || st < 0x80 || st > 0xef || d1 > 127 || d2 > 127 || d1 < 0 || d2 < 0) return;
     const type = st & 0xf0;
+    if ([0x80, 0x90, 0xb0].includes(type)) {
+      const d = this.diagnostics;
+      d.messages++;
+      if (type === 0x90 && d2 > 0) d.attacks++;
+      else if (type === 0x80 || type === 0x90) d.releases++;
+      else if ([64, 66, 67].includes(d1)) d.pedals++;
+      d.lastEvents.push({ input: input.name, bytes: [st, d1, d2], receivedAt: Math.round(timeStamp) });
+      d.lastEvents = d.lastEvents.slice(-20);
+    }
     const key = `${input.id}:${st & 15}:${d1}`;
     if (type === 0x80 || type === 0x90 || type === 0xb0) this._emit('raw', { data: [st, d1, d2], source: 'midi', input: input.id });
     if (type === 0x90 && d2 > 0) {

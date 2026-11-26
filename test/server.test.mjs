@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { get as httpGet } from 'node:http';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -57,10 +58,25 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     assert.equal(invalid.status, 400);
     const script = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' });
     assert.equal(script.status, 400);
+    assert.equal((await (await fetch(url + '/api/live/status')).json()).available, false);
+    for (const correction of ['user-ir/%ZZ.wav', 'user-ir/%2e%2e%5csecret.wav', '../secret.wav']) {
+      const request = { mode: 'auto', device: 'Line (Clavinova)', gain: 0.12, correction };
+      assert.equal((await fetch(url + '/api/live/configure', { method: 'POST', body: JSON.stringify(request) })).status, 400);
+    }
+    assert.equal((await fetch(url + '/api/live/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' })).status, 400);
+    assert.equal((await fetch(url + '/api/live/close', { method: 'POST' })).status, 200);
     const malformed = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{oops' });
     assert.equal(malformed.status, 400);
     const blocked = await fetch(url + '/api/shutdown', { method: 'POST', headers: { Origin: 'https://unrelated.invalid' } });
     assert.equal(blocked.status, 403);
+    const wrongHost = await new Promise((resolve, reject) => {
+      const req = httpGet(url + '/api/progress', { headers: { Host: 'rebinding.invalid' } }, (res) => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+    });
+    assert.equal(wrongHost, 403);
+    assert.equal((await fetch(url + '/api/shutdown', { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    assert.equal((await fetch(url + '/%zz')).status, 400);
+    assert.match((await fetch(url + '/')).headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
     const ir = fs.readFileSync(path.join(root, 'public', 'ir', 'clp825.wav'));
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 200);
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 409);

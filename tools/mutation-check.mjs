@@ -1,0 +1,42 @@
+// Deliberately break critical invariants in temporary copies, never the working source or personal data.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const mutations = [
+  ['assisted item history', 'public/js/progress.js', 'if (!assisted) {', 'if (true) {', 'delayed evidence'],
+  ['scope contamination', 'public/js/progress.js',
+    'const rec = state.recent.filter((r) => items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope))',
+    'const rec = state.recent.filter((r) => items.includes(r.item) && !r.assisted)', 'readiness cannot carry over'],
+  ['premature retention', 'public/js/progress.js', 'now - s.exposureAt >= DELAYED_GAP', 'now - s.exposureAt >= 0', 'delayed evidence'],
+  ['in-flight draft loss', 'public/js/store.js', '!!(this.pending || this.inFlight)', '!!this.pending', 'page closing while PUT'],
+  ['offline conflict overwrite', 'public/js/store.js', 'this.conflict = !!cached?.conflict;', 'this.conflict = false;', 'conflicted draft stays blocked'],
+  ['future data overwrite', 'public/js/model.js', 'raw.version > 3', 'raw.version > 999', 'future schema'],
+  ['melody octave confusion', 'public/js/exercises.js', 'notes[i] !== n', 'pc(notes[i]) !== pc(n)', 'melodic phrases vary'],
+];
+const results = [];
+for (const [name, relative, original, replacement, selector] of mutations) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-mutation-'));
+  try {
+    for (const folder of ['public', 'lib']) fs.cpSync(path.join(root, folder), path.join(dir, folder),
+      { recursive: true, filter: (source) => !source.includes(`${path.sep}samples`) && !source.includes(`${path.sep}ir`) });
+    fs.mkdirSync(path.join(dir, 'test'));
+    for (const file of ['learning.test.mjs', 'adversarial.test.mjs']) fs.copyFileSync(path.join(root, 'test', file), path.join(dir, 'test', file));
+    fs.copyFileSync(path.join(root, 'package.json'), path.join(dir, 'package.json'));
+    const file = path.join(dir, relative);
+    const source = fs.readFileSync(file, 'utf8');
+    if (!source.includes(original)) throw new Error(`Mutation target missing: ${name}`);
+    fs.writeFileSync(file, source.replace(original, replacement));
+    const run = spawnSync(process.execPath, ['--test', '--test-name-pattern', selector], { cwd: dir, encoding: 'utf8', timeout: 15000 });
+    if (run.error || run.status === null) throw run.error ?? new Error(`Mutation runner failed: ${name}`);
+    const killed = run.status !== 0 && /AssertionError/.test(run.stdout);
+    results.push({ name, killed });
+    console.log(`${killed ? 'DETECTED' : 'SURVIVED'}: ${name}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+fs.mkdirSync(path.join(root, 'test', 'out'), { recursive: true });
+fs.writeFileSync(path.join(root, 'test', 'out', 'mutation-result.json'), JSON.stringify(results, null, 2));
+if (results.some((r) => !r.killed)) process.exitCode = 1;

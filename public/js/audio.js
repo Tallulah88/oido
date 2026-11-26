@@ -1,6 +1,7 @@
 // Sound output. Interchangeable engines behind the same `play(events)` API:
 //  • PianoteqEngine — live headless Pianoteq through the local server (default, headphones/PC)
-//  • SampleEngine — Pianoteq-rendered samples via Web Audio; fallback, and the piano-speaker mode
+//  • LiveEngine — guarded Pianoteq VST3 through the local server, corrected piano speakers
+//  • SampleEngine — Pianoteq-rendered samples via Web Audio; fallback and previous speaker route
 //    (setSinkId to the Clavinova's USB audio + room-correction convolution)
 //  • MidiOutEngine — sends the notes to the Clavinova so they sound from the piano's own engine
 // events: [{t: seconds offset, notes: [midi], dur: seconds, vel: 0..1}]
@@ -157,10 +158,10 @@ export class SampleEngine {
 }
 
 export class PianoteqEngine {
-  constructor(onError = () => {}) { this.state = 'off'; this.info = {}; this.queue = Promise.resolve(); this.onError = onError; }
-  request(url, body) {
+  constructor(onError = () => {}, base = '/api/pianoteq') { this.base = base; this.state = 'off'; this.info = {}; this.queue = Promise.resolve(); this.onError = onError; }
+  request(url, body, timeout = 4000) {
     const call = this.queue.then(async () => {
-      const r = await fetch(url, { method: 'POST', body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(4000) });
+      const r = await fetch(url, { method: 'POST', body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout) });
       if (!r.ok) { const j = await r.json(); throw new Error(j.error || `HTTP ${r.status}`); }
       return r.json();
     });
@@ -169,7 +170,7 @@ export class PianoteqEngine {
   }
   async refresh() {
     try {
-      const r = await fetch('/api/pianoteq/status', { signal: AbortSignal.timeout(2500) });
+      const r = await fetch(this.base + '/status', { signal: AbortSignal.timeout(5000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       this.info = await r.json();
     } catch (e) { this.info = { state: 'unavailable', reason: `servidor no disponible (${e.message})` }; }
@@ -177,26 +178,50 @@ export class PianoteqEngine {
     return this.info;
   }
   get ready() { return this.state === 'ready'; }
+  async activate() {
+    this.info = await this.request(this.base + '/activate', undefined, 60000);
+    this.state = this.info.state;
+  }
   set volume(_) {}
   async resume() {}
   get outputLatency() { return 0; } // Unknown end-to-end latency; do not invent a 6 ms measurement.
   async play(events) {
-    await this.request('/api/pianoteq/play', { events, stop: true });
+    await this.request(this.base + '/play', { events, stop: true });
     return { endsIn: Math.max(0, ...events.map((e) => e.t + e.dur)) };
   }
-  stopAll(all = true) { if (all) this._pending = []; return this.request(`/api/pianoteq/stop${all ? '?all' : ''}`); }
-  retry() { return fetch('/api/pianoteq/retry', { method: 'POST' }); }
+  stopAll(all = true) { if (all) this._pending = []; return this.request(`${this.base}/stop${all ? '?all' : ''}`); }
+  retry() { return fetch(this.base + '/retry', { method: 'POST' }); }
   /** Forward live MIDI from the piano. Messages are batched while a request is in flight so order is preserved. */
   live(bytes) {
+    if (this._midiBlocked) return;
     (this._pending ??= []).push(...bytes);
+    if (this._pending.length > 4095 * 16) {
+      this._midiBlocked = true; this._pending = [];
+      this.onError(new Error('La cola MIDI se saturó; se detendrá el sonido para evitar notas atascadas'));
+      this.stopAll(true).catch(() => {}).finally(() => { this._midiBlocked = false; });
+      return;
+    }
     if (this._busy) return;
     const flush = () => {
       if (!this._pending.length) { this._busy = false; return; }
-      const b = this._pending; this._pending = [];
+      const b = this._pending.splice(0, 4095); // Whole three-byte messages within the server's 4096-byte limit.
       this._busy = true;
-      this.request('/api/pianoteq/midi', { bytes: b }).catch(() => { this._pending = []; }).finally(flush);
+      this.request(this.base + '/midi', { bytes: b }).catch(() => { this._pending = []; }).finally(flush);
     };
     flush();
+  }
+}
+
+export class LiveEngine extends PianoteqEngine {
+  constructor(onError) { super(onError, '/api/live'); }
+  async configure(fields) {
+    this.info = await this.request(this.base + '/configure', fields, 65000);
+    this.state = this.info.state;
+  }
+  async deactivate() {
+    this._pending = [];
+    await this.request(this.base + '/close');
+    this.state = 'off';
   }
 }
 

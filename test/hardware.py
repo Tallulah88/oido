@@ -52,11 +52,11 @@ def main():
         page.route('**/api/progress', lambda r: r.fulfill(json={}) if r.request.method == 'GET'
                    else r.fulfill(json={'ok': True, 'revision': 0}))
         page.goto(URL)
-        page.wait_for_function('window.oido && document.querySelector("#cards .card")')
-        page.wait_for_function('window.oido.sound.samples?.ready')
+        page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
+        page.wait_for_function('() => window.oido.sound.samples?.ready')
         result['midiDiscovery'] = page.inner_text('#pill-midi')
         page.click('#out-switch [data-output="piano"]')
-        page.wait_for_function('!window.oido.sound.switching')
+        page.wait_for_function('() => !window.oido.sound.switching')
         if page.evaluate('window.oido.sound.where === "piano"'):
             meter = subprocess.Popen(['powershell', '-NoProfile', '-File', str(ROOT / 'tools' / 'audio-meter.ps1'),
                                       '-Seconds', '6'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -73,10 +73,10 @@ def main():
         else:
             result['speakersNotAvailable'] = page.evaluate('window.oido.sound.problem')
         page.click('#out-switch [data-output="pc"]')
-        page.wait_for_function('!window.oido.sound.switching')
+        page.wait_for_function('() => !window.oido.sound.switching')
         page.evaluate('''() => { const t=window.oido.trainer;
           window.oido.store.data.exercises.absolute.introduced=[0,6]; t.start('absolute'); }''')
-        page.wait_for_function('window.oido.trainer.phase === "answering"')
+        page.wait_for_function('() => window.oido.trainer.phase === "answering"')
         # Identify the target using the private prefs path, never a process-name wildcard.
         command = """Get-CimInstance Win32_Process | Where-Object {
           $_.Name -like 'Pianoteq*' -and $_.CommandLine -like '*Oido*runtime*pianoteq-8766.prefs*'
@@ -90,7 +90,7 @@ def main():
                 break
             page.wait_for_timeout(100)
         page.evaluate('window.oido.sound.play([{t:0,notes:[60],dur:0.2,vel:0.4}]).catch(() => {})')
-        page.wait_for_function('window.oido.sound.current === window.oido.sound.samples && window.oido.trainer.phase === "paused"', timeout=15000)
+        page.wait_for_function('() => window.oido.sound.current === window.oido.sound.samples && window.oido.trainer.phase === "paused"', timeout=15000)
         assert page.evaluate('window.oido.trainer.session.n') == 0
         result['crashRecovery'] = 'Owned process killed; warm samples selected; same question paused, no score added'
         meter = subprocess.Popen(['powershell', '-NoProfile', '-File', str(ROOT / 'tools' / 'audio-meter.ps1'),

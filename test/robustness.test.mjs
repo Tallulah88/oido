@@ -87,7 +87,7 @@ test('native MIDI schedules overlapping notes with timestamps and safely forgets
   const result = engine.play([{ t: 0, notes: [60], dur: 2 }, { t: 1, notes: [60], dur: 3 }]);
   assert.equal(sent.length, 3);
   assert.deepEqual(sent.map((s) => s.bytes[0]), [0x91, 0x91, 0x81]);
-  assert.equal(sent[2].at - sent[0].at, 4000);
+  assert.ok(Math.abs(sent[2].at - sent[0].at - 4000) < 1e-6); // Timestamps are floating-point milliseconds.
   assert.equal(result.endsIn, 4.03);
   output.state = 'disconnected'; engine.stopAll();
   assert.equal(engine.on.size, 0);
@@ -223,6 +223,56 @@ test('script stop does not discard a live note-off queued behind an in-flight Pi
       [[144, 60, 80], [128, 60, 0]]);
     assert.equal(engine._busy, false);
   } finally { globalThis.fetch = oldFetch; }
+});
+
+test('a delayed MIDI request drains large bursts in valid ordered batches instead of losing note-offs', async () => {
+  const oldFetch = globalThis.fetch, received = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/midi')) {
+      const bytes = JSON.parse(options.body).bytes;
+      validateMidi(bytes); received.push(bytes);
+      if (received.length === 1) await gate;
+    }
+    return new Response('{"ok":true}');
+  };
+  try {
+    const engine = new PianoteqEngine();
+    const expected = [];
+    for (let i = 0; i < 2000; i++) {
+      const message = [i % 2 ? 0x80 : 0x90, 60 + i % 12, i % 2 ? 0 : 70];
+      expected.push(...message); engine.live(message);
+    }
+    release();
+    for (let i = 0; i < 100 && engine._busy; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(received.flat(), expected);
+    assert.ok(received.length >= 3 && received.every((bytes) => bytes.length <= 4095));
+    assert.equal(engine._pending.length, 0);
+  } finally { release(); globalThis.fetch = oldFetch; }
+});
+
+test('an extreme stalled MIDI flood is bounded and explicitly panics rather than keeping an unbounded queue', async () => {
+  const oldFetch = globalThis.fetch, received = [], errors = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = async (url) => {
+    received.push(url);
+    if (received.length === 1) await gate;
+    return new Response('{"ok":true}');
+  };
+  try {
+    const engine = new PianoteqEngine((e) => errors.push(e.message));
+    for (let i = 0; i < 25000; i++) engine.live([144, i % 128, 70]);
+    assert.ok(engine._pending.length <= 4095 * 16);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /saturó/);
+    release(); await engine.queue;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(received.includes('/api/pianoteq/stop?all'));
+    assert.equal(engine._pending.length, 0);
+    assert.equal(engine._midiBlocked, false);
+  } finally { release(); globalThis.fetch = oldFetch; }
 });
 
 test('browser saves serialize revisions, preserve pending offline work and refuse a conflict', async () => {

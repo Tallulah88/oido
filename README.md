@@ -11,13 +11,20 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 | **Notas en una tonalidad** | Una cadencia fija el contexto; identifica y toca el grado. La resolución a la tónica refuerza su función. Se acepta cualquier octava, salvo que actives «octava exacta». |
 | **Intervalos al piano** | Reproduce la segunda nota desde una referencia indicada, **en su octava exacta**. Raíces variables; intervalos ascendentes, descendentes o simultáneos. |
 | **Acordes e inversiones** | Reproduce una tríada mayor/menor y después disminuida/aumentada. Mantén tres teclas un instante. Se evalúan las clases de altura: se aceptan duplicaciones y otras octavas. «Con inversiones» varía lo que escuchas; **no exige reproducir esa inversión exacta**. |
+| **Memoria de melodías** | Escucha toda una frase de 3–5 notas antes de responder. Reproduce las alturas en orden y en la misma octava; la primera nota sirve de referencia. Las frases, tonalidades y direcciones cambian. Se identifica la primera nota equivocada; **el ritmo no se puntúa**. |
 | **Nota absoluta** | Práctica opcional de memoria de notas sin referencia explícita. No equivale a demostrar ni garantiza adquirir oído absoluto. |
 
 Solo el primer intento de cada pregunta modifica la puntuación; tras tres errores se muestra la respuesta para que la reproduzcas. Repetir, pausar o reanudar marca la pregunta como asistida.
 
-La preparación para subir de nivel exige ≥90 % de aciertos **sin ayuda**, en una ventana de `max(20, 3 × elementos)`, y al menos tres respuestas por elemento con ≥2/3 de acierto. Se retiró el límite obligatorio de cuatro segundos: buscar una tecla no es lo mismo que reconocer un sonido. Los tiempos se muestran como orientación, no como una prueba auditiva pura.
+La preparación para subir de nivel exige ≥90 % de aciertos **sin ayuda**, en una ventana de `max(20, 5 × elementos)`, y al menos tres respuestas por elemento con ≥80 % de acierto. Se separan los contextos: acertar intervalos ascendentes no acredita los armónicos, ni una tonalidad fija otra diferente. No hay límite obligatorio de cuatro segundos: buscar una tecla no es lo mismo que reconocer un sonido. Los tiempos se muestran como orientación, no como una prueba auditiva pura.
 
 Las preguntas combinan dificultades recientes, variedad y repasos programados. El espaciado es una heurística de 1, 3, 7… hasta 30 días; los fallos vuelven antes y la ayuda no amplía el intervalo. **Preparación inmediata no significa retención a largo plazo.** Practica unos minutos en días distintos; alterna ejercicios y revisa las estadísticas por nivel, no solo el porcentaje global.
+
+**Tu práctica de hoy** organiza tres bloques de seis preguntas: recuperar elementos conocidos, trabajar una dificultad y variar hacia frases musicales. El pedal central desde Inicio la pone en marcha y continúa entre bloques. No es un currículo obligatorio: siguen disponibles los ejercicios individuales. Los bloques de repaso no introducen elementos nuevos ni suben de nivel.
+
+**Probar otra tonalidad** comprueba los grados ya disponibles en raíces cambiantes sin alterar tu tonalidad habitual ni subir automáticamente el nivel. En tríadas, **reproducir también la inversión** exige la misma clase de nota en el bajo, aunque se permiten otras octavas; por defecto continúa desactivado.
+
+Las estadísticas nuevas distinguen respuestas sin ayuda, variantes nuevas en el registro conservado y comprobaciones después de ≥20 h sin exposición **registrada en Oído**. Una pregunta abandonada, una explicación o una repetición también cuentan como exposición. No se reconstruyen estos datos a partir del historial antiguo, que no permite distinguirlos con fiabilidad; se conservan sus niveles y totales. Se guardan hasta 500 respuestas detalladas por ejercicio, incluyendo contexto, fecha, ayuda y posición del error melódico. Oído no conoce tu práctica externa, y estos datos no demuestran por sí solos eficacia pedagógica ni transferencia a una obra real.
 
 ## Controles frente al piano
 
@@ -26,20 +33,22 @@ Las preguntas combinan dificultades recientes, variedad y repasos programados. E
 | Repetir la respuesta sonora | `Espacio` | Pedal izquierdo |
 | Repetir con referencia/cadencia | `Mayús + Espacio` | Toque breve del pedal central |
 | Mostrar respuesta | `Enter` | Mantener central 0,8 s |
-| Iniciar último ejercicio, avanzar introducción/resumen o continuar | `Enter` donde corresponda | Pedal central |
+| Iniciar práctica del día, avanzar introducción/resumen o continuar | `Enter` donde corresponda | Pedal central |
 | Pausar/reanudar | `P` o botón | Central reanuda una pausa |
 | Salir | `Esc` | — |
 | Detener notas y pausar | Botón **■** de la cabecera | — |
 
-El pedal derecho conserva su función musical. Con los atajos activados, los mensajes de los pedales izquierdo y central no llegan al motor de sonido; puedes desactivar los atajos para usarlos musicalmente. Las filas `Z…M` y `Q…U` sirven como piano en el PC.
+El pedal derecho conserva su función musical. Con los atajos activados, los mensajes de los pedales izquierdo y central no llegan al motor de sonido; puedes desactivar los atajos para usarlos musicalmente. Las filas `Z…M` y `Q…U` sirven como piano en el PC. El teclado virtual permite acordes sin sustituir el guion de escucha.
 
 ## Sonido y salidas
 
 **Auriculares:** Pianoteq en vivo, preset **Shigeru Kawai SK-EX Warm original**, sin corrección de sala. La monitorización permite oír lo que tocas con el volumen del piano al mínimo. Se usan preferencias privadas con la entrada MIDI nativa deshabilitada: así el piano no entra dos veces en Pianoteq ni elude el interruptor de monitorización. Tus preferencias originales se copian, no se editan.
 
-**Altavoces del Clavinova:** muestras del mismo preset enviadas a **Line (Clavinova)** por USB, con tu IR de REW *bass boost* o plana. Se usa convolución sin normalización automática. No se cambia la salida predeterminada de Windows, que sigue siendo TOPPING en este equipo.
+**Altavoces del Clavinova:** **Pianoteq VST3 en vivo → IR seleccionada → Line (Clavinova)** por USB. Conserva el modelado, las velocidades y los pedales del **SK-EX Warm original**, no una recreación por muestras. En Ajustes, «Pianoteq en vivo si está disponible» es el modo habitual; «Muestras» conserva la alternativa anterior. La cabecera muestra el motor efectivo y si hay corrección. «Ninguna» respeta el bypass: no se impone otro filtro. No se cambia la salida predeterminada de Windows, que sigue siendo TOPPING en este equipo.
 
-**Limitación importante:** la ruta corregida integrada **todavía no utiliza Pianoteq en vivo**. Las muestras tienen una sola capa de velocidad y una duración de 6,5 s; no reproducen todas sus resonancias ni su modelado continuo de pedales. Hay control de ganancia, compresión y un techo de muestras, no una garantía de pico verdadero ni de nivel acústico seguro.
+El directo utiliza un estado completo Warm verificado y privado, independiente del preset predeterminado actual. **Mientras está activo, protege contra escritura las preferencias originales de Pianoteq.** Selecciona muestras o auriculares antes de abrir/editar otra instancia de Pianoteq o Cantabile; no se cierran programas ajenos. Al cambiar de salida se cierra primero el motor propio anterior, sin sumar una ruta seca y otra corregida.
+
+El directo admite IR a **44,1 kHz** y ganancia externa de 0 a 0,2, inicialmente 0,12. La IR se conserva completa, compensando la normalización interna del convolucionador. Otras frecuencias o un fallo explícito del host conducen a las muestras. Estas siguen teniendo una sola capa de velocidad y 6,5 s de duración; no equivalen al modelado completo. El techo de muestras del directo es 0,25: **no garantiza pico verdadero ni volumen acústico seguro**. Empieza con volumen físico bajo.
 
 La monitorización corregida por altavoces está desactivada inicialmente. Para activarla sin oír dos instrumentos, configura *Local Control Off* en el piano; Oído no cambia ese ajuste automáticamente. También puedes seleccionar el sonido interno del Clavinova en Ajustes.
 
@@ -65,15 +74,15 @@ No borres el perfil dedicado de Edge mientras haya cambios pendientes. Las copia
 
 ## Diagnóstico y límites de lo comprobado
 
-**Ver diagnóstico** muestra motor, salida efectiva, estado del contexto de audio y versión de progreso. Los registros habituales están en `data\server.log` y `data\server.log.err`.
+**Ver diagnóstico** muestra motor, salida efectiva, estado del contexto de audio y versión de progreso. Incluye contadores y los últimos 20 mensajes recibidos de puertos MIDI reales: las simulaciones no incrementan esos contadores. Los tiempos son de recepción en el navegador, no de ataque acústico. Los registros habituales están en `data\server.log` y `data\server.log.err`.
 
-En la última prueba aislada se detectó el Clavinova, llegó audio corregido a su endpoint USB y funcionó el respaldo por TOPPING después de cerrar forzosamente **solo** el Pianoteq privado. Las preferencias originales y el progreso real quedaron byte a byte iguales. El búfer ASIO observado es 64 muestras a 44,1 kHz: unos **1,45 ms por búfer, no de latencia total**.
+La ruta integrada Node → VST3 → IR → USB pasó una prueba aislada de **120 s**: pico digital Clavinova 0,0676948 y TOPPING 0; pánico silencioso, 20 cancelaciones sin perder la tecla viva, IR propia y bypass, y regreso al standalone TOPPING ASIO. Preferencias originales y progreso real quedaron byte a byte iguales. Se volvió a abrir el acceso directo cotidiano y se comprobó que el servidor y **todo** su árbol de audio terminaban automáticamente al cerrar la ventana. La actualización normal del formato conserva el original en backups.
 
-Se midieron 100 confirmaciones HTTP + JSON-RPC MIDI: mediana **1,147 ms**, p95 **11,301 ms**. No incluyen la tecla física, el sonido ni la conversión de audio. No se ha medido la latencia audible completa ni se ha validado el ciclo con tus pulsaciones reales o una escucha acústica. Consulta el registro de decisiones para el protocolo, resultados y alternativas.
+En esos 120 s no hubo underruns notificados ni excesos del presupuesto de bloque; en un ensayo anterior de 30 s hubo un exceso y ningún underrun notificado. El host Python no garantiza tiempo real duro. Sus tiempos, el medidor de endpoint y el búfer ASIO de 64 muestras (1,45 ms) **no miden latencia audible completa**. No se han validado pulsaciones físicas, escucha acústica ni eficacia de aprendizaje durante semanas. El protocolo y las medidas completas están en [`docs/PHASE3.md`](docs/PHASE3.md).
 
 ## Desarrollo y mantenimiento
 
-Requisitos de ejecución: Windows, Node.js ≥18, Edge y los recursos locales existentes. No hay compilación ni dependencias npm. Pianoteq es opcional para los ejercicios, aunque necesario para el sonido modelado.
+Requisitos de ejecución: Windows, Node.js ≥18, Edge y los recursos locales existentes. No hay compilación ni dependencias npm. Pianoteq es opcional para los ejercicios, aunque necesario para el sonido modelado. El directo corregido usa Python 3.12 y el entorno **ya instalado** `tools\live-env`, con versiones fijadas en `tools\live-requirements.txt`; no se actualizan automáticamente.
 
 ```powershell
 Set-Location C:\Copilot\oido
@@ -82,7 +91,16 @@ npm test
 python test\e2e.py
 ```
 
-`npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta 25 pruebas Node. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado.
+`npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado.
+
+```powershell
+# Introduce siete defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
+node tools\mutation-check.mjs
+# Miles de eventos y monitorización en Web Audio real; progreso/perfil aislados.
+python test\soak.py
+```
+
+El estrés acelerado no equivale a una sesión de varias horas. Las comprobaciones de memoria distinguen el heap JavaScript del resto del navegador. La comunicación HTTP comprueba Host, origen y solicitudes entre sitios; la interfaz prohíbe scripts externos, evaluación dinámica y enmarcado. Esto no autentica otros programas locales que ya tengan acceso al equipo.
 
 Pruebas opcionales con software/hardware real:
 
@@ -91,10 +109,19 @@ Pruebas opcionales con software/hardware real:
 python test\hardware.py
 # Renderiza solo Do4 en una biblioteca temporal; prueba también un render fallido.
 python test\rendering.py
+# DSP y modelo Pianoteq real, sin abrir dispositivo de salida.
+tools\live-env\Scripts\python.exe test\live-dsp.py
+tools\live-env\Scripts\python.exe tools\live-probe.py
+# Ruta integrada real, con Oído cerrado y sin otras pruebas sonoras.
+tools\live-env\Scripts\python.exe test\live-integration.py --seconds 120
 ```
+
+El último comando usa progreso temporal y conserva el real. Si el piano no está disponible, no acredita USB; `--allow-missing-piano` solo permite comprobar el rechazo y la recuperación sin presentar esa prueba como salida exitosa. Los experimentos sobrescriben sus informes en `test\out`: conserva los anteriores cuando necesites compararlos.
+
+Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env` y `tools\live-env\Scripts\python.exe -m pip install -r tools\live-requirements.txt`. El estado Warm privado está en `%LOCALAPPDATA%\Oido\runtime\live-warm`; no se incluye en Git porque puede contener licencias. Si falta o se actualiza Pianoteq, consulta [`tools/live-README.md`](tools/live-README.md) para verificar/recrear el snapshot. El bootstrap sin snapshot necesita el default Warm original disponible; no lo cambia automáticamente ni ignora un estado incompatible.
 
 La prueba de render requiere `mido`, `numpy` y `soundfile`, ya instalados. Para regenerar las 88 muestras, cierra Oído y ejecuta `python tools\render_samples.py`. Se usa una copia privada de preferencias en modo solo lectura; se valida toda la biblioteca antes de sustituirla y se conserva la anterior como `.backup-…`. Los WAV y preferencias temporales se eliminan.
 
 La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios. El repositorio Git **local** conserva la versión anterior y esta fase; no incluye datos, muestras, IR ni preferencias/licencias. No se ha publicado nada.
 
-Consulta [`docs/DECISIONS.md`](docs/DECISIONS.md) para decisiones, experimentos y límites, y `AGENTS.md` para retomar el desarrollo.
+Consulta [`docs/DECISIONS.md`](docs/DECISIONS.md) y [`docs/PHASE3.md`](docs/PHASE3.md) para decisiones, experimentos y límites, y `AGENTS.md` para retomar el desarrollo.
