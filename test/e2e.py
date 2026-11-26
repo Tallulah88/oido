@@ -620,7 +620,7 @@ def run(url, headed=False):
         page.select_option('#out-profile', 'main')
         page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.profileId === "main" && window.oido.sound.current === window.oido.sound.direct')
         main = configured[-1]['profile']
-        assert main['device'] != 'Line (Test piano)' and main['correction'] == '' and main['gainDb'] == 0, main
+        assert main['device'] != 'Line (Test piano)' and main['correction'] == '' and main['gainDb'] == -3, main
         page.select_option('#out-profile', new_id)
         page.wait_for_function('(id) => !window.oido.sound.switching && window.oido.sound.profileId === id && window.oido.sound.current === window.oido.sound.direct', arg=new_id)
         assert configured[-1]['profile']['correction'] == 'ir/clp825.wav' and configured[-1]['profile']['gainDb'] == -3

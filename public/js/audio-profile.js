@@ -11,9 +11,14 @@ export const ENGINES = ['live', 'standalone', 'samples', 'midi'];
 /** Output gain in dB, applied after the acoustic correction (live host and browser samples alike). */
 export const GAIN_DB = { min: -40, max: 12, step: 0.5 };
 export const MAX_PROFILES = 8;
+/**
+ * Default output gain without correction: the SK-EX Warm already reaches full scale in plausible ff playing (8-10 note
+ * chords, fast octaves); -3 dB leaves every plausible scenario unclipped with true peaks <= -1.7 dBTP (docs/PHASE7.md).
+ */
+export const DEFAULT_GAIN_DB = -3;
 export const PROFILE_DEFAULTS = {
   id: 'main', name: 'Salida principal', engine: 'live', api: '', device: '', block: 64, rate: 44100, exclusive: false,
-  correction: '', gainDb: 0, monitor: true,
+  correction: '', gainDb: DEFAULT_GAIN_DB, monitor: true,
 };
 const bounded = (v, lo, hi, fallback) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

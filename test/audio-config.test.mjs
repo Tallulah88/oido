@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterMusicalMidi } from '../public/js/midi-events.js';
-import { candidates, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, formatDb, dbToGain, gainToDb } from '../public/js/audio-profile.js';
+import { candidates, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, DEFAULT_GAIN_DB, formatDb, dbToGain, gainToDb } from '../public/js/audio-profile.js';
 import { migrateAudio, normalizeProgress, LEGACY_CAP_DB } from '../public/js/model.js';
 import { overloadCurve, OVERLOAD_KNEE, OVERLOAD_RANGE } from '../public/js/audio.js';
 
@@ -21,7 +21,11 @@ test('phase 6 outputs become named profiles with their devices, corrections, mon
   const s = normalizeProgress({ version: 4, settings: v4 }).settings;
   assert.equal(s.profile, 'pc');
   const [pc, piano] = s.profiles;
-  assert.deepEqual([pc.id, pc.name, pc.api, pc.device, pc.block, pc.gainDb, pc.monitor, pc.correction], ['pc', 'Auriculares', 'asio', 'DAC X', 64, 0, true, '']);
+  assert.deepEqual([pc.id, pc.name, pc.api, pc.device, pc.block, pc.gainDb, pc.monitor, pc.correction], ['pc', 'Auriculares', 'asio', 'DAC X', 64, DEFAULT_GAIN_DB, true, '']);
+  // the old full-scale default clipped plausible ff chords; a level the user lowered is kept as it was
+  assert.equal(DEFAULT_GAIN_DB, -3);
+  assert.equal(migrateAudio({ output: 'pc', audio: { pc: { gain: 0.5 } } }).profiles[0].gainDb, -6);
+  assert.equal(normalizeProfile({}).gainDb, DEFAULT_GAIN_DB);
   // the old 0.2 cap (with a 0.25 sample ceiling that clipped ff) becomes -9 dB with a full-scale safety net only
   assert.deepEqual([piano.id, piano.exclusive, piano.correction, piano.gainDb, piano.monitor], ['piano', true, 'ir/room.wav', LEGACY_CAP_DB, false]);
   for (const gone of ['audio', 'output', 'monitor', 'monitorPiano', 'volume']) assert.equal(gone in s, false, gone);

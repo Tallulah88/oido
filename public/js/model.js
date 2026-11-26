@@ -1,6 +1,6 @@
 import { EXERCISES } from './exercises.js';
 import { emptyExerciseState, restoreContexts, CONTEXT_LIMIT } from './progress.js';
-import { normalizeProfile, normalizeProfiles, gainToDb } from './audio-profile.js';
+import { normalizeProfile, normalizeProfiles, gainToDb, DEFAULT_GAIN_DB } from './audio-profile.js';
 
 export const DEFAULTS = {
   notation: 'es',
@@ -41,7 +41,8 @@ export function migrateAudio(settings) {
   const convert = (raw, target, name, monitor) => {
     const r = object(raw) ? raw : {};
     const gain = Number.isFinite(r.gain) ? Math.min(target === 'piano' ? 0.2 : 1, Math.max(0, r.gain)) : LEGACY_GAIN[target];
-    const gainDb = target === 'piano' && gain >= 0.2 ? LEGACY_CAP_DB : Math.round(gainToDb(gain) * 2) / 2;
+    // The old maximum of each output clipped plausible ff playing; it moves to the measured clean level instead.
+    const gainDb = target === 'piano' && gain >= 0.2 ? LEGACY_CAP_DB : target === 'pc' && gain >= 1 ? DEFAULT_GAIN_DB : Math.round(gainToDb(gain) * 2) / 2;
     return normalizeProfile({ ...r, id: target, name, engine: ['live', 'standalone', 'samples'].includes(r.engine) ? r.engine : 'live',
       gainDb, monitor: typeof monitor === 'boolean' ? monitor : target === 'pc' });
   };

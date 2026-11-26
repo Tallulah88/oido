@@ -139,7 +139,7 @@ Detalle y evidencia en [Fase 6](PHASE6.md).
 ## Fase 7: volumen y perfiles universales (decisiones revisadas)
 
 - **Niveles basados en evidencia, no en suposiciones.** Un estudio offline con el Pianoteq real (12 escenarios habituales, exigentes y extremos; pico verdadero y muestras recortadas) mostró que el techo 0,25 y la ganancia ≤0,2 de los altavoces eran a la vez bajos y recortaban. Pasan a −9 dB con techo 1,0: unos 5 dB más fuertes y sin recortes en interpretaciones plausibles.
-- **Sin compresor ni limitador.** Se retiró el compresor del motor de muestras. El techo solo es una red de seguridad que se cuenta y se muestra. Los auriculares siguen a 0 dB: el instrumento ya roza 0 dBFS en *ff*, así que más volumen debe venir del amplificador analógico.
+- **Sin compresor ni limitador.** Se retiró el compresor del motor de muestras. El techo solo es una red de seguridad que se cuenta y se muestra. Sin corrección, la ganancia inicial es −3 dB y no 0 dB: a 0 dB, cuatro de seis escenarios *ff* plausibles superan el fondo de escala, mientras que a −3 dB ninguno lo hace. Más volumen debe venir del amplificador analógico.
 - **Ganancia en dB por perfil, tras la corrección y en caliente.** El preset no se toca y el stream no se reabre.
 - **Perfiles con nombre en lugar de auriculares/altavoces.** Ninguna capacidad depende del tipo de aparato y la entrada MIDI es independiente. El cambio rápido de la cabecera solo aparece con ≥2 perfiles. La configuración del autor se migra sin pérdidas.
 

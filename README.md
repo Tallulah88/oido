@@ -95,7 +95,7 @@ Los mensajes MIDI irrelevantes del piano (por ejemplo CC19, volumen o program ch
 
 ### Volumen y margen
 
-La ganancia se aplica **después** de la corrección y antes de la salida, sin tocar el preset, sin compresor ni limitador. **0 dB deja el instrumento tal cual.** Medidas reales con Pianoteq (ver `docs/PHASE7.md`): tocando de forma habitual sobran más de 5 dB; acordes *ff* de 8–10 notas con pedal pueden rozar o superar 0 dBFS durante fracciones de milisegundo. Si una corrección realza graves, baja la ganancia de ese perfil (en el equipo de referencia, −9 dB). Si te falta volumen, sube primero el volumen analógico del amplificador o DAC: la señal digital ya está cerca de su máximo. Las muestras recortadas se cuentan en el diagnóstico; si aparecen a menudo, baja unos dB.
+La ganancia se aplica **después** de la corrección y antes de la salida, sin tocar el preset, sin compresor ni limitador. Sin corrección, el valor inicial es **−3 dB**. Medidas reales con Pianoteq (ver `docs/PHASE7.md`): a 0 dB, acordes *ff* de 8–10 notas, octavas rápidas y graves *ff* con pedal superan 0 dBFS durante fracciones de milisegundo; a −3 dB ningún escenario plausible recorta. Si una corrección realza graves, baja la ganancia de ese perfil (en el equipo de referencia, −9 dB). Si te falta volumen, sube primero el volumen analógico del amplificador o DAC: la señal digital ya está cerca de su máximo. Las muestras recortadas se cuentan en el diagnóstico; si aparecen a menudo, baja unos dB.
 
 El directo utiliza un estado completo de Pianoteq verificado y privado, independiente del preset predeterminado. **Mientras está activo, protege contra escritura las preferencias originales de Pianoteq.** Elige un perfil de muestras antes de abrir/editar otra instancia de Pianoteq o Cantabile; no se cierran programas ajenos. Al cambiar de perfil se cierra primero el motor propio anterior, sin sumar dos rutas. Cambiar solo la ganancia no reabre el audio.
 
@@ -107,7 +107,7 @@ Si Pianoteq falla, se intenta usar las muestras y se pausa la pregunta sin puntu
 
 Si el piano se desconecta o la ventana deja de estar visible, se pausa la pregunta. Reanuda con `P` o el pedal central; la aplicación vuelve a comprobar el sonido. Una toma rítmica interrumpida no puntúa. Los mensajes de la cabecera distinguen problemas de MIDI, sonido y guardado.
 
-**Configuración de referencia** del autor: perfil «Auriculares» (Pianoteq en vivo, ASIO, DAC USB, búfer 64, 0 dB, sin corrección) y perfil «Altavoces del piano» (Pianoteq en vivo, WASAPI exclusivo hacia la salida USB del Clavinova, IR de sala, −9 dB), ambos con el preset Shigeru Kawai SK-EX Warm original.
+**Configuración de referencia** del autor: perfil «Auriculares» (Pianoteq en vivo, ASIO, DAC USB, búfer 64, −3 dB, sin corrección) y perfil «Altavoces del piano» (Pianoteq en vivo, WASAPI exclusivo hacia la salida USB del Clavinova, IR de sala, −9 dB), ambos con el preset Shigeru Kawai SK-EX Warm original.
 
 ### Correcciones de sala
 
