@@ -32,8 +32,8 @@ export const functional = {
     if (!session.tonic || (settings.keyMode === 'random' && session.sinceKeyChange >= settings.keyChangeEvery)) {
       const keys = Object.keys(TONICS);
       const prev = session.tonic;
-      do { session.key = settings.keyMode === 'random' ? keys[Math.floor(rand() * keys.length)] : settings.fixedKey; }
-      while (settings.keyMode === 'random' && TONICS[session.key] === prev && keys.length > 1);
+      const available = keys.filter((k) => TONICS[k] !== prev);
+      session.key = settings.keyMode === 'random' ? available[Math.floor(rand() * available.length)] : settings.fixedKey;
       session.tonic = TONICS[session.key];
       session.sinceKeyChange = 0;
       session.keyChanged = true;
@@ -43,11 +43,11 @@ export const functional = {
     // octave placement: narrow = the octave above the tonic; wide = from tonic-12 to tonic+23
     const octaves = settings.range === 'wide' ? [-12, 0, 12] : [0];
     const target = session.tonic + item + octaves[Math.floor(rand() * octaves.length)];
-    return { item, target, tonic: session.tonic, key: session.key, keyChanged: session.keyChanged };
+    return { item, target, tonic: session.tonic, key: session.key, keyChanged: session.keyChanged, exact: !!settings.exactOctave };
   },
   evaluate(q, midi) {
     const answer = pc(midi - q.tonic);
-    return { ok: answer === q.item, answer, exactOctave: midi === q.target };
+    return { ok: answer === q.item && (!q.exact || midi === q.target), answer, exactOctave: midi === q.target };
   },
   contextScript(q) {
     return cadence(q.tonic).map((ch, i) => ev(i * 0.62, ch, i === 3 ? 1.0 : 0.6, 0.55));
@@ -92,11 +92,11 @@ export const absolute = {
     const item = ctx.pick(ctx.items);
     const [lo, hi] = settings.range === 'wide' ? [2, 6] : [3, 5]; // octaves
     const oct = lo + Math.floor(rand() * (hi - lo + 1));
-    return { item, target: 12 * (oct + 1) + item };
+    return { item, target: 12 * (oct + 1) + item, exact: !!settings.exactOctave };
   },
   evaluate(q, midi) {
     const answer = pc(midi);
-    return { ok: answer === q.item, answer, exactOctave: midi === q.target };
+    return { ok: answer === q.item && (!q.exact || midi === q.target), answer, exactOctave: midi === q.target };
   },
   contextScript() { return []; },
   questionScript(q) { return { events: [ev(0, q.target, 1.8, 1)], targetAt: 0 }; },
@@ -114,4 +114,66 @@ export const absolute = {
   hasContext: false,
 };
 
-export const EXERCISES = { functional, absolute };
+const INTERVALS = ['Unísono', '2.ª menor', '2.ª mayor', '3.ª menor', '3.ª mayor', '4.ª justa', 'Tritono', '5.ª justa', '6.ª menor', '6.ª mayor', '7.ª menor', '7.ª mayor', 'Octava'];
+const INTERVAL_ORDER = [[7, 12], [4, 3], [5], [2], [9, 8], [1], [10, 11], [6], [0]];
+export const intervals = {
+  id: 'intervals', title: 'Intervalos al piano',
+  subtitle: 'Escucha dos notas y reproduce la segunda desde una referencia conocida. Cambia la raíz: aprende la distancia, no una melodía memorizada.',
+  levels: cumulative(INTERVAL_ORDER).map((items) => ({ items })),
+  itemLabel: (item) => INTERVALS[item] ?? 'Fuera del intervalo',
+  levelLabel(level) { return this.levels[level].items.map(this.itemLabel).join(' · '); },
+  newQuestion(ctx) {
+    const item = ctx.pick(ctx.items);
+    const anchor = 55 + Math.floor(ctx.rand() * 12);
+    const direction = ctx.settings.intervalMode === 'descending' ? -1 : 1;
+    return { item, anchor, target: anchor + direction * item, direction, mode: ctx.settings.intervalMode };
+  },
+  evaluate(q, midi) { const answer = (midi - q.anchor) * q.direction; return { ok: answer === q.item, answer }; },
+  questionScript(q) {
+    return q.mode === 'harmonic'
+      ? { events: [ev(0, [...new Set([q.anchor, q.target])], 1.5, 0.85)], targetAt: 0 }
+      : { events: [ev(0, q.anchor, 0.8, 0.85), ev(1.0, q.target, 1.3, 0.85)], targetAt: 1.0 };
+  },
+  introScript(item) { return [ev(0, 60, 0.8), ev(1, 60 + item, 1.2), ev(2.5, [60, 60 + item], 1.2, 0.7)]; },
+  resolutionScript() { return []; },
+  describe(q, sys) { return `${INTERVALS[q.item]} · ${noteName(q.target, sys, true)}`; },
+  answerText(q, midi, sys) { return `${noteName(midi, sys, true)} · ${this.itemLabel((midi - q.anchor) * q.direction)}`; },
+  contextText(q, sys) { return `Referencia: ${noteName(q.anchor, sys, true)} · ${q.direction < 0 ? 'descendente' : q.mode === 'harmonic' ? 'simultáneo' : 'ascendente'}`; },
+  prompt: 'Toca la segunda nota, en su octava exacta',
+  introText: 'Escucha la distancia desde la referencia y después toca la segunda nota en la misma octava.',
+  hasContext: false,
+};
+
+const CHORDS = [
+  { name: 'Mayor', offsets: [0, 4, 7] }, { name: 'Menor', offsets: [0, 3, 7] },
+  { name: 'Disminuido', offsets: [0, 3, 6] }, { name: 'Aumentado', offsets: [0, 4, 8] },
+];
+export const chords = {
+  id: 'chords', title: 'Acordes e inversiones', inputMode: 'chord',
+  subtitle: 'Escucha una tríada y reprodúcela con las dos manos o con una. Mayor y menor primero; después, disminuido y aumentado.',
+  levels: [{ items: [0, 1] }, { items: [0, 1, 2] }, { items: [0, 1, 2, 3] }],
+  itemLabel: (item) => CHORDS[item]?.name ?? 'Otra tríada',
+  levelLabel(level) { return this.levels[level].items.map(this.itemLabel).join(' · '); },
+  newQuestion(ctx) {
+    const item = ctx.pick(ctx.items), root = 48 + Math.floor(ctx.rand() * 12);
+    const inversion = ctx.settings.inversions === 'mixed' ? Math.floor(ctx.rand() * 3) : 0;
+    const targets = CHORDS[item].offsets.map((n, i) => root + n + (i < inversion ? 12 : 0)).sort((a, b) => a - b);
+    return { item, root, inversion, targets, target: targets[0] };
+  },
+  evaluate(q, notes) {
+    const pcs = [...new Set(notes.map((n) => pc(n - q.root)))].sort((a, b) => a - b);
+    const answer = CHORDS.findIndex((c) => c.offsets.join(',') === pcs.join(','));
+    return { ok: answer === q.item, answer };
+  },
+  questionScript(q) { return { events: [ev(0, q.targets, 1.8, 0.85)], targetAt: 0 }; },
+  introScript(item) { return [ev(0, CHORDS[item].offsets.map((n) => 60 + n), 1.8, 0.8)]; },
+  resolutionScript() { return []; },
+  describe(q, sys) { return `${pcName(q.root, sys)} · ${this.itemLabel(q.item)}`; },
+  answerText(q, notes, sys) { return notes.map((n) => noteName(n, sys)).join(' · '); },
+  contextText(q, sys) { return `Raíz: ${pcName(q.root, sys)} · ${q.inversion ? `${q.inversion}.ª inversión` : 'posición fundamental'} · se aceptan otras octavas`; },
+  prompt: 'Toca las tres notas y mantenlas un instante',
+  introText: 'Escucha el color de la tríada. Reproduce sus tres notas; las octavas y duplicaciones no cambian su identidad.',
+  hasContext: false,
+};
+
+export const EXERCISES = { functional, intervals, chords, absolute };

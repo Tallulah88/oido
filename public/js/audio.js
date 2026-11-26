@@ -4,6 +4,7 @@
 //    (setSinkId to the Clavinova's USB audio + room-correction convolution)
 //  • MidiOutEngine — sends the notes to the Clavinova so they sound from the piano's own engine
 // events: [{t: seconds offset, notes: [midi], dur: seconds, vel: 0..1}]
+import { schedule } from './midi-events.js';
 
 export class SampleEngine {
   constructor(base = 'samples/skex-warm/') {
@@ -12,11 +13,13 @@ export class SampleEngine {
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.8;
-    // gentle limiter so 4-note chords never clip
+    // Compression for normal dynamics, followed by an overload-only sample ceiling.
     const lim = this.ctx.createDynamicsCompressor();
     lim.threshold.value = -6; lim.knee.value = 6; lim.ratio.value = 8; lim.attack.value = 0.003; lim.release.value = 0.15;
     this.lim = lim;
-    this.master.connect(lim).connect(this.ctx.destination);
+    const ceiling = this.ctx.createWaveShaper();
+    ceiling.curve = Float32Array.from({ length: 4097 }, (_, i) => Math.max(-0.95, Math.min(0.95, i / 2048 - 1)));
+    this.master.connect(lim).connect(ceiling).connect(this.ctx.destination);
     this.conv = null; this.correction = '';
     this.voices = new Set();
     this.loaded = 0; this.total = 0;
@@ -43,7 +46,8 @@ export class SampleEngine {
 
   /** Route to a specific audio output (deviceId from enumerateDevices); '' = system default. */
   async setSink(id) {
-    if (!this.ctx.setSinkId || (this.ctx.sinkId || '') === (id || '')) return;
+    if (!this.ctx.setSinkId && id) throw new Error('Este navegador no permite elegir una salida de audio');
+    if ((this.ctx.sinkId || '') === (id || '')) return;
     await this.ctx.setSinkId(id || '');
   }
 
@@ -56,7 +60,10 @@ export class SampleEngine {
     const order = [...new Set([...priority.filter((n) => n >= m.low && n <= m.high), ...all])];
     this.total = order.length;
     const one = async (n) => {
-      const data = await (await fetch(`${this.base}${n}.${m.format}`)).arrayBuffer();
+      if (this.buffers.has(n)) return;
+      const r = await fetch(`${this.base}${n}.${m.format}`);
+      if (!r.ok) throw new Error(`Falta la muestra ${n} (HTTP ${r.status})`);
+      const data = await r.arrayBuffer();
       this.buffers.set(n, await this.ctx.decodeAudioData(data));
       onProgress(++this.loaded, this.total);
     };
@@ -69,20 +76,23 @@ export class SampleEngine {
   set volume(v) { this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02); }
   async resume() { if (this.ctx.state !== 'running') await this.ctx.resume(); }
 
-  play(events) {
-    this.resume();
+  async play(events) {
+    const epoch = this.epoch ?? 0;
+    await this.resume();
+    if (epoch !== (this.epoch ?? 0)) return { endsIn: 0, cancelled: true };
     const t0 = this.ctx.currentTime + 0.03;
     let end = 0;
     for (const e of events) {
       for (const n of e.notes) this._voice(n, t0 + e.t, e.dur, (e.vel ?? 1) * (e.notes.length > 1 ? 0.7 : 1));
       end = Math.max(end, e.t + e.dur);
     }
-    return { endsIn: end, startAt: t0 };
+    return { endsIn: end + 0.03, startAt: t0, targetLead: 0.03 };
   }
 
-  _voice(n, when, dur, vel) {
+  _voice(n, when, dur, vel, live = false) {
     const buf = this.buffers.get(n);
-    if (!buf) return;
+    if (!buf) throw new Error(`La nota ${n} todavía no está cargada`);
+    if (this.voices.size >= 96) this._release(this.voices.values().next().value);
     const src = this.ctx.createBufferSource(); src.buffer = buf;
     const g = this.ctx.createGain();
     g.gain.value = vel * vel; // perceptual-ish velocity curve
@@ -91,32 +101,55 @@ export class SampleEngine {
     const off = Math.min(when + dur, when + buf.duration - 0.05);
     g.gain.setTargetAtTime(0, off, 0.07); // damper: ~0.3 s release
     src.stop(off + 0.6);
-    const v = { src, g }; this.voices.add(v);
-    src.onended = () => { this.voices.delete(v); g.disconnect(); };
+    const v = { src, g, live }; this.voices.add(v);
+    src.onended = () => { this.voices.delete(v); src.disconnect(); g.disconnect(); };
     return v;
   }
 
-  stopAll() {
+  _release(voice) {
+    if (!voice) return;
     const now = this.ctx.currentTime;
-    for (const { src, g } of this.voices) { g.gain.cancelScheduledValues(now); g.gain.setTargetAtTime(0, now, 0.03); try { src.stop(now + 0.2); } catch {} }
+    voice.g.gain.cancelScheduledValues(now);
+    voice.g.gain.setTargetAtTime(0, now, 0.03);
+    this.voices.delete(voice);
+    try { voice.src.stop(now + 0.2); } catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+  }
+  stopAll(all = true) {
+    this.epoch = (this.epoch ?? 0) + 1;
+    const now = this.ctx.currentTime;
+    for (const voice of this.voices) if (all || !voice.live) this._release(voice);
+    if (all) { this.held?.clear(); this.sustained?.clear(); this.sustain?.clear(); this.sostenuto?.clear(); this.keysDown?.clear(); this.soft?.clear(); }
   }
 
   /** Live MIDI from the piano (monitoring): note on/off with velocity + damper pedal. */
   live([st, n, v]) {
     const type = st & 0xf0;
-    this.held ??= new Map(); this.sustained ??= new Set();
-    const release = (voice) => { if (!voice) return; const t = this.ctx.currentTime; voice.g.gain.cancelScheduledValues(t); voice.g.gain.setTargetAtTime(0, t, 0.07); try { voice.src.stop(t + 0.6); } catch {} };
+    const channel = st & 15, key = channel * 128 + n;
+    this.held ??= new Map(); this.sustained ??= new Set(); this.keysDown ??= new Set();
+    this.sustain ??= new Map(); this.sostenuto ??= new Map(); this.soft ??= new Map();
+    const release = (k) => { this._release(this.held.get(k)); this.held.delete(k); this.sustained.delete(k); };
+    const releasePedals = () => {
+      for (const k of this.sustained) if (Math.floor(k / 128) === channel && !this.keysDown.has(k) &&
+          !this.sustain.get(channel) && !this.sostenuto.get(channel)?.has(k)) release(k);
+    };
     if (type === 0x90 && v > 0) {
-      this.resume();
-      release(this.held.get(n));
-      const voice = this._voice(n, this.ctx.currentTime, 60, Math.min(1, 0.25 + v / 127));
-      this.held.set(n, voice); this.sustained.delete(n);
+      this.resume().catch((e) => console.error('Cannot resume audio', e));
+      release(key);
+      const voice = this._voice(n, this.ctx.currentTime, 60, v / 127 * (this.soft.get(channel) ? 0.8 : 1), true);
+      this.held.set(key, voice); this.keysDown.add(key);
     } else if (type === 0x80 || type === 0x90) {
-      if (this.sustain) this.sustained.add(n); else { release(this.held.get(n)); this.held.delete(n); }
+      this.keysDown.delete(key);
+      if (this.sustain.get(channel) || this.sostenuto.get(channel)?.has(key)) this.sustained.add(key);
+      else release(key);
     } else if (type === 0xb0 && n === 64) {
-      this.sustain = v >= 64;
-      if (!this.sustain) { for (const k of this.sustained) { release(this.held.get(k)); this.held.delete(k); } this.sustained.clear(); }
-    }
+      this.sustain.set(channel, v >= 64); releasePedals();
+    } else if (type === 0xb0 && n === 66) {
+      if (v >= 64 && !this.sostenuto.has(channel)) this.sostenuto.set(channel, new Set([...this.keysDown].filter((k) => Math.floor(k / 128) === channel)));
+      if (v < 64) this.sostenuto.delete(channel);
+      releasePedals();
+    } else if (type === 0xb0 && n === 67) {
+      this.soft.set(channel, v >= 64);
+    } else if (type === 0xb0 && [120, 121, 123].includes(n)) this.stopAll();
   }
 
   /** Seconds from now until audio scheduled "now" is actually heard (for timing). */
@@ -124,22 +157,34 @@ export class SampleEngine {
 }
 
 export class PianoteqEngine {
-  constructor() { this.state = 'off'; this.info = {}; }
+  constructor(onError = () => {}) { this.state = 'off'; this.info = {}; this.queue = Promise.resolve(); this.onError = onError; }
+  request(url, body) {
+    const call = this.queue.then(async () => {
+      const r = await fetch(url, { method: 'POST', body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(4000) });
+      if (!r.ok) { const j = await r.json(); throw new Error(j.error || `HTTP ${r.status}`); }
+      return r.json();
+    });
+    this.queue = call.catch((e) => { this.state = 'unavailable'; this.info.reason = e.message; this.onError(e); });
+    return call;
+  }
   async refresh() {
-    try { this.info = await (await fetch('/api/pianoteq/status')).json(); } catch { this.info = { state: 'unavailable', reason: 'servidor no disponible' }; }
+    try {
+      const r = await fetch('/api/pianoteq/status', { signal: AbortSignal.timeout(2500) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      this.info = await r.json();
+    } catch (e) { this.info = { state: 'unavailable', reason: `servidor no disponible (${e.message})` }; }
     this.state = this.info.state;
     return this.info;
   }
   get ready() { return this.state === 'ready'; }
   set volume(_) {}
   async resume() {}
-  get outputLatency() { return 0.006; }
-  play(events) {
-    fetch('/api/pianoteq/play', { method: 'POST', body: JSON.stringify({ events, stop: true }) })
-      .then((r) => { if (!r.ok) this.state = 'unavailable'; }).catch(() => { this.state = 'unavailable'; });
+  get outputLatency() { return 0; } // Unknown end-to-end latency; do not invent a 6 ms measurement.
+  async play(events) {
+    await this.request('/api/pianoteq/play', { events, stop: true });
     return { endsIn: Math.max(0, ...events.map((e) => e.t + e.dur)) };
   }
-  stopAll() { fetch('/api/pianoteq/stop', { method: 'POST' }).catch(() => {}); }
+  stopAll(all = true) { if (all) this._pending = []; return this.request(`/api/pianoteq/stop${all ? '?all' : ''}`); }
   retry() { return fetch('/api/pianoteq/retry', { method: 'POST' }); }
   /** Forward live MIDI from the piano. Messages are batched while a request is in flight so order is preserved. */
   live(bytes) {
@@ -149,34 +194,33 @@ export class PianoteqEngine {
       if (!this._pending.length) { this._busy = false; return; }
       const b = this._pending; this._pending = [];
       this._busy = true;
-      fetch('/api/pianoteq/midi', { method: 'POST', body: JSON.stringify({ bytes: b }) }).catch(() => {}).finally(flush);
+      this.request('/api/pianoteq/midi', { bytes: b }).catch(() => { this._pending = []; }).finally(flush);
     };
     flush();
   }
 }
 
 export class MidiOutEngine {
-  constructor(output) { this.output = output; this.timers = []; this.on = new Set(); }
+  constructor(output) { this.output = output; this.on = new Set(); }
   get ready() { return !!this.output && this.output.state === 'connected'; }
   set volume(_) {}
   async resume() {}
   get outputLatency() { return 0; }
   play(events) {
     let end = 0;
-    const at = (sec, fn) => this.timers.push(setTimeout(fn, 30 + sec * 1000));
-    for (const e of events) {
-      const vel = Math.max(1, Math.min(127, Math.round(25 + 75 * (e.vel ?? 1))));
-      for (const n of e.notes) {
-        at(e.t, () => { this.output.send([0x90, n, vel]); this.on.add(n); });
-        at(e.t + e.dur, () => { this.output.send([0x80, n, 64]); this.on.delete(n); });
-      }
-      end = Math.max(end, e.t + e.dur);
+    const t0 = performance.now() + 30;
+    for (const { ms, bytes } of schedule(events)) {
+      this.output.send(bytes, t0 + ms);
+      for (let i = 0; i < bytes.length; i += 3) if (bytes[i] === 0x91) this.on.add(bytes[i + 1]);
+      end = Math.max(end, ms / 1000);
     }
-    return { endsIn: end };
+    return { endsIn: end + 0.03, targetLead: 0.03 };
   }
   stopAll() {
-    this.timers.forEach(clearTimeout); this.timers = [];
-    for (const n of this.on) this.output.send([0x80, n, 64]);
+    if (this.output.state !== 'connected') { this.on.clear(); return; }
+    this.output.clear();
+    for (const n of this.on) this.output.send([0x81, n, 0]);
+    this.output.send([0xb1, 64, 0, 0xb1, 120, 0]);
     this.on.clear();
   }
 }

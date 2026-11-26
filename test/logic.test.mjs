@@ -45,7 +45,7 @@ test('picker favours weak items and avoids triple repeats', () => {
   assert.equal(s.confusions['6>0'], 10);
 });
 
-test('mastery requires enough accurate, fast answers on every item', () => {
+test('readiness requires accurate unassisted answers on every item, not an arbitrary motor speed', () => {
   const s = emptyExerciseState();
   const items = [0, 7];
   for (let i = 0; i < 19; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 1500 });
@@ -55,7 +55,10 @@ test('mastery requires enough accurate, fast answers on every item', () => {
   setLevel(s, 1);
   assert.equal(s.recent.length, 0);
   for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 6000 });
-  assert.equal(masteryStatus(s, items).mastered, false); // too slow
+  assert.equal(masteryStatus(s, items).mastered, true); // Speed is reported, no longer a gate for progression.
+  setLevel(s, 1);
+  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 1000, assisted: true });
+  assert.equal(masteryStatus(s, items).mastered, false); // Replays do not establish independent recognition.
   setLevel(s, 1);
   for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: i % 2 === 0 || i % 6 === 1, rtMs: 1000 });
   assert.equal(masteryStatus(s, items).mastered, false); // item 7 only 1/3 correct

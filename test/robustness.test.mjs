@@ -1,0 +1,283 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ProgressFiles } from '../lib/storage.mjs';
+import { schedule, validateEvents, validateMidi } from '../public/js/midi-events.js';
+import { normalizeProgress } from '../public/js/model.js';
+import { intervals, chords, functional } from '../public/js/exercises.js';
+import { rng, pc } from '../public/js/theory.js';
+import { Midi } from '../public/js/midi.js';
+import { computerKeyToMidi } from '../public/js/keyboard.js';
+import { SampleEngine, PianoteqEngine, MidiOutEngine } from '../public/js/audio.js';
+import { ProgressStore } from '../public/js/store.js';
+import { emptyExerciseState, recordAnswer, pickItem, masteryStatus } from '../public/js/progress.js';
+
+test('a stale window cannot overwrite progress; damaged JSON recovers without discarding the original', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-storage-'));
+  try {
+    const files = new ProgressFiles(dir);
+    const first = normalizeProgress({});
+    files.save(first, '0');
+    const revision = files.revision;
+    const changed = structuredClone(first); changed.settings.volume = 0.3;
+    files.save(changed, revision);
+    assert.throws(() => files.save(first, revision), /otra ventana/);
+    assert.equal(JSON.parse(fs.readFileSync(files.file)).settings.volume, 0.3);
+    fs.writeFileSync(files.file, '{broken');
+    const recovered = new ProgressFiles(dir);
+    assert.equal(recovered.data.settings.volume, 0.8);
+    assert.match(recovered.notice, /recuperó/);
+    const damaged = fs.readdirSync(dir).find((s) => s.includes('.damaged-'));
+    assert.equal(fs.readFileSync(path.join(dir, damaged), 'utf8'), '{broken');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('external edits with an unchanged embedded counter invalidate stale windows, also after restart', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-external-'));
+  try {
+    const files = new ProgressFiles(dir);
+    files.save(normalizeProgress({}), '0');
+    files.save(normalizeProgress({}), files.revision);
+    assert.ok(fs.readdirSync(path.join(dir, 'backups')).some((n) => n.startsWith('progress-')));
+    const stale = files.revision;
+    const external = JSON.parse(fs.readFileSync(files.file)); external.settings.volume = 0.21;
+    fs.writeFileSync(files.file, JSON.stringify(external));
+    assert.throws(() => files.save(normalizeProgress({}), stale), /otra ventana/);
+    assert.equal(files.data.settings.volume, 0.21);
+    const restarted = new ProgressFiles(dir);
+    assert.equal(restarted.revision, files.revision);
+    assert.throws(() => restarted.save(normalizeProgress({}), stale), /otra ventana/);
+    fs.writeFileSync(files.file, '{corrupt during use');
+    files.refresh();
+    assert.match(files.notice, /recuperó/);
+    assert.ok(fs.readdirSync(dir).some((n) => n.includes('.damaged-')));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('invalid settings and nested fields do not crash the UI or erase valid history', () => {
+  const d = normalizeProgress({ settings: { sessionLength: 0, volume: 'LOUD', notation: null },
+    exercises: { functional: { level: 999, items: null, recent: [null, {}], total: 17, correct: 12 } }, daily: [] });
+  assert.equal(d.settings.sessionLength, 5);
+  assert.equal(d.settings.volume, 0.8);
+  assert.equal(d.settings.notation, 'es');
+  assert.equal(d.exercises.functional.total, 17);
+  assert.equal(d.exercises.functional.correct, 12);
+  assert.equal(d.exercises.functional.level, functional.levels.length - 1);
+  assert.deepEqual(normalizeProgress(d), d);
+  assert.throws(() => normalizeProgress([]));
+});
+
+test('overlapping equal pitches are released only at the last end; adjacent repetitions release before reattack', () => {
+  const s = schedule([{ t: 0, notes: [60], dur: 2 }, { t: 1, notes: [60], dur: 3 }]);
+  assert.deepEqual(s.map((p) => [p.ms, p.bytes[0]]), [[0, 0x91], [1000, 0x91], [4000, 0x81]]);
+  const adjacent = schedule([{ t: 0, notes: [60], dur: 1 }, { t: 1, notes: [60], dur: 1 }]);
+  assert.deepEqual(adjacent[1].bytes, [0x81, 60, 0, 0x91, 60, 105]);
+  const tiny = schedule([{ t: 0.00049, notes: [60], dur: 0.00001 }]);
+  assert.ok(tiny[1].ms > tiny[0].ms);
+  assert.equal(tiny[1].bytes[0], 0x81);
+});
+
+test('native MIDI schedules overlapping notes with timestamps and safely forgets a disconnected output', () => {
+  const sent = [];
+  const output = { state: 'connected', send: (bytes, at) => sent.push({ bytes, at }),
+    clear: () => { throw new Error('Disconnected output must not be cleared'); } };
+  const engine = new MidiOutEngine(output);
+  const result = engine.play([{ t: 0, notes: [60], dur: 2 }, { t: 1, notes: [60], dur: 3 }]);
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.map((s) => s.bytes[0]), [0x91, 0x91, 0x81]);
+  assert.equal(sent[2].at - sent[0].at, 4000);
+  assert.equal(result.endsIn, 4.03);
+  output.state = 'disconnected'; engine.stopAll();
+  assert.equal(engine.on.size, 0);
+});
+
+test('seeded playback stress ends every pitch, keeps simultaneous chords grouped and rejects malformed messages', () => {
+  const random = rng(825);
+  for (let run = 0; run < 300; run++) {
+    const events = Array.from({ length: 30 }, () => ({ t: Math.floor(random() * 20) / 10,
+      dur: 0.1 + Math.floor(random() * 20) / 10, notes: [60 + Math.floor(random() * 5)] }));
+    const plan = schedule(events);
+    const lastByNote = new Map();
+    for (const p of plan) for (let i = 0; i < p.bytes.length; i += 3) lastByNote.set(p.bytes[i + 1], { ms: p.ms, off: p.bytes[i] === 0x81 });
+    for (const [note, last] of lastByNote) {
+      assert.ok(last.off);
+      const expected = Math.max(...events.filter((e) => e.notes.includes(note)).map((e) => Math.round((e.t + e.dur) * 1000)));
+      assert.equal(last.ms, expected);
+    }
+  }
+  assert.equal(schedule([{ t: 0, notes: [60, 64, 67], dur: 1 }])[0].bytes.length, 9);
+  for (const bytes of [[144, 60], [240, 1, 2], [144, 128, 20], [144, -1, 20], [144, 60, NaN]]) assert.throws(() => validateMidi(bytes));
+  for (const events of [[{ t: -1, dur: 1, notes: [60] }], [{ t: 0, dur: Infinity, notes: [60] }], [{ t: 0, dur: 1, notes: [128] }]]) assert.throws(() => validateEvents(events));
+});
+
+test('interval and chord generation is musically correct across roots, modes, inversions and seeds', () => {
+  const random = rng(42);
+  const shapes = [[0, 4, 7], [0, 3, 7], [0, 3, 6], [0, 4, 8]];
+  for (let i = 0; i < 2000; i++) {
+    const mode = ['ascending', 'descending', 'harmonic'][i % 3];
+    const q = intervals.newQuestion({ settings: { intervalMode: mode }, rand: random, items: [i % 13], pick: (items) => items[0] });
+    assert.equal(Math.abs(q.target - q.anchor), q.item);
+    assert.ok(intervals.evaluate(q, q.target).ok);
+    assert.ok(!intervals.evaluate(q, q.target + 12).ok);
+    const c = chords.newQuestion({ settings: { inversions: 'mixed' }, rand: random, items: [i % 4], pick: (items) => items[0] });
+    assert.deepEqual(c.targets.map((n) => pc(n - c.root)).sort((a, b) => a - b), shapes[c.item]);
+    assert.ok(chords.evaluate(c, c.targets.map((n) => n + 12)).ok);
+    assert.ok(!chords.evaluate(c, c.targets.slice(1)).ok);
+  }
+});
+
+test('random key change terminates even with a constant RNG; empty keyboard keys are not notes', () => {
+  const ctx = { settings: { keyMode: 'random', keyChangeEvery: 2, range: 'narrow' }, session: {}, rand: () => 0, items: [0], pick: () => 0 };
+  const first = functional.newQuestion(ctx);
+  functional.newQuestion(ctx);
+  assert.notEqual(functional.newQuestion(ctx).tonic, first.tonic);
+  assert.equal(computerKeyToMidi(''), null);
+  assert.equal(computerKeyToMidi('Shift'), null);
+});
+
+test('MIDI distinguishes channels, suppresses repeated scoring, ignores malformed bytes and releases disconnected notes', () => {
+  const midi = new Midi(), events = [];
+  for (const type of ['noteon', 'noteoff', 'pedal', 'disconnect']) midi.addEventListener(type, (e) => events.push([type, e.detail]));
+  const piano = { id: 'piano', name: 'Clavinova', state: 'connected' };
+  const virtual = { id: 'virtual', name: 'Virtual loop', state: 'connected' };
+  midi.access = { inputs: new Map([['p', piano], ['v', virtual]]), outputs: new Map() };
+  midi._scan();
+  assert.deepEqual(midi.inputs, [piano]);
+  for (const data of [[144, 60, 70], [144, 60, 80], [145, 60, 70], [176, 64, 127], [177, 64, 127], [144, 60], [240, 1, 2]]) midi._msg({ data, timeStamp: 100 }, piano);
+  assert.equal(events.filter(([t]) => t === 'noteon').length, 2);
+  assert.equal(events.filter(([t]) => t === 'pedal').length, 2);
+  piano.state = 'disconnected'; midi._scan();
+  assert.equal(events.filter(([t]) => t === 'noteoff').length, 2);
+  assert.equal(events.filter(([t]) => t === 'disconnect').length, 1);
+  assert.equal(midi.held.size, 0);
+  assert.equal(midi.pedals.size, 0);
+  assert.equal(midi.findOutput(), undefined);
+});
+
+class Param { setTargetAtTime() {} cancelScheduledValues() {} }
+class AudioNode {
+  constructor() { this.gain = new Param(); }
+  connect(node) { return node; }
+  disconnect() {}
+  start() {}
+  stop() {}
+}
+class Context {
+  constructor() { this.currentTime = 0; this.state = 'running'; this.destination = new AudioNode(); }
+  createGain() { return new AudioNode(); }
+  createDynamicsCompressor() { return Object.assign(new AudioNode(), { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {} }); }
+  createBufferSource() { return new AudioNode(); }
+  createWaveShaper() { return new AudioNode(); }
+}
+
+test('sample monitoring isolates channels and sostenuto, clears sustain on panic and bounds active polyphony', () => {
+  const old = globalThis.AudioContext; globalThis.AudioContext = Context;
+  try {
+    const s = new SampleEngine();
+    for (let n = 0; n < 128; n++) s.buffers.set(n, { duration: 8 });
+    s.live([144, 60, 70]); s.live([145, 60, 70]);
+    s.live([176, 66, 127]); s.live([128, 60, 0]); s.live([129, 60, 0]);
+    assert.equal(s.held.size, 1);
+    s.live([176, 66, 0]); assert.equal(s.held.size, 0);
+    s.live([176, 64, 127]); s.live([144, 60, 70]); s.live([128, 60, 0]);
+    assert.equal(s.held.size, 1);
+    s.stopAll(); assert.equal(s.held.size, 0); assert.equal(s.sustained.size, 0);
+    s.live([144, 60, 70]); s.live([128, 60, 0]); assert.equal(s.held.size, 0);
+    for (let n = 0; n < 128; n++) s.live([144, n, 70]);
+    assert.ok(s.voices.size <= 96);
+    s.stopAll(); assert.equal(s.voices.size, 0);
+  } finally { globalThis.AudioContext = old; }
+});
+
+test('Pianoteq commands arrive in order and HTTP failures are not success-shaped', async () => {
+  const old = globalThis.fetch; const requests = [], errors = [];
+  globalThis.fetch = async (url) => { await new Promise((r) => setTimeout(r, 3)); requests.push(url); return new Response('{"ok":true}'); };
+  try {
+    const p = new PianoteqEngine((e) => errors.push(e));
+    await Promise.all([p.play([{ t: 0, notes: [60], dur: 1 }]), p.stopAll()]);
+    assert.deepEqual(requests, ['/api/pianoteq/play', '/api/pianoteq/stop?all']);
+    globalThis.fetch = async () => new Response('{"error":"device lost"}', { status: 503 });
+    await assert.rejects(p.play([{ t: 0, notes: [60], dur: 1 }]), /device lost/);
+    assert.equal(p.state, 'unavailable'); assert.equal(errors.length, 1);
+  } finally { globalThis.fetch = old; }
+});
+
+test('script stop does not discard a live note-off queued behind an in-flight Pianoteq request', async () => {
+  const oldFetch = globalThis.fetch, received = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = async (url, options) => {
+    received.push([url, options.body && JSON.parse(options.body)]);
+    if (received.length === 1) await gate;
+    return new Response('{"ok":true}');
+  };
+  try {
+    const engine = new PianoteqEngine();
+    engine.live([144, 60, 80]); engine.live([128, 60, 0]);
+    const stopped = engine.stopAll(false);
+    release(); await stopped;
+    for (let i = 0; i < 20 && engine._busy; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(received.filter(([url]) => url.endsWith('/midi')).map(([, body]) => body.bytes),
+      [[144, 60, 80], [128, 60, 0]]);
+    assert.equal(engine._busy, false);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('browser saves serialize revisions, preserve pending offline work and refuse a conflict', async () => {
+  const oldFetch = globalThis.fetch, oldStorage = globalThis.localStorage;
+  let cache = null, revision = 0; const puts = [];
+  globalThis.localStorage = { getItem: () => cache, setItem: (_, v) => { cache = v; } };
+  globalThis.fetch = async (url, opt) => {
+    if (!opt) return new Response('{}', { headers: { ETag: '"0"' } });
+    puts.push(opt.headers['If-Match']);
+    await new Promise((r) => setTimeout(r, 5));
+    return new Response(JSON.stringify({ revision: ++revision }));
+  };
+  try {
+    const s = new ProgressStore(); await s.load();
+    s.data.settings.volume = 0.3; const first = s.save(true);
+    s.data.settings.volume = 0.4; s.save(true);
+    await first;
+    assert.deepEqual(puts, ['"0"', '"1"']);
+    assert.equal(JSON.parse(cache).dirty, false);
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    s.data.settings.volume = 0.5; await s.save(true);
+    assert.equal(JSON.parse(cache).dirty, true);
+    globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"2"' } });
+    const restarted = new ProgressStore(); await restarted.load();
+    assert.equal(restarted.data.settings.volume, 0.5);
+    assert.ok(restarted.pending);
+    globalThis.fetch = async () => new Response('{}', { status: 409 });
+    await restarted.flush();
+    assert.ok(restarted.conflict);
+    assert.ok(restarted.pending);
+    globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"2"' } });
+    const conflictedReload = new ProgressStore(); await conflictedReload.load();
+    assert.ok(conflictedReload.conflict);
+    await conflictedReload.flush();
+    assert.ok(conflictedReload.pending);
+    globalThis.fetch = async () => new Response('{"settings":{"volume":0.7}}', { headers: { ETag: '"remote-version"' } });
+    await restarted.loadServer();
+    assert.equal(restarted.data.settings.volume, 0.7);
+    assert.equal(restarted.revision, 'remote-version');
+    assert.equal(restarted.conflict, false); assert.equal(restarted.pending, null);
+    assert.equal(JSON.parse(cache).dirty, false);
+  } finally { globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; }
+});
+
+test('readiness ignores assistance and old-level items; due reviews are not stretched by repeated same-day drills', () => {
+  const s = emptyExerciseState();
+  const day = new Date(2026, 10, 26, 12).getTime();
+  for (let i = 0; i < 30; i++) recordAnswer(s, { item: 0, ok: true, rtMs: 7000, now: day });
+  assert.equal(s.items[0].interval, 1);
+  recordAnswer(s, { item: 0, ok: true, rtMs: 7000, now: day + 86400000 });
+  assert.equal(s.items[0].interval, 3);
+  recordAnswer(s, { item: 0, ok: true, rtMs: 1000, assisted: true, now: day + 4 * 86400000 });
+  assert.equal(s.items[0].interval, 3);
+  assert.ok(masteryStatus(s, [0]).mastered);
+  assert.equal(masteryStatus(s, [7]).mastered, false);
+  assert.equal(pickItem(s, [0], rng(5), [0, 0]), 0);
+  assert.throws(() => pickItem(s, []));
+});

@@ -1,81 +1,125 @@
-# Decisiones, experimentos y estado
+# Oído: decisiones, experimentos y límites
 
-Registro para retomar el proyecto sin perder contexto. **Verificado** significa comprobado en el equipo real; **supuesto** significa no comprobado.
+Registro de la segunda fase, 26/11/2026. Distingue pruebas reales, simulaciones y estimaciones. El objetivo es una herramienta utilizable, no afirmar perfección ni atribuir a una prueba más evidencia de la que proporciona.
 
-## Arquitectura
+## Decisiones reconsideradas
 
-- **App web local sin compilación.** Un servidor Node (`server.mjs`, sin dependencias) sirve la interfaz en `localhost:8765`, que se abre como ventana de app de Edge con un perfil dedicado (`start.ps1`, `Oido.vbs`).
-  - Motivos: Web MIDI, Web Audio y `setSinkId` vienen de serie en Edge; la interfaz se itera rápido y no hay nada que instalar.
-  - Se descartaron:
-    - Electron o Tauri, por pesados para una herramienta personal.
-    - Python con GUI, porque ofrece una interfaz peor y obliga a gestionar MIDI y audio a mano.
-- **El navegador lee el piano** (Web MIDI). El servidor solo hace de puente con Pianoteq y guarda el progreso en `data/progress.json`, con copias diarias.
-- **Lógica pura separada** (`theory.js`, `exercises.js`, `progress.js`) con pruebas unitarias. Cada ejercicio implementa una interfaz común: pregunta, guion de reproducción y evaluación. Así, intervalos, acordes o melodías se añadirán sin tocar el resto.
+| Decisión inicial | Revisión y resultado |
+|---|---|
+| «Funciona» como criterio suficiente | Se provocaron fallos de persistencia, solicitudes simultáneas, cancelaciones, cambios de salida y cierre del motor. Se conservaron regresiones. |
+| Pianoteq escuchaba también el USB nativamente | Permitía duplicar notas o seguir sonando con la monitorización apagada. La copia privada elimina suscripciones MIDI; el navegador es la única ruta de entrada de Oído. |
+| Guardar todo el estado sin comprobar versión | Una ventana vieja podía borrar el avance de otra. Ahora se serializan/coalescen escrituras y se usa `If-Match` con una huella del archivo, válida también tras reiniciar. |
+| Contador de revisión suficiente | No detectaba una edición externa que conservase el contador. Se sustituyó por una huella SHA-256 del contenido. El contador embebido queda como metadato, no como protección. |
+| Cuatro segundos obligatorios para dominar un nivel | Confundía reconocimiento, búsqueda de tecla y ejecución. Se eliminó como requisito; se exige precisión independiente por elemento. |
+| Resultado inmediato equivale a aprendizaje duradero | Se distinguen preparación y repaso. Fechas de revisión heurísticas; no se afirma retención sin comprobarla en otros días. |
+| «1,5 ms» como latencia del instrumento | Solo describe el búfer. La confirmación de una petición y la latencia audible completa son magnitudes distintas. |
+| Convolución de muestras equivalente al directo | No lo es: faltan capas dinámicas, resonancia simpática y modelado completo de pedales. La interfaz y documentación explican el motor efectivo. |
+| Render offline inocuo para preferencias | El helper anterior no especificaba solo lectura. Se corrigió: preferencias privadas sin MIDI nativo, `--prefs-read-only`, temporales limpiados y biblioteca anterior conservada. No se atribuye a esto, sin prueba, el antiguo cambio de fecha de preferencias. |
 
-## Sonido
+## Arquitectura conservada, no dogma
 
-- **Preset:** *Shigeru Kawai SK-EX Warm*, sin cambios (petición del usuario). Además es el único instrumento con licencia (Pianoteq 9 Stage).
-- **Pianoteq en vivo, no archivos de audio** (pregunta del usuario sobre acordes). Pianoteq simula las cuerdas que suenan juntas: resonancia simpática y pedal. Sumar muestras sueltas no lo reproduce, así que para acordes futuros el modo en vivo es claramente mejor.
-  - Pianoteq corre en modo `--headless --serve 127.0.0.1:8766 --prefs-read-only`.
-  - El servidor le envía MIDI por JSON-RPC; un acorde se envía en una sola llamada.
-  - Medido: latencia de petición de mediana 1,3 ms, jitter 0,6 ms. Búfer ASIO de 64 muestras a 44,1 kHz (1,5 ms).
-  - **Verificado:** Pianoteq arranca, queda listo y no modifica sus preferencias ni la licencia (hash idéntico antes y después de arrancar, tocar y cerrar).
-  - **Supuesto:** que suena en los auriculares. El usuario sí lo oye, pero no lo he medido acústicamente, porque el ASIO no pasa por el medidor de Windows.
-- **Respaldo:** si el ASIO está ocupado (Cantabile o un Pianoteq abierto), se usan **muestras** del mismo preset, renderizadas con Pianoteq (`tools/render_samples.py`).
-- **Tercera vía:** el sonido propio del Clavinova vía MIDI out. **Verificado.**
+Se mantiene servidor Node sin dependencias, interfaz local de Edge y Web MIDI/Web Audio. Funcionan en este equipo, facilitan iteraciones y no necesitan empaquetado adicional. Electron/Tauri o una GUI nativa no se consideran inferiores: aportarían otras capacidades, con coste de distribución e integración que hoy no compensa.
 
-## Salidas: auriculares frente a altavoces del piano
+Se separaron el modelo/migración (`model.js`), transporte y borradores (`store.js`), archivos (`lib\storage.mjs`), validación de IR (`lib\wav.mjs`) y programación MIDI (`midi-events.js`). Esta última se comparte entre servidor y salida MIDI nativa: no hay dos algoritmos distintos para resolver notas solapadas.
 
-- **Auriculares (por defecto):** Pianoteq en vivo y sin corrección, porque la corrección es para la sala y los altavoces del piano, no para los auriculares.
-- **Altavoces del piano:** muestras SK-EX enviadas con `AudioContext.setSinkId` a "Line (Clavinova)" y corregidas con un `ConvolverNode` (`normalize=false`, ganancia unidad como en Cantabile).
-  - Pianoteq no tiene convolución propia y su salida ASIO es única, por eso se usan muestras en este modo.
-  - Coste asumido: no hay resonancias simpáticas en los acordes por altavoz.
-  - **Alternativa futura:** encaminar Pianoteq por un ASIO o cable virtual hacia un convolucionador (Cantabile, EqualizerAPO). Es más complejo y frágil, así que se pospuso.
-- **Correcciones:**
-  - La IR de REW del usuario: versiones *bass boost* (la del Cantabile, por defecto) y plana, mínima fase, estéreo, 44,1 kHz.
-  - Se pueden añadir WAV en `data/ir/` desde la interfaz; se validan con `decodeAudioData` y deben durar 10 s o menos.
-- **Verificado el 26/11/2026** con el medidor de pico de Windows (`IAudioMeterInformation`):
-  - En modo altavoces, el audio llega al endpoint del Clavinova (pico 0,115 con notas medias) y nada al Topping.
-  - El peor caso (acordes graves a velocidad máxima con *bass boost*) da un pico de 0,88, sin saturación gracias al compresor (−6 dB, ratio 8).
-  - Al volver a auriculares se quita la corrección.
-  - **No verificado acústicamente:** el piano tiene el volumen al mínimo.
-- **Endpoint "Line (Clavinova)":** estaba deshabilitado en Windows. Con autorización del usuario se habilitó mediante `IPolicyConfig::SetEndpointVisibility`; se comprobó que la salida predeterminada sigue siendo el Topping.
-  - Para revertirlo, se usa la misma llamada con `0`, o se deshabilita desde *Configuración → Sonido*.
-- **Monitorización** (oír lo que tocas):
-  - Con auriculares, el MIDI del piano se reenvía a Pianoteq, por lotes y en orden.
-  - En modo altavoces está desactivada por defecto: con *Local Control* en On se oirían dos pianos.
-  - No se envía CC122 (Local Control) automáticamente, porque su efecto en el CLP-825 no está verificado y cambiaría el comportamiento del piano fuera de la app.
+La interfaz principal sigue siendo relativamente grande. Es aceptable con cuatro ejercicios, pero conviene separar el controlador de práctica si se añade otro tipo de interacción sustancial. No se creó un framework de plugins, microservicios ni bases de datos innecesarias.
 
-## MIDI y permisos
+## Audio: alternativas contrastadas
 
-- Edge exige el permiso **`midi-sysex`** incluso para notas normales. Las etiquetas de las salidas de audio requieren el permiso de micrófono; la app **nunca graba**.
-- `tools/grant-permissions.mjs` siembra esos permisos en el perfil dedicado, solo con Edge cerrado, porque Edge reescribe las preferencias al salir.
-- Pedales:
-  - Izquierdo: repetir la nota.
-  - Central: repetir la cadencia.
-  - Damper (derecho): ignorado, porque se pisa por costumbre.
-- El piano se apaga solo: la app vuelve a detectarlo con `statechange` y con una comprobación cada 15 s.
+**Directo actual:** Pianoteq Stage privado → TOPPING ASIO, con SK-EX Warm completo y sin modificaciones. La referencia JSON-RPC del ejecutable se consultó en `http://127.0.0.1:8766/jsonrpc`; `loadPreset` recibe nombre, banco y tipo de preset. Se verifica el nombre y que no esté modificado al arrancar.
 
-## Pedagogía
+**Altavoces integrados:** 88 grabaciones del SK-EX → Web Audio → IR REW, `normalize=false` → dinámica/techo de muestras → USB Clavinova. Se mantiene porque tiene encaminamiento verificable y evita cambiar tu configuración musical. Las muestras duran 6,5 s y provienen de una velocidad MIDI; la polifonía mantenida está acotada, con colas breves de liberación.
 
-Investigación: oído funcional (estilo método Kodály y apps como *Functional Ear Trainer*) frente a oído absoluto (Van Hedger, Heald y Nusbaum, 2019: algunos adultos mejoran claramente con entrenamiento intensivo y progresivo).
+**Cantabile existente:** se abrió y se inspeccionó **Lite**, con Pianoteq VST3 y Convology XT, usando Yamaha Steinberg USB ASIO. Observación puntual: 64 muestras/44,1 kHz, CPU 0,8 %, memoria 337,2 MB, *time load* 18,8 %. No es un benchmark comparativo ni una medida de latencia; no se modificaron tus canciones.
 
-- **Ejercicio principal: grados en una tonalidad.** Una cadencia establece el contexto; tras acertar suena la resolución a la tónica.
-  - Se responde tocando, que une oído y teclado.
-  - Se acepta cualquier octava.
-- **Nota absoluta** como ejercicio secundario: empieza con un par de notas muy contrastadas y se amplía de forma gradual.
-- **Repetición adaptativa:** se pregunta más lo que más falla.
-- **Puntuación:** solo cuenta el primer intento, para que la estadística sea honesta. Tras 3 fallos se revela la nota y hay que tocarla para fijarla.
-- **Dominio para subir de nivel:** ≥90 % de aciertos en una ventana de max(20, 3k) respuestas, cada elemento con al menos 2 aciertos de 3 y mediana de respuesta ≤4 s. La velocidad importa, porque el reconocimiento debe ser automático.
+Cantabile puede alojar el instrumento y el convolucionador, pero su servidor de control es exclusivo de Performer. Lite no expone esa API. No se encontró un puerto MIDI virtual instalado para enlazar de forma aislada las preguntas y la monitorización con esa cadena. Una integración futura puede usar puerto virtual y canción dedicada, Performer o un host propio; habría que comprobar aislamiento de entradas, salida seca/corregida, bypass, recuperación y latencia, no limitarse a cargar plugins.
 
-## Problemas encontrados
+**Equalizer APO:** se encontró una configuración existente para TOPPING/Sennheiser y micrófono de webcam. No se modificó: es ajena a la corrección de los altavoces del piano. Aplicar un filtro de endpoint indiscriminadamente podría alterar otros programas; además no se asume que intercepte ASIO.
 
-- En PowerShell 5.1, `localhost` resuelve a IPv6 y fallaba; se usa `127.0.0.1`.
-- En la API síncrona de Playwright, los *route handlers* solo se ejecutan durante llamadas a Playwright, así que hay que usar `page.wait_for_timeout` y no `time.sleep`.
-- La captura de la ventana de app de Edge mediante automatización de escritorio no siempre está disponible, por lo que la verificación visual se hace con Playwright.
+**Capturar ASIO con loopback WASAPI:** no se adoptó. Microsoft documenta el loopback sobre la mezcla del motor de audio compartido; no es una captura genérica de cualquier controlador ASIO. También se evitó sumar una ruta seca y otra corregida, que duplicaría el sonido y añadiría desfase.
 
-## Pendiente o ideas
+**Resultado:** sigue pendiente una ruta de Pianoteq en vivo con IR hacia el Clavinova integrada y validada. No se instaló un controlador virtual ni se compró/cambió una licencia para aparentar que se había resuelto.
 
-- Verificar con el usuario el ciclo completo con pulsaciones reales: hasta ahora las respuestas se han simulado; la entrada MIDI real está verificada.
-- Ejercicios futuros: intervalos, calidad de acordes (aquí Pianoteq en vivo marca la diferencia), dictado melódico y lectura de partituras.
-- Opcional: Pianoteq corregido por los altavoces mediante un convolucionador del sistema.
+Fuentes verificadas:
+- [Cantabile: servidor de red, exclusivo de Performer](https://www.cantabilesoftware.com/guides/networkServer).
+- [Comparación oficial de ediciones](https://www.cantabilesoftware.com/compare).
+- [Guía de desarrollo de red](https://www.cantabilesoftware.com/guides/networkDeveloperGuide).
+- [Microsoft: WASAPI loopback](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording).
+
+## Ejercicios y pedagogía
+
+Se priorizaron **imitación de intervalos** y **reproducción de tríadas**: relacionan oído y teclado y reutilizan la entrada real. El intervalo exige octava exacta; las tríadas se evalúan por conjuntos de clases de altura. Las inversiones varían el estímulo, pero no hay evaluación de bajo/inversión exacta.
+
+Se conservó el oído funcional como inicio recomendado y la memoria de notas como práctica opcional. No se implementaron superficialmente dictado melódico, ritmo ni lectura. Estos requerirían otro modelo de respuestas, control temporal y una validación específica.
+
+La repetición se pondera por errores y revisiones vencidas, evitando repeticiones excesivas. El espaciado es una regla de producto, no un algoritmo clínicamente validado. La ayuda se registra y no cuenta para preparación ni alarga los intervalos. La velocidad informada sigue incluyendo decisiones, movimientos y estimaciones del controlador.
+
+La investigación de entrenamiento auditivo y de intercalado justifica probar práctica distribuida y variada; no valida por sí sola nuestros parámetros o una promesa de oído absoluto:
+- [Entrenamiento de reconocimiento de intervalos](https://pmc.ncbi.nlm.nih.gov/articles/PMC6384134/).
+- [Investigación sobre intercalado y retención](https://pmc.ncbi.nlm.nih.gov/articles/PMC8476370/).
+
+Las estadísticas muestran sesiones, niveles inicial/final, acierto inicial, dificultad por elemento y confusiones. El acierto global incluye ayuda; la preparación usa solo preguntas independientes. No se comparan como equivalentes dos niveles distintos ni se afirma una mejora auditiva individual sin pruebas de transferencia.
+
+## Fallos corregidos y regresiones
+
+- Escrituras concurrentes, borradores offline, JSON roto y campos inválidos: almacenamiento atómico, copias conservadas, versiones y recuperación explícita.
+- Ediciones externas invisibles y versiones reutilizadas al reiniciar: huella de contenido y lectura fresca en GET/PUT.
+- Conflicto protegido pero sin salida práctica: exportación local seguida de carga explícita del servidor, sin fusión automática.
+- Conflicto que perdía su bloqueo después de dos recargas: se conserva el indicador del borrador hasta resolverlo explícitamente; regresión con recargas repetidas.
+- Inicio/introducción abandonados que podían crear una pregunta en otra sesión: tokens e identidad de sesión.
+- Resumen que desaparecía o se registraba dos veces: ciclo de sesión y continuación corregidos.
+- Pedal sostenido cuyo temporizador revelaba una pregunta nueva tras salir: cancelación y token del gesto.
+- Pausar una confirmación y reanudar como pregunta nueva: conservación de la fase y de la puntuación.
+- `Enter` sobre un botón que ejecutaba el atajo global en lugar del botón: interacción nativa respetada.
+- Pantallas que reaparecían desplazadas, barras de tarjeta estiradas y resumen estrecho: desplazamiento de la pantalla real, altura fija y overlay acotado.
+- Inicio visual vacío mientras se cargaba el audio: las tarjetas aparecen antes de preparar el motor; se comprueba ese orden con observación del DOM.
+- Nota sostenida por perder un note-off en la cola: parar un guion no borra MIDI vivo pendiente; pánico completo sí reinicia el sonido.
+- Ataques de igual altura solapados y duraciones positivas redondeadas a cero: conteo de referencias y separación mínima de 1 ms en MIDI.
+- Reproducción que aparecía después de parar/cambiar de motor: generaciones y cancelación tras esperas.
+- MIDI mal formado, notas repetidas, canal confundido y salida arbitraria: validación y selección conservadora.
+- Pedales/muestras con referencias retenidas: limpieza y acotación; no se confunde monitorizar muestras con el modelado de Pianoteq.
+- IR inválida o nombre duplicado: validación estructural y negativa explícita a sobrescribir.
+- Puerto ocupado, arranques simultáneos y motor ajeno: identidad del servidor, mutex del lanzador y propiedad estricta del proceso.
+- Render que podía dejar una biblioteca parcial, temporales grandes o preferencias modificadas: preparación aislada, validación antes de sustituir y copia de la biblioteca anterior.
+
+## Evidencia de pruebas
+
+**Automatizadas y aisladas:** 25 pruebas Node, incluyendo HTTP real con archivos temporales, recuperación tras corrupción, conflicto entre dos escritores, ediciones externas y reinicios. Semilla 825: 300 guiones de 30 notas, verificando sus finales; semilla 42: 2.000 pares de preguntas de intervalos/tríadas sobre raíces, modos e inversiones.
+
+**Edge real, respuestas simuladas:** cuatro ejercicios, acierto/error/confirmación, resúmenes, inicios solapados, pérdida simulada de piano, pausa, pedales, cancelación, cambios rápidos de salida, IR propias, conflicto/exportación y ventana compacta. El único HTTP 409 esperado se comprueba por ruta/estado; no se ocultan otros errores de consola. Los archivos y perfiles son de pruebas.
+
+Se corrigieron pruebas que daban evidencia equivocada: esperar la promesa de elección anterior no aseguraba que hubiera terminado un cambio de salida; se espera la transacción completa. La prueba de recuperación externa necesitaba crear realmente una copia diaria. Se verifica el desplazamiento de `.screen`, no el de `main`, que no es el contenedor desplazable.
+
+**Pianoteq offline real:** Do4 estéreo, 48 kHz y 6,5 s en carpeta temporal; pico OGG decodificado 0,906531. Se conservó la biblioteca anterior y un render de silencio inyectado fue rechazado antes de sustituirla. No se regeneraron las 88 muestras del usuario; preferencias y manifiesto reales permanecieron idénticos.
+
+**Hardware/software real, última medición aislada:**
+
+| Prueba | Resultado observado |
+|---|---|
+| Enumeración MIDI | Clavinova detectado; no demuestra pulsaciones recibidas |
+| ASIO de Pianoteq | TOPPING, 64 muestras a 44,1 kHz |
+| 100 confirmaciones HTTP + JSON-RPC MIDI | Mediana 1,147 ms; p95 11,301 ms; máximo 11,525 ms |
+| Cuatro notas graves/medias con IR bass boost | Pico digital Clavinova 0,7243576; TOPPING 0 durante esa prueba |
+| Respaldo tras cierre del motor | Pico digital TOPPING 0,07202819; Clavinova 0 durante esa prueba |
+| Cierre forzoso del proceso privado | Muestras preparadas, misma pregunta pausada, ninguna puntuación añadida |
+| Reinicio | Pianoteq privado vuelve a estar disponible |
+| Integridad | Preferencias originales y progreso real idénticos byte a byte; cero notas programadas al terminar |
+| Lanzador cotidiano | Acceso directo abrió la ventana real de Oído; tras cerrarla, servidor con autoapagado y Pianoteq privado terminaron automáticamente |
+
+Los picos proceden de `IAudioMeterInformation`, muestreado aproximadamente cada 10 ms; pueden omitir picos breves y no son niveles acústicos. Se mantuvo TOPPING como salida predeterminada. La confirmación de petición no mide la tecla física, el ataque audible ni los conversores. Las pequeñas diferencias entre ejecuciones anteriores y la última son variación del experimento, no una mejora acreditada.
+
+## Límites pendientes, sin esconderlos
+
+No se ha validado la respuesta con pulsaciones físicas del usuario, el encendido/apagado real durante una sesión, todos los gestos de pedal físicos, una escucha comparativa ni la latencia completa. Tampoco se ha hecho una sesión de varias horas, un corte eléctrico real o un benchmark exhaustivo de CPU/memoria/polifonía.
+
+El respaldo por muestras y su salida digital sí se comprobaron; eso no demuestra que funcionen con cualquier conflicto de ASIO o dispositivo. La corrección es la IR existente, no una nueva calibración acústica ni una garantía de ausencia de saturación en cualquier combinación.
+
+No hay mezcla automática de dos historiales en conflicto. Las transacciones del servidor están serializadas; para cambios manuales o restauraciones se recomienda cerrar la app. No se proporciona exclusión transaccional frente a un editor externo que escriba exactamente durante el renombrado.
+
+## Protección y continuación
+
+Hay Git local con una línea base de fase uno y una versión de esta fase. `data`, muestras, IR, logs y preferencias están excluidos. La instantánea completa inicial `oido-phase1.zip` queda en los archivos de esta sesión; no se publica ni sustituye la copia de seguridad del equipo.
+
+Las preferencias del instrumento están en `%APPDATA%\Modartt\Pianoteq93.prefs`; las privadas de ejecución, en `%LOCALAPPDATA%\Oido\runtime`. Contienen información sensible: no imprimirlas ni incorporarlas a Git, informes o adjuntos. Las canciones de Cantabile y la configuración de Equalizer APO no se cambiaron.
+
+Próxima mejora de mayor impacto: una canción/host aislado para Pianoteq + convolución en vivo con medición real de ida y vuelta. Después, validar retención y ergonomía con práctica humana antes de añadir dictados o lectura temporal.

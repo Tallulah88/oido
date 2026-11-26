@@ -5,12 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { ProgressFiles } from './lib/storage.mjs';
+import { schedule, validateEvents, validateMidi, panic } from './public/js/midi-events.js';
+import { validateIr } from './lib/wav.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
-const DATA = path.join(ROOT, 'data');
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : def; };
+const DATA = path.resolve(opt('--data-dir', path.join(ROOT, 'data')));
 const PORT = Number(opt('--port', 8765));
 const AUTO_EXIT = args.includes('--auto-exit');
 const PT_PORT = Number(opt('--pianoteq-port', 8766));
@@ -21,7 +24,9 @@ fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
 
 // ───────────────────────────── Pianoteq bridge ─────────────────────────────
 const agent = new http.Agent({ keepAlive: true, maxSockets: 4 });
-const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set() };
+const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set(), starting: null };
+let midiQueue = Promise.resolve();
+let closing = false;
 
 function findPianoteq() {
   const base = 'C:\\Program Files\\Modartt';
@@ -49,28 +54,67 @@ function rpc(method, params = []) {
   });
 }
 
-const midiSend = (bytes) => rpc('midiSend', [bytes]).catch((e) => log('midiSend failed', e.message));
+function midiSend(bytes) {
+  const call = midiQueue.then(() => rpc('midiSend', [bytes]));
+  midiQueue = call.catch((e) => {
+    log('midiSend failed', e.message);
+    pt.state = 'unavailable'; pt.reason = `Pianoteq no responde (${e.message})`;
+    for (const t of pt.timers) clearTimeout(t);
+    pt.timers.clear();
+  });
+  return call;
+}
 
 function pianoteqProcesses() {
   return new Promise((res) => execFile('tasklist', ['/FO', 'CSV', '/NH'], (e, out) => res(e ? [] : out.split('\n').filter((l) => /"Pianoteq \d+/i.test(l)))));
 }
 
-async function startPianoteq() {
-  if (args.includes('--no-pianoteq')) { pt.state = 'unavailable'; pt.reason = 'disabled'; return; }
+function startPianoteq() {
+  if (pt.starting) return pt.starting;
+  pt.starting = launchPianoteq().catch((e) => {
+    pt.state = 'unavailable'; pt.reason = e.message; log('Pianoteq start failed', e.message);
+  }).finally(() => { pt.starting = null; });
+  return pt.starting;
+}
+async function launchPianoteq() {
+  if (args.includes('--no-pianoteq')) { pt.state = 'unavailable'; pt.reason = 'Pianoteq desactivado en esta ejecución'; return; }
   pt.state = 'starting'; pt.reason = '';
-  try { await rpc('getInfo'); pt.state = 'ready'; log('Pianoteq already serving'); return ensurePreset(); } catch {}
+  if (pt.proc) {
+    try { await rpc('getInfo'); await ensurePreset(); return await checkAudio(); }
+    catch { pt.proc.kill(); pt.proc = null; }
+  }
+  try {
+    await rpc('getInfo');
+    pt.state = 'unavailable'; pt.reason = 'El puerto de Pianoteq pertenece a otra instancia. No se modificará su preset.';
+    return;
+  } catch { /* An unused RPC port is required before launching an owned process. */ }
   const exe = findPianoteq();
   if (!exe) { pt.state = 'unavailable'; pt.reason = 'Pianoteq no está instalado'; return; }
   if ((await pianoteqProcesses()).length) {
     pt.state = 'unavailable'; pt.reason = 'Pianoteq ya está abierto en otra ventana (ocupa la tarjeta de sonido). Ciérralo y pulsa "Reintentar".';
     return;
   }
+  if (closing) return;
   log('Launching', exe);
+  const privatePrefs = path.join(process.env.LOCALAPPDATA ?? DATA, 'Oido', 'runtime', `pianoteq-${PT_PORT}.prefs`);
+  await new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(ROOT, 'tools', 'prepare-pianoteq.ps1'), '-Destination', privatePrefs],
+  { windowsHide: true }, (error) => error ? reject(new Error('No se pudieron preparar las preferencias privadas de Pianoteq')) : resolve()));
+  if (closing) return;
   // --prefs-read-only: uses the user's audio device / licence but never modifies their preferences
-  pt.proc = spawn(exe, ['--headless', '--prefs-read-only', '--serve', `127.0.0.1:${PT_PORT}`, '--preset', PT_PRESET, '--do-not-block-screensaver'],
+  pt.proc = spawn(exe, ['--headless', '--prefs', privatePrefs, '--prefs-read-only', '--serve', `127.0.0.1:${PT_PORT}`, '--preset', PT_PRESET, '--do-not-block-screensaver', '--midi-channel', 'all', '--midi-transpose', '0'],
     { stdio: 'ignore', windowsHide: true });
   pt.ownProcess = true;
-  pt.proc.on('exit', (code) => { log('Pianoteq exited', code); pt.proc = null; if (pt.state !== 'stopping') { pt.state = 'unavailable'; pt.reason = 'Pianoteq se ha cerrado'; } });
+  const proc = pt.proc;
+  proc.on('error', (e) => { pt.state = 'unavailable'; pt.reason = `No se pudo ejecutar Pianoteq: ${e.message}`; log(pt.reason); });
+  proc.on('exit', (code) => {
+    log('Pianoteq exited', code);
+    if (pt.proc !== proc) return;
+    pt.proc = null;
+    for (const t of pt.timers) clearTimeout(t);
+    pt.timers.clear(); pt.notesOn.clear();
+    if (!closing) { pt.state = 'unavailable'; pt.reason = 'Pianoteq se ha cerrado; usando muestras hasta recuperarlo'; }
+  });
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 250));
     try { await rpc('getInfo'); break; } catch {}
@@ -78,71 +122,82 @@ async function startPianoteq() {
   }
   try {
     await ensurePreset();
-    const dev = await rpc('getAudioDeviceInfo');
-    if (dev.status !== 'running') throw new Error(`audio ${dev.status}`);
-    pt.state = 'ready'; pt.device = dev.audio_output_device_name; pt.bufferMs = (1000 * dev.buffer_size / dev.sample_rate).toFixed(1);
-    log('Pianoteq ready', dev.device_type, dev.audio_output_device_name, `${dev.buffer_size}@${dev.sample_rate}`);
+    await checkAudio();
   } catch (e) { pt.state = 'unavailable'; pt.reason = `Pianoteq no responde (${e.message})`; }
+}
+async function checkAudio() {
+  const dev = await rpc('getAudioDeviceInfo');
+  if (dev.status !== 'running') throw new Error(`audio ${dev.status}`);
+  pt.state = 'ready'; pt.device = dev.audio_output_device_name;
+  pt.bufferMs = (1000 * dev.buffer_size / dev.sample_rate).toFixed(1);
+  log('Pianoteq ready', dev.device_type, dev.audio_output_device_name, `${dev.buffer_size}@${dev.sample_rate}`);
 }
 
 async function ensurePreset() {
   const info = (await rpc('getInfo'))[0];
-  if (info.current_preset?.name !== PT_PRESET || info.modified) await rpc('loadPreset', { name: PT_PRESET, bank: '' });
+  if (info.current_preset?.name !== PT_PRESET || info.modified) await rpc('loadPreset', [PT_PRESET, '', 'full']);
+  const verified = (await rpc('getInfo'))[0];
+  if (verified.current_preset?.name !== PT_PRESET || verified.modified) throw new Error('No se pudo verificar el preset SK-EX Warm original');
 }
 
-function stopAll() {
+async function stopAll(all = false) {
   for (const t of pt.timers) clearTimeout(t);
   pt.timers.clear();
-  if (pt.notesOn.size) midiSend([...pt.notesOn].flatMap((n) => [0x80, n, 0]));
+  const notes = [...pt.notesOn].flatMap((n) => [0x81, n, 0]);
   pt.notesOn.clear();
+  if (pt.ownProcess && pt.proc && (all || notes.length)) await midiSend(all ? panic() : notes);
 }
 
 /** events: [{t, notes, dur, vel}] — scheduled here (close to Pianoteq) for steady timing. */
 function playEvents(events) {
   const at = (sec, fn) => { const h = setTimeout(() => { pt.timers.delete(h); fn(); }, Math.max(0, sec * 1000)); pt.timers.add(h); };
-  // group simultaneous messages so chords are sent in a single call
-  const byTime = new Map();
-  const push = (t, msg) => { const k = Math.round(t * 1000); (byTime.get(k) ?? byTime.set(k, []).get(k)).push(msg); };
-  for (const e of events) {
-    const vel = Math.max(1, Math.min(127, Math.round(20 + 85 * (e.vel ?? 1))));
-    for (const n of e.notes) { push(e.t, [0x90, n, vel]); push(e.t + e.dur, [0x80, n, 0]); }
-  }
-  for (const [ms, msgs] of [...byTime].sort((a, b) => a[0] - b[0])) {
+  for (const { ms, bytes } of schedule(events)) {
     at(ms / 1000, () => {
-      for (const m of msgs) (m[0] === 0x90 ? pt.notesOn.add(m[1]) : pt.notesOn.delete(m[1]));
-      midiSend(msgs.flat());
+      for (let i = 0; i < bytes.length; i += 3) (bytes[i] === 0x91 ? pt.notesOn.add(bytes[i + 1]) : pt.notesOn.delete(bytes[i + 1]));
+      midiSend(bytes).catch((e) => log('Scheduled audio failed', e.message));
     });
   }
 }
 
 async function shutdown() {
+  if (closing) return;
+  closing = true;
   log('Shutting down');
-  stopAll();
-  if (pt.ownProcess && pt.proc) { pt.state = 'stopping'; try { await rpc('quit'); } catch { pt.proc?.kill(); } }
+  try { await stopAll(true); } catch (e) { log('Panic during shutdown', e.message); }
+  if (pt.ownProcess && pt.proc) {
+    const proc = pt.proc;
+    const exited = new Promise((resolve) => proc.once('exit', resolve));
+    pt.state = 'stopping';
+    try { await rpc('quit'); } catch (e) { log('Pianoteq quit failed', e.message); proc.kill(); }
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
+    if (pt.proc === proc) proc.kill();
+  }
+  server.close(); agent.destroy();
   setTimeout(() => process.exit(0), 300);
 }
 
 // ───────────────────────────── Progress storage ─────────────────────────────
-const PROGRESS = path.join(DATA, 'progress.json');
-function saveProgress(json) {
-  const tmp = PROGRESS + '.tmp';
-  fs.writeFileSync(tmp, json);
-  fs.renameSync(tmp, PROGRESS);
-  const day = new Date().toISOString().slice(0, 10);
-  const bk = path.join(DATA, 'backups', `progress-${day}.json`);
-  if (!fs.existsSync(bk)) {
-    fs.writeFileSync(bk, json);
-    const all = fs.readdirSync(path.join(DATA, 'backups')).sort();
-    for (const f of all.slice(0, Math.max(0, all.length - 30))) fs.unlinkSync(path.join(DATA, 'backups', f));
-  }
-}
+const progress = new ProgressFiles(DATA);
+if (progress.notice) log(progress.notice);
 
 // ───────────────────────────── HTTP ─────────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 let lastSeen = Date.now();
 
-const readBody = (req) => new Promise((res, rej) => { let d = ''; req.on('data', (c) => (d += c)); req.on('end', () => res(d)); req.on('error', rej); });
+async function readBody(req, limit = 2e6) {
+  const chunks = []; let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) { const error = new Error('Petición demasiado grande'); error.status = 413; throw error; }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+async function readJson(req) {
+  try { return JSON.parse(await readBody(req)); }
+  catch (e) { e.status ??= 400; throw e; }
+}
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 
 // ───────────────────── Speaker-correction impulse responses ─────────────────────
@@ -160,13 +215,17 @@ async function handleIr(req, res, url) {
   const name = irName(url.searchParams.get('name'));
   if (name === '.wav') return send(res, 400, { error: 'nombre vacío' });
   const file = path.join(USER_IR, name);
-  if (req.method === 'DELETE') { fs.rmSync(file, { force: true }); return send(res, 200, listIr()); }
+  if (req.method === 'DELETE') {
+    if (!fs.existsSync(file)) return send(res, 404, { error: 'La corrección ya no existe' });
+    fs.unlinkSync(file); return send(res, 200, listIr());
+  }
   if (req.method === 'POST') {
     const chunks = []; let size = 0;
     for await (const c of req) { size += c.length; if (size > 50e6) return send(res, 413, { error: 'archivo demasiado grande (máx. 50 MB)' }); chunks.push(c); }
     const buf = Buffer.concat(chunks);
-    if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return send(res, 400, { error: 'no es un archivo WAV' });
-    fs.writeFileSync(file, buf);
+    try { validateIr(buf); } catch (e) { return send(res, 400, { error: e.message }); }
+    if (fs.existsSync(file)) return send(res, 409, { error: 'Ya existe una corrección con ese nombre; usa otro nombre para conservar ambas.' });
+    fs.writeFileSync(file, buf, { flag: 'wx' });
     log('IR added', name, buf.length);
     return send(res, 200, { url: `user-ir/${encodeURIComponent(name)}`, list: listIr() });
   }
@@ -177,33 +236,51 @@ const server = http.createServer(async (req, res) => {
   lastSeen = Date.now();
   const url = new URL(req.url, 'http://x');
   try {
+    const origin = req.headers.origin;
+    const listeningPort = server.address()?.port ?? PORT;
+    if (origin && ![`http://localhost:${listeningPort}`, `http://127.0.0.1:${listeningPort}`].includes(origin)) return send(res, 403, { error: 'Origen no admitido' });
     if (url.pathname === '/api/progress') {
       if (req.method === 'GET') {
-        if (!fs.existsSync(PROGRESS)) return send(res, 200, null);
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        return res.end(fs.readFileSync(PROGRESS));
+        progress.refresh();
+        res.setHeader('ETag', `"${progress.revision}"`);
+        if (progress.notice) res.setHeader('X-Oido-Notice', encodeURIComponent(progress.notice));
+        return send(res, 200, progress.data);
       }
-      if (req.method === 'PUT') { const b = await readBody(req); JSON.parse(b); saveProgress(b); return send(res, 200, { ok: true }); }
+      if (req.method === 'PUT') {
+        const expected = req.headers['if-match']?.replaceAll('"', '');
+        if (expected === undefined) return send(res, 428, { error: 'Falta la revisión del progreso' });
+        const raw = await readJson(req);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return send(res, 400, { error: 'Documento de progreso inválido' });
+        const revision = progress.save(raw, expected);
+        return send(res, 200, { ok: true, revision });
+      }
     }
-    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true });
+    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 2 });
+    if (url.pathname === '/api/diagnostics') return send(res, 200, {
+      app: 'oido', version: 2, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
+      pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device },
+    });
     if (url.pathname === '/api/pianoteq/status') return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
     if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
     if (url.pathname === '/api/pianoteq/play' && req.method === 'POST') {
-      const { events, stop } = JSON.parse(await readBody(req));
+      const { events, stop } = await readJson(req);
+      try { validateEvents(events); } catch (e) { e.status = 400; throw e; }
       if (pt.state !== 'ready') return send(res, 503, { error: pt.state });
-      if (stop) stopAll();
+      if (stop) await stopAll();
       playEvents(events);
       return send(res, 200, { ok: true });
     }
-    if (url.pathname === '/api/pianoteq/stop' && req.method === 'POST') { stopAll(); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/pianoteq/stop' && req.method === 'POST') { await stopAll(url.searchParams.has('all')); return send(res, 200, { ok: true }); }
     if (url.pathname === '/api/pianoteq/midi' && req.method === 'POST') {
-      const { bytes } = JSON.parse(await readBody(req));
+      const { bytes } = await readJson(req);
+      try { validateMidi(bytes); } catch (e) { e.status = 400; throw e; }
       if (pt.state !== 'ready') return send(res, 503, { error: pt.state });
       await midiSend(bytes);
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/shutdown' && req.method === 'POST') { send(res, 200, { ok: true }); return shutdown(); }
-    if (url.pathname === '/api/ir') return handleIr(req, res, url);
+    if (url.pathname === '/api/ir') return await handleIr(req, res, url);
+    if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'API desconocida' });
 
     // static (public/, plus user-added speaker corrections from data/ir)
     let p = decodeURIComponent(url.pathname);
@@ -211,18 +288,29 @@ const server = http.createServer(async (req, res) => {
     const base = p.startsWith('/user-ir/') ? USER_IR : PUBLIC;
     if (base === USER_IR) p = p.slice('/user-ir'.length);
     const file = path.normalize(path.join(base, p));
-    if (!file.startsWith(base) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
-    const ext = path.extname(file);
+    if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
+    const ext = path.extname(file).toLowerCase();
     res.writeHead(200, { 'Content-Type': TYPES[ext] ?? 'application/octet-stream', 'Cache-Control': ext === '.ogg' ? 'max-age=86400' : 'no-cache' });
-    fs.createReadStream(file).pipe(res);
+    const stream = fs.createReadStream(file);
+    stream.on('error', (e) => { log('Static read failed', e.message); res.destroy(); });
+    stream.pipe(res);
   } catch (e) {
     log('Error', req.url, e.message);
-    send(res, 500, { error: e.message });
+    send(res, e.status ?? 500, { error: e.message });
   }
 });
 
-server.on('error', (e) => { if (e.code === 'EADDRINUSE') { log(`Port ${PORT} in use: server already running.`); process.exit(0); } throw e; });
-server.listen(PORT, '127.0.0.1', () => { log(`Oído at http://localhost:${PORT}`); startPianoteq(); });
+server.on('error', (e) => { log('Server cannot start', e.message); process.exit(1); });
+server.requestTimeout = 15000;
+server.listen(PORT, '127.0.0.1', () => { log(`Oído at http://localhost:${server.address().port}`); startPianoteq(); });
 
 if (AUTO_EXIT) setInterval(() => { if (Date.now() - lastSeen > 90_000) shutdown(); }, 10_000);
 process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+setInterval(async () => {
+  if (closing || pt.starting || !pt.proc || pt.state !== 'ready') return;
+  try {
+    const dev = await rpc('getAudioDeviceInfo');
+    if (dev.status !== 'running') throw new Error(`audio ${dev.status}`);
+  } catch (e) { pt.state = 'unavailable'; pt.reason = `Pianoteq dejó de responder (${e.message})`; log(pt.reason); }
+}, 5000).unref();

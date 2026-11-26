@@ -43,6 +43,8 @@ export class Keyboard {
       g.appendChild(lbl);
       g.addEventListener('pointerdown', (e) => { e.preventDefault(); this.onPress(n); g.setPointerCapture?.(e.pointerId); });
       g.addEventListener('pointerup', () => this.onRelease(n));
+      g.addEventListener('pointercancel', () => this.onRelease(n));
+      g.addEventListener('lostpointercapture', () => this.onRelease(n));
       this.keys.set(n, g);
       return g;
     };
@@ -77,6 +79,7 @@ const ROW_LOW = 'zsxdcvgbhnjm';
 const ROW_HIGH = 'q2w3er5t6y7u';
 export function computerKeyToMidi(key) {
   const k = key.toLowerCase();
+  if (k.length !== 1) return null;
   let i = ROW_LOW.indexOf(k); if (i >= 0) return 48 + i;
   i = ROW_HIGH.indexOf(k); if (i >= 0) return 60 + i;
   if (k === 'i') return 72;

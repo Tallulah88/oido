@@ -1,0 +1,123 @@
+"""Opt-in, bounded real-engine probe. Requires the daily server on :8765.
+Uses isolated browser progress; never records a microphone. Terminates ONLY Oído's identified
+private Pianoteq process once to check crash recovery. Peaks are digital Windows endpoint peaks,
+not acoustic levels or end-to-end latency. python test/hardware.py
+"""
+import hashlib
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+URL = 'http://127.0.0.1:8765'  # Avoid Windows' IPv6 localhost retry in urllib's timing measurements.
+sys.stdout.reconfigure(encoding='utf-8')
+
+
+def api(route, body=None):
+    req = urllib.request.Request(URL + route, data=None if body is None else json.dumps(body).encode(),
+                                 headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.load(r)
+
+
+def main():
+    original = Path(os.environ['APPDATA']) / 'Modartt' / 'Pianoteq93.prefs'
+    progress = ROOT / 'data' / 'progress.json'
+    before = hashlib.sha256(original.read_bytes()).digest()
+    progress_before = progress.read_bytes() if progress.exists() else None
+    for _ in range(60):
+        if api('/api/pianoteq/status')['state'] == 'ready':
+            break
+        time.sleep(0.5)
+    assert api('/api/pianoteq/status')['state'] == 'ready'
+    assert api('/api/diagnostics')['pianoteq']['owned']
+    times = []
+    for _ in range(100):
+        started = time.perf_counter()
+        api('/api/pianoteq/midi', {'bytes': [0x81, 60, 0]})
+        times.append((time.perf_counter() - started) * 1000)
+    result = {'requestAckMs': {'median': round(statistics.median(times), 3),
+                               'p95': round(sorted(times)[94], 3), 'max': round(max(times), 3)},
+              'note': 'HTTP + MIDI JSON-RPC acknowledgement, NOT audible latency'}
+    with sync_playwright() as p:
+        b = p.chromium.launch(channel='msedge', headless=False, args=['--autoplay-policy=no-user-gesture-required'])
+        ctx = b.new_context(permissions=['midi', 'midi-sysex', 'microphone'])
+        page = ctx.new_page()
+        page.route('**/api/progress', lambda r: r.fulfill(json={}) if r.request.method == 'GET'
+                   else r.fulfill(json={'ok': True, 'revision': 0}))
+        page.goto(URL)
+        page.wait_for_function('window.oido && document.querySelector("#cards .card")')
+        page.wait_for_function('window.oido.sound.samples?.ready')
+        result['midiDiscovery'] = page.inner_text('#pill-midi')
+        page.click('#out-switch [data-output="piano"]')
+        page.wait_for_function('!window.oido.sound.switching')
+        if page.evaluate('window.oido.sound.where === "piano"'):
+            meter = subprocess.Popen(['powershell', '-NoProfile', '-File', str(ROOT / 'tools' / 'audio-meter.ps1'),
+                                      '-Seconds', '6'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            assert meter.stdout.readline().strip() == 'ready'
+            page.evaluate('window.oido.sound.play([{t:0,notes:[36,48,55,64],dur:1.4,vel:1}])')
+            output, error = meter.communicate(timeout=10)
+            assert meter.returncode == 0, error
+            result['speakerEndpoint'] = json.loads(output)
+            peaks = result['speakerEndpoint']['peak']
+            assert peaks['Clavinova'] > 0.001
+            assert peaks['Clavinova'] < 1
+            # Other system audio may use TOPPING concurrently: expose it, do not infer ownership.
+            result['activeIR'] = page.evaluate('window.oido.sound.samples.correction')
+        else:
+            result['speakersNotAvailable'] = page.evaluate('window.oido.sound.problem')
+        page.click('#out-switch [data-output="pc"]')
+        page.wait_for_function('!window.oido.sound.switching')
+        page.evaluate('''() => { const t=window.oido.trainer;
+          window.oido.store.data.exercises.absolute.introduced=[0,6]; t.start('absolute'); }''')
+        page.wait_for_function('window.oido.trainer.phase === "answering"')
+        # Identify the target using the private prefs path, never a process-name wildcard.
+        command = """Get-CimInstance Win32_Process | Where-Object {
+          $_.Name -like 'Pianoteq*' -and $_.CommandLine -like '*Oido*runtime*pianoteq-8766.prefs*'
+        } | Select-Object -ExpandProperty ProcessId"""
+        found = subprocess.check_output(['powershell', '-NoProfile', '-Command', command], text=True).strip().split()
+        assert len(found) == 1, found
+        pid = int(found[0])
+        subprocess.check_call(['powershell', '-NoProfile', '-Command', f'Stop-Process -Id {pid}'])
+        for _ in range(30):
+            if api('/api/pianoteq/status')['state'] == 'unavailable':
+                break
+            page.wait_for_timeout(100)
+        page.evaluate('window.oido.sound.play([{t:0,notes:[60],dur:0.2,vel:0.4}]).catch(() => {})')
+        page.wait_for_function('window.oido.sound.current === window.oido.sound.samples && window.oido.trainer.phase === "paused"', timeout=15000)
+        assert page.evaluate('window.oido.trainer.session.n') == 0
+        result['crashRecovery'] = 'Owned process killed; warm samples selected; same question paused, no score added'
+        meter = subprocess.Popen(['powershell', '-NoProfile', '-File', str(ROOT / 'tools' / 'audio-meter.ps1'),
+                                  '-Seconds', '4'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert meter.stdout.readline().strip() == 'ready'
+        page.evaluate('window.oido.sound.play([{t:0,notes:[60,64,67],dur:1,vel:0.7}])')
+        output, error = meter.communicate(timeout=8)
+        assert meter.returncode == 0, error
+        result['fallbackEndpoint'] = json.loads(output)
+        assert result['fallbackEndpoint']['peak'].get('TOPPING USB DAC', 0) > 0.001
+        api('/api/pianoteq/retry', {})
+        for _ in range(60):
+            if api('/api/pianoteq/status')['state'] == 'ready':
+                break
+            page.wait_for_timeout(250)
+        assert api('/api/pianoteq/status')['state'] == 'ready'
+        page.evaluate('window.oido.sound.choose()')
+        assert page.evaluate('window.oido.sound.current === window.oido.sound.pianoteq')
+        page.evaluate('window.oido.trainer.finish(); window.oido.sound.stop()')
+        b.close()
+    assert hashlib.sha256(original.read_bytes()).digest() == before
+    assert (progress.read_bytes() if progress.exists() else None) == progress_before
+    assert api('/api/diagnostics')['pianoteq']['scheduled'] == 0
+    result['preserved'] = 'Original preferences and real progress byte-identical; no scheduled notes remain'
+    (ROOT / 'test' / 'out' / 'hardware-result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

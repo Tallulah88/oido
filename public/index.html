@@ -12,17 +12,20 @@
     <button class="brand" data-go="home" title="Inicio"><img src="icon.svg" alt=""> Oído</button>
     <div class="pills">
       <span id="pill-midi" class="pill" title="Piano MIDI">🎹 <span>…</span></span>
-      <span id="pill-sound" class="pill" title="Sonido">🔊 <span>…</span></span>
+      <button id="pill-sound" class="pill" title="Sonido">🔊 <span>…</span></button>
     </div>
     <div class="seg" id="out-switch" role="radiogroup" aria-label="Dónde escuchar">
-      <button data-output="pc" title="Auriculares o altavoces del PC (Pianoteq en vivo)">🎧 Auriculares</button>
-      <button data-output="piano" title="Altavoces del Clavinova, con corrección de sala">🎹 Altavoces del piano</button>
+      <button role="radio" data-output="pc" title="Auriculares o altavoces del PC (Pianoteq en vivo)">🎧 Auriculares</button>
+      <button role="radio" data-output="piano" title="Altavoces del Clavinova, con corrección de sala">🎹 Altavoces del piano</button>
     </div>
     <nav>
-      <button data-go="stats" title="Estadísticas">📈</button>
-      <button data-go="settings" title="Ajustes">⚙️</button>
+      <button id="btn-panic" title="Silenciar todas las notas" aria-label="Silenciar todas las notas">■</button>
+      <button data-go="stats" title="Estadísticas" aria-label="Estadísticas">📈</button>
+      <button data-go="settings" title="Ajustes" aria-label="Ajustes">⚙️</button>
     </nav>
   </header>
+  <div id="save-notice" class="status-notice hidden" role="status"></div>
+  <div id="sound-notice" class="status-notice hidden" role="status"></div>
 
   <main>
     <!-- HOME -->
@@ -34,7 +37,7 @@
       <div id="cards" class="cards"></div>
       <div id="midi-help" class="notice hidden"></div>
       <p class="muted small tips">Atajos: <kbd>Espacio</kbd> repetir nota · <kbd>⇧ Espacio</kbd> repetir cadencia · <kbd>Enter</kbd> no lo sé / continuar · <kbd>Esc</kbd> salir.
-        En el piano: <b>pedal izquierdo</b> repite la nota, <b>pedal central</b> repite la cadencia (el derecho se ignora, úsalo con libertad).</p>
+        En el piano: <b>pedal izquierdo</b> repite; <b>central</b> inicia o continúa, repite la cadencia con un toque y revela la respuesta al mantenerlo 0,8 s. El derecho mantiene su función musical.</p>
     </section>
 
     <!-- PRACTICE -->
@@ -48,17 +51,18 @@
 
       <div class="stage">
         <div id="p-context" class="context"></div>
-        <div id="p-prompt" class="prompt">Escucha…</div>
-        <div id="p-feedback" class="feedback"></div>
+        <div id="p-prompt" class="prompt" role="status">Escucha…</div>
+        <div id="p-feedback" class="feedback" aria-live="polite"></div>
         <div id="p-items" class="items"></div>
         <div class="level-progress" title="Progreso hacia el siguiente nivel">
-          <span class="muted small">Dominio del nivel</span>
+          <span class="muted small">Preparación del nivel</span>
           <div class="bar"><div id="p-level-bar"></div></div>
         </div>
         <div class="controls">
           <button id="btn-repeat">↻ Repetir nota <kbd>Espacio</kbd></button>
           <button id="btn-context">♫ Cadencia <kbd>⇧ Espacio</kbd></button>
           <button id="btn-reveal">? No lo sé <kbd>Enter</kbd></button>
+          <button id="btn-pause">Pausa · P</button>
         </div>
       </div>
       <div id="kb" class="kb-wrap"></div>
@@ -121,6 +125,10 @@
             <label>Preguntas por sesión <input type="number" name="sessionLength" min="5" max="200"></label>
             <label class="check"><input type="checkbox" name="wash"> Nota absoluta: "limpiar" el oído entre preguntas con un breve ruido de notas al azar</label>
             <label class="check"><input type="checkbox" name="autoNext"> Pasar a la siguiente pregunta automáticamente</label>
+            <label class="check"><input type="checkbox" name="exactOctave"> Notas sueltas: exigir también la octava exacta</label>
+            <label class="check"><input type="checkbox" name="pedalControls"> Usar los pedales izquierdo y central como controles (no se envían al motor)</label>
+            <label>Intervalos <select name="intervalMode"><option value="ascending">Melódicos ascendentes</option><option value="descending">Melódicos descendentes</option><option value="harmonic">Armónicos (simultáneos)</option></select></label>
+            <label>Tríadas <select name="inversions"><option value="root">Posición fundamental</option><option value="mixed">Con inversiones</option></select></label>
           </fieldset>
           <fieldset><legend>Visualización</legend>
             <label>Nombres de las notas <select name="notation"><option value="es">Do Re Mi</option><option value="en">C D E</option></select></label>
@@ -131,6 +139,12 @@
         <h3>Datos</h3>
         <p class="muted small">El progreso se guarda automáticamente en <code>oido\data\progress.json</code> (con copias diarias en <code>data\backups</code>).</p>
         <button id="btn-export">Exportar progreso</button>
+        <button id="btn-load-server">Exportar copia local y cargar el servidor</button>
+        <p class="muted small">Para resolver un conflicto: descarga primero esta copia y vuelve al archivo guardado. No se fusionan automáticamente historiales de dos ventanas.</p>
+        <h3>Diagnóstico</h3>
+        <p class="muted small">El búfer de Pianoteq no es la latencia total. Los tiempos del navegador son estimaciones del controlador, no mediciones acústicas.</p>
+        <button id="btn-diagnostics">Ver diagnóstico</button>
+        <pre id="diagnostics"></pre>
       </div>
     </section>
   </main>

@@ -11,6 +11,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 body { display: flex; flex-direction: column; overflow: hidden; user-select: none; }
 button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .55em 1em; cursor: pointer; transition: background .15s, transform .05s; }
 button:hover { background: #2a3043; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--target); outline-offset: 3px; }
+button:disabled { opacity: .45; cursor: not-allowed; }
 button:active { transform: translateY(1px); }
 button.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); border: none; color: #1b1205; font-weight: 600; }
 button.ghost { background: transparent; border-color: transparent; }
@@ -19,6 +21,8 @@ kbd { font: 12px/1 ui-monospace, Consolas, monospace; border: 1px solid var(--li
 code { color: var(--accent); }
 
 .topbar { display: flex; align-items: center; gap: 1rem; padding: .6rem 1.2rem; border-bottom: 1px solid var(--line); background: var(--bg2); }
+.status-notice { padding: .6rem 1.2rem; color: var(--accent); background: #2b2316; font-size: .9rem; line-height: 1.4; }
+#diagnostics { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: .85rem; }
 .brand { display: flex; align-items: center; gap: .5rem; font-weight: 700; font-size: 1.15rem; background: none; border: none; padding: 0; }
 .brand img { width: 28px; height: 28px; }
 .pills { display: flex; gap: .5rem; flex: 1; }
@@ -39,7 +43,7 @@ nav button { padding: .4em .7em; }
 main { flex: 1; position: relative; overflow: hidden; }
 .screen { display: none; position: absolute; inset: 0; overflow-y: auto; padding: 1.5rem; }
 .screen.active { display: flex; flex-direction: column; }
-#practice.screen { padding: 0; overflow: hidden; }
+#practice.screen { padding: 0; overflow-y: auto; }
 
 /* Home */
 .hero h1 { margin: .2rem 0; font-size: 2rem; font-weight: 650; }
@@ -50,6 +54,8 @@ main { flex: 1; position: relative; overflow: hidden; }
 .card .tag { font-size: .75rem; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
 .card p { margin: 0; color: var(--muted); line-height: 1.45; }
 .card .meta { display: flex; justify-content: space-between; font-size: .9rem; color: var(--muted); }
+.card .bar { flex: none; height: 6px; }
+.card .meta { flex-wrap: wrap; gap: .4rem; }
 .card .chips { display: flex; flex-wrap: wrap; gap: .3rem; }
 .card button.primary { align-self: flex-start; padding: .7em 1.6em; font-size: 1.05rem; }
 .chip { font-size: .8rem; padding: .2em .55em; border-radius: 6px; background: #2a3043; color: var(--muted); border: 1px solid transparent; }
@@ -92,7 +98,7 @@ svg.kb { width: 100%; height: 100%; }
 .key.ok rect { fill: var(--ok) !important; } .key.bad rect { fill: var(--bad) !important; } .key.target rect { fill: var(--target) !important; }
 .key.ok .lbl, .key.bad .lbl, .key.target .lbl { fill: #fff; }
 .overlay { position: absolute; inset: 0; background: #0b0d12cc; display: flex; align-items: center; justify-content: center; z-index: 10; backdrop-filter: blur(3px); }
-.overlay-card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 2rem 2.4rem; max-width: 520px; text-align: center; line-height: 1.5; }
+.overlay-card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 2rem 2.4rem; width: min(620px, calc(100vw - 2rem)); max-height: calc(100% - 2rem); overflow-y: auto; text-align: center; line-height: 1.5; }
 .overlay-card h2 { margin-top: 0; font-size: 1.7rem; }
 .overlay-card .big { font-size: 3rem; font-weight: 700; color: var(--accent); margin: .4rem 0; }
 
@@ -112,6 +118,9 @@ svg.kb { width: 100%; height: 100%; }
 .days { display: flex; align-items: flex-end; gap: 4px; height: 120px; margin: .5rem 0 1.4rem; border-bottom: 1px solid var(--line); }
 .days div { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; position: relative; }
 .days div.empty { background: var(--line); }
+.session-history { width: 100%; border-collapse: collapse; margin-bottom: 1rem; font-variant-numeric: tabular-nums; }
+.session-history th, .session-history td { text-align: left; padding: .45rem; border-bottom: 1px solid var(--line); }
+.session-history th { color: var(--muted); font-weight: 400; }
 .actions { display: flex; gap: .6rem; margin-top: 1rem; }
 .settings fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0 0 1rem; padding: .8rem 1.1rem 1rem; display: grid; gap: .7rem; }
 .settings legend { color: var(--accent); padding: 0 .4rem; }
@@ -121,3 +130,13 @@ select, input[type=number] { font: inherit; color: var(--text); background: var(
 input[type=number] { width: 5rem; }
 .level-row { display: flex; align-items: center; gap: 1rem; margin-bottom: .6rem; }
 .level-row select { min-width: 260px; }
+@media (max-width: 900px) {
+  .topbar { flex-wrap: wrap; gap: .6rem; }
+  .pills { flex-wrap: wrap; }
+  .settings label, .level-row { flex-wrap: wrap; }
+  .settings select { max-width: 100%; }
+  .stage { min-height: 400px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
