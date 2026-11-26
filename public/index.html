@@ -2,10 +2,11 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <title>Oído · entrenador auditivo</title>
+  <title>Oído · oído, lectura y piano</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="css/app.css">
+  <link rel="preload" href="fonts/Bravura.otf" as="font" type="font/otf" crossorigin>
 </head>
 <body>
   <header class="topbar">
@@ -31,7 +32,7 @@
     <!-- HOME -->
     <section id="home" class="screen active">
       <div class="hero">
-        <h1>Entrena tu oído</h1>
+        <h1>Oído, lectura y piano</h1>
         <p class="muted" id="today-line"></p>
       </div>
       <div id="practice-plan" class="practice-plan"></div>
@@ -54,8 +55,9 @@
         <div id="p-context" class="context"></div>
         <div id="p-prompt" class="prompt" role="status">Escucha…</div>
         <div id="p-feedback" class="feedback" aria-live="polite"></div>
+        <div id="p-score" class="notation hidden"></div>
         <div id="p-sequence" class="sequence-progress hidden" role="status"></div>
-        <div id="p-items" class="items"></div>
+        <details id="p-item-panel" open><summary>Progreso por elemento</summary><div id="p-items" class="items"></div></details>
         <div class="level-progress" title="Progreso hacia el siguiente nivel">
           <span class="muted small">Preparación del nivel</span>
           <div class="bar"><div id="p-level-bar"></div></div>
@@ -69,7 +71,7 @@
       </div>
       <div id="kb" class="kb-wrap"></div>
 
-      <div id="overlay" class="overlay hidden"><div class="overlay-card" id="overlay-card"></div></div>
+      <div id="overlay" class="overlay hidden"><div class="overlay-card" id="overlay-card" role="dialog" aria-label="Presentación o resumen"></div></div>
     </section>
 
     <!-- SUMMARY -->
@@ -132,11 +134,17 @@
             <label class="check"><input type="checkbox" name="exactOctave"> Notas sueltas: exigir también la octava exacta</label>
             <label class="check"><input type="checkbox" name="pedalControls"> Usar los pedales izquierdo y central como controles (no se envían al motor)</label>
             <label>Intervalos <select name="intervalMode"><option value="ascending">Melódicos ascendentes</option><option value="descending">Melódicos descendentes</option><option value="harmonic">Armónicos (simultáneos)</option></select></label>
-            <label>Tríadas <select name="inversions"><option value="root">Posición fundamental</option><option value="mixed">Con inversiones</option></select></label>
-            <label class="check"><input type="checkbox" name="exactInversion"> Tríadas: reproducir también la inversión (misma clase de nota en el bajo; otras octavas permitidas)</label>
+            <label>Acordes <select name="inversions"><option value="root">Posición fundamental</option><option value="mixed">Con inversiones</option></select></label>
+            <label class="check"><input type="checkbox" name="exactInversion"> Acordes: reproducir también la inversión (misma clase de nota en el bajo; otras octavas permitidas)</label>
           </fieldset>
           <fieldset><legend>Visualización</legend>
             <label>Nombres de las notas <select name="notation"><option value="es">Do Re Mi</option><option value="en">C D E</option></select></label>
+          </fieldset>
+          <fieldset><legend>Lectura y ritmo</legend>
+            <label>Clave de lectura <select name="readingClef"><option value="treble">Sol</option><option value="bass">Fa</option><option value="mixed">Ambas, alternadas</option></select></label>
+            <label>Modelo rítmico <select name="rhythmMode"><option value="ear">Escuchar e imitar</option><option value="read">Leer y tocar sin oír el modelo</option></select></label>
+            <label>Pulsos por minuto <input type="number" name="rhythmBpm" min="40" max="160"></label>
+            <p class="muted small">El ritmo se mide desde tu primer ataque, no desde un reloj de audio sin calibrar. Se separan tempo y subdivisión; no se califican duración de tecla ni pedal. Empieza despacio. Las referencias, explicaciones y repeticiones no son pruebas de retención.</p>
           </fieldset>
         </form>
         <h3>Niveles</h3>

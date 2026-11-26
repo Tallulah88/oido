@@ -1,4 +1,4 @@
-# Oído · práctica auditiva con tu piano
+# Oído · oído, lectura y piano
 
 Abre **Oído** desde el escritorio o el menú Inicio; también puedes ejecutar `Oido.vbs`. Enciende el Clavinova, elige dónde escuchar y empieza un ejercicio. Responde tocando el piano; también funcionan el teclado de pantalla y el del PC.
 
@@ -10,9 +10,13 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 |---|---|
 | **Notas en una tonalidad** | Una cadencia fija el contexto; identifica y toca el grado. La resolución a la tónica refuerza su función. Se acepta cualquier octava, salvo que actives «octava exacta». |
 | **Intervalos al piano** | Reproduce la segunda nota desde una referencia indicada, **en su octava exacta**. Raíces variables; intervalos ascendentes, descendentes o simultáneos. |
-| **Acordes e inversiones** | Reproduce una tríada mayor/menor y después disminuida/aumentada. Mantén tres teclas un instante. Se evalúan las clases de altura: se aceptan duplicaciones y otras octavas. «Con inversiones» varía lo que escuchas; **no exige reproducir esa inversión exacta**. |
+| **Acordes e inversiones** | De tríadas mayores/menores a disminuidas/aumentadas y séptimas mayor, menor, dominante y semidisminuida. Aprende cada componente antes del acorde completo. Mantén sus **tres o cuatro clases de nota** un instante: duplicar una octava no añade otra clase. «Con inversiones» varía lo escuchado; exigir el bajo exacto es opcional. |
 | **Memoria de melodías** | Escucha toda una frase de 3–5 notas antes de responder. Reproduce las alturas en orden y en la misma octava; la primera nota sirve de referencia. Las frases, tonalidades y direcciones cambian. Se identifica la primera nota equivocada; **el ritmo no se puntúa**. |
+| **Partitura y piano** | Referencias, líneas/espacios, líneas adicionales y frases originales de tres notas. Claves de sol, fa o ambas alternadas; octava y orden exactos, ritmo libre. **La pregunta no reproduce la respuesta**, tampoco después del primer error. Una pista sonora explícita cuenta como ayuda. |
+| **Pulso y ritmo** | Escucha e imita o lee un compás de 4/4 sin oír el modelo. Negras, blancas, corcheas, huecos y puntillos; tempo configurable de 40–160/min. Tras los cuatro pulsos de entrada, empieza cuando quieras y completa el compás. Se evalúan los ataques, **no las duraciones, el pedal ni la sincronización acústica**. |
 | **Nota absoluta** | Práctica opcional de memoria de notas sin referencia explícita. No equivale a demostrar ni garantiza adquirir oído absoluto. |
+
+**Aprender / recordar** ofrece explicaciones, modelo sonoro y, en lectura, ritmo y acordes, práctica interactiva sin puntuación. Puedes probar desde el piano o el teclado de la explicación y continuar cuando lo comprendas. En lectura se enseñan referencias y distancias, no una posición fija de la mano.
 
 Solo el primer intento de cada pregunta modifica la puntuación; tras tres errores se muestra la respuesta para que la reproduzcas. Repetir, pausar o reanudar marca la pregunta como asistida.
 
@@ -20,11 +24,15 @@ La preparación para subir de nivel exige ≥90 % de aciertos **sin ayuda**, en 
 
 Las preguntas combinan dificultades recientes, variedad y repasos programados. El espaciado es una heurística de 1, 3, 7… hasta 30 días; los fallos vuelven antes y la ayuda no amplía el intervalo. **Preparación inmediata no significa retención a largo plazo.** Practica unos minutos en días distintos; alterna ejercicios y revisa las estadísticas por nivel, no solo el porcentaje global.
 
-**Tu práctica de hoy** organiza tres bloques de seis preguntas: recuperar elementos conocidos, trabajar una dificultad y variar hacia frases musicales. El pedal central desde Inicio la pone en marcha y continúa entre bloques. No es un currículo obligatorio: siguen disponibles los ejercicios individuales. Los bloques de repaso no introducen elementos nuevos ni suben de nivel.
+**Tu práctica de hoy** organiza tres bloques de seis preguntas: recuperar elementos conocidos, trabajar una dificultad —o conectar lectura y teclado al empezar— y alternar aplicación melódica/rítmica. El pedal central desde Inicio la pone en marcha y continúa entre bloques. No es un currículo obligatorio: siguen disponibles los ejercicios individuales. Los bloques de repaso no introducen elementos nuevos ni suben de nivel.
 
-**Probar otra tonalidad** comprueba los grados ya disponibles en raíces cambiantes sin alterar tu tonalidad habitual ni subir automáticamente el nivel. En tríadas, **reproducir también la inversión** exige la misma clase de nota en el bajo, aunque se permiten otras octavas; por defecto continúa desactivado.
+**Probar otra tonalidad** comprueba los grados ya disponibles en raíces cambiantes sin alterar tu tonalidad habitual ni subir automáticamente el nivel. En acordes, **reproducir también la inversión** exige la misma clase de nota en el bajo, aunque se permiten otras octavas; por defecto continúa desactivado.
 
 Las estadísticas nuevas distinguen respuestas sin ayuda, variantes nuevas en el registro conservado y comprobaciones después de ≥20 h sin exposición **registrada en Oído**. Una pregunta abandonada, una explicación o una repetición también cuentan como exposición. No se reconstruyen estos datos a partir del historial antiguo, que no permite distinguirlos con fiabilidad; se conservan sus niveles y totales. Se guardan hasta 500 respuestas detalladas por ejercicio, incluyendo contexto, fecha, ayuda y posición del error melódico. Oído no conoce tu práctica externa, y estos datos no demuestran por sí solos eficacia pedagógica ni transferencia a una obra real.
+
+La selección de preguntas, repasos, introducciones y consejos utiliza ahora **el contexto y nivel actuales**, no el porcentaje histórico agregado. Cambiar tonalidad, modalidad, registro, clave, inversión o tempo no acredita automáticamente el nuevo contexto. Se conservan como máximo 32 contextos por ejercicio; los más antiguos dejan de orientar recomendaciones, sin borrar los totales. El formato 4 recupera evidencia contextual del formato 3 solo donde hay datos suficientes y conserva las etiquetas históricas de retención/variante sin presentarlas como evidencia nueva.
+
+En ritmo se distinguen cantidad de ataques, tempo medio y subdivisión. El primer ataque fija el origen temporal; un ataque extra al final también cuenta. El margen del período medio es ±12 % y el de cada separación, el mayor entre 0,16 pulsos y 40 ms. Son tolerancias prácticas, no una medida calibrada de excelencia musical. Un silencio y una nota mantenida con iguales ataques pueden recibir la misma evaluación.
 
 ## Controles frente al piano
 
@@ -38,7 +46,7 @@ Las estadísticas nuevas distinguen respuestas sin ayuda, variantes nuevas en el
 | Salir | `Esc` | — |
 | Detener notas y pausar | Botón **■** de la cabecera | — |
 
-El pedal derecho conserva su función musical. Con los atajos activados, los mensajes de los pedales izquierdo y central no llegan al motor de sonido; puedes desactivar los atajos para usarlos musicalmente. Las filas `Z…M` y `Q…U` sirven como piano en el PC. El teclado virtual permite acordes sin sustituir el guion de escucha.
+El pedal derecho conserva su función musical. Con los atajos activados, los mensajes de los pedales izquierdo y central no llegan al motor de sonido; puedes desactivar los atajos para usarlos musicalmente. Las filas `Z…M` y `Q…U` sirven como piano en el PC. El teclado virtual permite acordes sin sustituir el guion de escucha. Con `Tab` entra en él, navega con flechas/Inicio/Fin y toca con `Espacio` o `Enter`; soltar la tecla o perder el foco libera la nota.
 
 ## Sonido y salidas
 
@@ -64,13 +72,15 @@ Si faltan etiquetas de audio, pulsa **Buscar**. El permiso de micrófono permite
 
 ## Progreso y recuperación
 
-El progreso está en `data\progress.json`; se escribe mediante archivo temporal, sincronización y renombrado. Se mantienen 30 copias diarias en `data\backups`. Un JSON dañado se conserva como `.damaged-…` y se intenta recuperar una copia válida. Los originales que necesitan reparación de formato se conservan también en `backups`.
+El progreso está en `data\progress.json`; se escribe mediante archivo temporal, sincronización y renombrado. La petición de guardado admite hasta 4 MB para conservar contextos y años de sesiones; un exceso falla explícitamente sin reemplazar lo guardado. Se mantienen 30 copias diarias en `data\backups`. Un JSON dañado se conserva como `.damaged-…` y se intenta recuperar una copia válida. Los originales que necesitan reparación de formato se conservan también en `backups`.
 
 Las escrituras comprueban una versión basada en el contenido del archivo. Una ventana antigua no puede pisar lo guardado por otra; se detectan también cambios externos y reinicios del servidor. Si falla la red, queda una copia pendiente en el perfil del navegador y se reintenta.
 
 **Conflicto:** en Ajustes, **Exportar copia local y cargar el servidor** descarga tu copia antes de volver al archivo guardado. No fusiona automáticamente historiales ni sobrescribe el servidor. Si la carga falla, la copia local se mantiene. Para restauraciones manuales, cierra primero Oído y conserva ambos archivos.
 
 No borres el perfil dedicado de Edge mientras haya cambios pendientes. Las copias locales y diarias no sustituyen una copia de seguridad del disco.
+
+Para probar una versión anterior, usa otro checkout y otro directorio de datos, con una copia compatible. **No abras el progreso formato 4 con código antiguo ni restaures una copia anterior encima del avance actual.** El informe de esta fase explica la migración y sus límites.
 
 ## Diagnóstico y límites de lo comprobado
 
@@ -94,7 +104,7 @@ python test\e2e.py
 `npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado.
 
 ```powershell
-# Introduce siete defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
+# Introduce once defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
 node tools\mutation-check.mjs
 # Miles de eventos y monitorización en Web Audio real; progreso/perfil aislados.
 python test\soak.py
@@ -122,6 +132,6 @@ Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env`
 
 La prueba de render requiere `mido`, `numpy` y `soundfile`, ya instalados. Para regenerar las 88 muestras, cierra Oído y ejecuta `python tools\render_samples.py`. Se usa una copia privada de preferencias en modo solo lectura; se valida toda la biblioteca antes de sustituirla y se conserva la anterior como `.backup-…`. Los WAV y preferencias temporales se eliminan.
 
-La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios. El repositorio Git **local** conserva la versión anterior y esta fase; no incluye datos, muestras, IR ni preferencias/licencias. No se ha publicado nada.
+La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios; `musical.js` contiene lectura/ritmo y `notation.js` el grabado limitado. La fuente musical local Bravura está distribuida sin modificaciones bajo SIL OFL, junto a su licencia en `public\fonts`; no se descarga al practicar. El repositorio Git **local** conserva la versión anterior y esta fase; no incluye datos, muestras, IR ni preferencias/licencias personales. No se ha publicado nada.
 
-Consulta [`docs/DECISIONS.md`](docs/DECISIONS.md) y [`docs/PHASE3.md`](docs/PHASE3.md) para decisiones, experimentos y límites, y `AGENTS.md` para retomar el desarrollo.
+Consulta [`docs/PHASE4.md`](docs/PHASE4.md) para las capacidades nuevas, investigación, pruebas y protocolo físico. [`docs/DECISIONS.md`](docs/DECISIONS.md) y [`docs/PHASE3.md`](docs/PHASE3.md) conservan las decisiones y medidas de las fases anteriores; `AGENTS.md` orienta la continuación.

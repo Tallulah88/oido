@@ -6,12 +6,48 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { get as httpGet } from 'node:http';
+import { EXERCISES } from '../public/js/exercises.js';
+import { normalizeProgress, DEFAULTS } from '../public/js/model.js';
+import { recordAnswer } from '../public/js/progress.js';
+import { practiceItems, practiceScope } from '../public/js/practice.js';
+import { rng } from '../public/js/theory.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+function longTermProgress() {
+  const data = normalizeProgress({}), rand = rng(825), now = 1_800_000_000_000;
+  for (const [id, ex] of Object.entries(EXERCISES)) {
+    const state = data.exercises[id], configs = new Map();
+    for (let level = 0; level < ex.levels.length; level++) for (let i = 0; i < 80; i++) {
+      const settings = { ...DEFAULTS,
+        fixedKey: ['C', 'D', 'E', 'F', 'G', 'A', 'B', 'F♯'][i % 8], keyMode: i % 2 ? 'random' : 'fixed',
+        keyChangeEvery: 2 + i % 6, contextMode: i % 3 ? 'always' : 'keychange', range: i % 2 ? 'wide' : 'narrow',
+        exactOctave: !!(i % 3), intervalMode: ['ascending', 'descending', 'harmonic'][i % 3],
+        inversions: i % 2 ? 'root' : 'mixed', exactInversion: !!(i % 3), wash: !!(i % 3),
+        readingClef: ['treble', 'bass', 'mixed'][i % 3], rhythmMode: i % 2 ? 'read' : 'ear', rhythmBpm: 40 + i };
+      configs.set(practiceScope(id, settings, level), { settings, level });
+    }
+    for (let turn = 0; turn < 800; turn++) for (const [scope, c] of [...configs].slice(-32)) {
+      state.level = c.level;
+      const items = practiceItems(ex, c.settings, c.level), item = items[turn % items.length];
+      const q = ex.newQuestion({ settings: c.settings, state, items, pick: () => item, rand, session: { n: turn, lastItems: [] } });
+      recordAnswer(state, { item: q.item, answer: q.item, ok: true, rtMs: 1600, scope,
+        variant: String(q.variant ?? q.tonic ?? q.anchor ?? q.root ?? q.target), now: now + turn * 1000,
+        ...(id === 'rhythm' ? { timing: { count: q.onsets.length, expected: q.onsets.length, tempoRatio: 1, maxBeatError: 0.03, issue: 'none' } } : {}) });
+    }
+  }
+  for (let i = 0; i < 6000; i++) data.daily[new Date(now - i * 86400000).toISOString().slice(0, 10)] = { n: 18, ok: 16 };
+  data.sessions = Array.from({ length: 500 }, (_, i) => ({ ex: 'functional', date: new Date(now - i * 86400000).toISOString(),
+    n: 18, ok: 16, independentN: 18, independentOk: 16, sec: 300, level: 0, endLevel: 0,
+    scope: practiceScope('functional', data.settings, 0), mode: 'practice' }));
+  return normalizeProgress(data);
+}
+
 test('isolated HTTP integration: revisions, validation, corrupt data recovery, IR collision and bounded lifecycle', async () => {
+  const large = longTermProgress(), body = JSON.stringify(large);
+  assert.ok(Buffer.byteLength(body) > 2e6 && Buffer.byteLength(body) < 4e6);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-server-'));
-  let proc;
+  let proc, stage = 'startup';
   const start = async () => {
     proc = spawn(process.execPath, [path.join(root, 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', dir], { stdio: ['ignore', 'pipe', 'pipe'] });
     const port = await new Promise((resolve, reject) => {
@@ -38,6 +74,7 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     assert.equal((await (await fetch(url + '/api/heartbeat')).json()).app, 'oido');
     const put = (revision, body = {}) => fetch(url + '/api/progress', { method: 'PUT', body: JSON.stringify(body), headers: { 'If-Match': `"${revision}"` } });
     assert.equal((await fetch(url + '/api/progress', { method: 'PUT', body: '{}' })).status, 428);
+    stage = 'initial writes';
     const results = await Promise.all([put(0, { settings: { volume: 0.2 } }), put(0, { settings: { volume: 0.9 } })]);
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
     const current = await fetch(url + '/api/progress');
@@ -54,6 +91,7 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     const edited = await fetch(url + '/api/progress');
     assert.equal((await edited.json()).settings.volume, 0.65);
     const externalRevision = edited.headers.get('ETag');
+    stage = 'audio validation';
     const invalid = await fetch(url + '/api/pianoteq/midi', { method: 'POST', body: '{"bytes":[240,1,2]}' });
     assert.equal(invalid.status, 400);
     const script = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' });
@@ -77,23 +115,43 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     assert.equal((await fetch(url + '/api/shutdown', { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
     assert.equal((await fetch(url + '/%zz')).status, 400);
     assert.match((await fetch(url + '/')).headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+    stage = 'IR validation';
     const ir = fs.readFileSync(path.join(root, 'public', 'ir', 'clp825.wav'));
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 200);
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 409);
     assert.equal((await fetch(url + '/api/ir?name=broken.wav', { method: 'POST', body: 'RIFF0000WAVE' })).status, 400);
     assert.equal((await fetch(url + '/api/unknown')).status, 404);
     assert.equal((await (await fetch(url + '/api/diagnostics')).json()).pianoteq.owned, false);
+    stage = 'first shutdown';
     await stop(url);
+    stage = 'restart';
     url = await start();
     assert.equal((await fetch(url + '/api/progress')).headers.get('ETag'), externalRevision);
     assert.equal((await put(beforeEdit)).status, 409);
+    stage = 'large history';
+    const updated = await put(externalRevision.replaceAll('"', ''), large).catch((cause) => { throw new Error('Saving large valid history failed', { cause }); });
+    assert.equal(updated.status, 200, 'Bounded contextual history must remain saveable over years of daily practice');
+    const largeRevision = (await updated.json()).revision;
+    assert.deepEqual(await (await fetch(url + '/api/progress')).json(), large);
+    const oversize = await fetch(url + '/api/progress', { method: 'PUT',
+      body: body + ' '.repeat(4e6), headers: { 'If-Match': `"${largeRevision}"` } })
+      .catch((cause) => { throw new Error('Oversized request did not return a controlled rejection', { cause }); });
+    assert.equal(oversize.status, 413);
+    assert.match((await oversize.json()).error, /demasiado grande/i);
+    const afterOversize = await fetch(url + '/api/progress');
+    assert.equal(afterOversize.headers.get('ETag'), `"${largeRevision}"`);
+    assert.deepEqual(await afterOversize.json(), large);
+    stage = 'large-history shutdown';
     await stop(url);
     fs.writeFileSync(path.join(dir, 'progress.json'), 'truncated');
+    stage = 'corrupt recovery';
     url = await start();
     const restored = await fetch(url + '/api/progress');
     assert.match(decodeURIComponent(restored.headers.get('X-Oido-Notice')), /recuperó/);
     assert.ok(await restored.json());
     await stop(url); proc = null;
+  } catch (cause) {
+    throw new Error(`HTTP integration failed during ${stage}`, { cause });
   } finally {
     if (proc?.exitCode === null) proc.kill();
     fs.rmSync(dir, { recursive: true, force: true });

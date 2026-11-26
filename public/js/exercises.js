@@ -5,6 +5,7 @@
 //   questionScript(q, {withContext}) / contextScript(q) / resolutionScript(q) / introScript(item, ctx)
 //   targetsFor(q) -> MIDI notes to highlight when revealing
 import { pc, pcName, DEGREES, cadence, resolution, noteName, MAJOR } from './theory.js';
+import { reading, rhythm } from './musical.js';
 
 const ev = (t, notes, dur, vel = 1) => ({ t, notes: [].concat(notes), dur, vel });
 
@@ -145,20 +146,28 @@ export const intervals = {
 };
 
 const CHORDS = [
-  { name: 'Mayor', offsets: [0, 4, 7] }, { name: 'Menor', offsets: [0, 3, 7] },
-  { name: 'Disminuido', offsets: [0, 3, 6] }, { name: 'Aumentado', offsets: [0, 4, 8] },
+  { name: 'Mayor', offsets: [0, 4, 7], explanation: 'Tercera mayor y quinta justa.' },
+  { name: 'Menor', offsets: [0, 3, 7], explanation: 'Tercera menor y quinta justa. Compara el cambio de la tercera respecto al mayor.' },
+  { name: 'Disminuido', offsets: [0, 3, 6], explanation: 'Tercera menor y quinta disminuida.' },
+  { name: 'Aumentado', offsets: [0, 4, 8], explanation: 'Tercera mayor y quinta aumentada.' },
+  { name: 'Séptima mayor', offsets: [0, 4, 7, 11], explanation: 'Tríada mayor más séptima mayor, a once semitonos de la raíz.' },
+  { name: 'Séptima menor', offsets: [0, 3, 7, 10], explanation: 'Tríada menor más séptima menor, a diez semitonos de la raíz.' },
+  { name: 'Séptima dominante', offsets: [0, 4, 7, 10], explanation: 'Tríada mayor más séptima menor. Puede funcionar como dominante y resolver a una tónica; aquí reconocemos su estructura, no su función en una progresión.' },
+  { name: 'Semidisminuido', offsets: [0, 3, 6, 10], explanation: 'Tríada disminuida más séptima menor. No es una séptima completamente disminuida.' },
 ];
 export const chords = {
   id: 'chords', title: 'Acordes e inversiones', inputMode: 'chord',
-  subtitle: 'Escucha una tríada y reprodúcela con las dos manos o con una. Mayor y menor primero; después, disminuido y aumentado.',
-  levels: [{ items: [0, 1] }, { items: [0, 1, 2] }, { items: [0, 1, 2, 3] }],
-  itemLabel: (item) => CHORDS[item]?.name ?? 'Otra tríada',
+  subtitle: 'Escucha y reproduce tríadas y cuatro tipos de séptima. Aprende sus componentes, compara sus colores y practica inversiones.',
+  levels: [{ items: [0, 1] }, { items: [0, 1, 2] }, { items: [0, 1, 2, 3] },
+    { items: [0, 1, 2, 3, 4, 5] }, { items: [0, 1, 2, 3, 4, 5, 6, 7] }],
+  itemLabel: (item) => CHORDS[item]?.name ?? 'Otro acorde',
   levelLabel(level) { return this.levels[level].items.map(this.itemLabel).join(' · '); },
   newQuestion(ctx) {
     const item = ctx.pick(ctx.items), root = 48 + Math.floor(ctx.rand() * 12);
-    const inversion = ctx.settings.inversions === 'mixed' ? Math.floor(ctx.rand() * 3) : 0;
+    const inversion = ctx.settings.inversions === 'mixed' ? Math.floor(ctx.rand() * CHORDS[item].offsets.length) : 0;
     const targets = CHORDS[item].offsets.map((n, i) => root + n + (i < inversion ? 12 : 0)).sort((a, b) => a - b);
-    return { item, root, inversion, targets, target: targets[0], exactBass: !!ctx.settings.exactInversion, variant: `${root}:${inversion}` };
+    return { item, root, inversion, targets, target: targets[0], exactBass: !!ctx.settings.exactInversion, variant: `${root}:${inversion}`,
+      prompt: `Toca las ${targets.length} clases de nota del acorde y mantenlas un instante` };
   },
   evaluate(q, notes) {
     const pcs = [...new Set(notes.map((n) => pc(n - q.root)))].sort((a, b) => a - b);
@@ -167,16 +176,26 @@ export const chords = {
     return { ok: answer === q.item && bassOk, answer, bassOk };
   },
   questionScript(q) { return { events: [ev(0, q.targets, 1.8, 0.85)], targetAt: 0 }; },
-  introScript(item) { return [ev(0, CHORDS[item].offsets.map((n) => 60 + n), 1.8, 0.8)]; },
+  lessonQuestion(item) {
+    const targets = CHORDS[item].offsets.map((n) => 60 + n);
+    return { item, root: 60, inversion: 0, targets, target: 60, exactBass: false };
+  },
+  lessonText(q) {
+    return `${CHORDS[q.item].explanation} Escucha cada componente y después el acorde completo. Toca y mantén sus ${q.targets.length} clases de nota; duplicar una octava no añade otra clase. Esta presentación no puntúa.`;
+  },
+  correctionScript(q) {
+    return { events: [...q.targets.map((n, i) => ev(i * 0.5, n, 0.4, 0.75)), ev(q.targets.length * 0.5 + 0.3, q.targets, 1.6, 0.8)] };
+  },
+  introScript(item) { return this.correctionScript(this.lessonQuestion(item)).events; },
   resolutionScript() { return []; },
   describe(q, sys) { return `${pcName(q.root, sys)} · ${this.itemLabel(q.item)}${q.exactBass ? ` · bajo ${pcName(q.targets[0], sys)}` : ''}`; },
   answerText(q, notes, sys) {
     const result = this.evaluate(q, notes);
-    return result.answer === q.item && !result.bassOk ? `La tríada es correcta; el bajo era ${pcName(q.targets[0], sys)}`
+    return result.answer === q.item && !result.bassOk ? `El acorde es correcto; el bajo era ${pcName(q.targets[0], sys)}`
       : notes.map((n) => noteName(n, sys)).join(' · ');
   },
-  contextText(q, sys) { return `Raíz: ${pcName(q.root, sys)} · ${q.exactBass ? 'reproduce también la inversión (nota más grave)' : `${q.inversion ? `${q.inversion}.ª inversión` : 'posición fundamental'} · se aceptan otras octavas`}`; },
-  prompt: 'Toca las tres notas y mantenlas un instante',
+  contextText(q, sys) { return `Raíz: ${pcName(q.root, sys)} · ${q.targets.length} clases de nota · ${q.exactBass ? 'reproduce también la inversión (nota más grave)' : `${q.inversion ? `${q.inversion}.ª inversión` : 'posición fundamental'} · se aceptan otras octavas`}`; },
+  prompt: 'Toca todas las notas y mantenlas un instante',
   introText: 'Escucha el color de la tríada. Reproduce sus tres notas; las octavas y duplicaciones no cambian su identidad.',
   hasContext: false,
 };
@@ -212,7 +231,7 @@ export const melodies = {
   },
   questionScript(q) { return { events: q.targets.map((n, i) => ev(i * 0.6, n, 0.45, 0.85)), targetAt: 0 }; },
   introScript(item, ctx) {
-    const q = this.newQuestion({ ...ctx, state: { level: 0 }, items: [item], pick: () => item, rand: () => 0.4 });
+    const q = this.newQuestion({ ...ctx, state: { level: ctx.state?.level ?? 0 }, items: [item], pick: () => item, rand: () => 0.4 });
     return this.questionScript(q).events;
   },
   resolutionScript() { return []; },
@@ -228,4 +247,4 @@ export const melodies = {
   hasContext: false,
 };
 
-export const EXERCISES = { functional, intervals, chords, melodies, absolute };
+export const EXERCISES = { functional, intervals, chords, melodies, reading, rhythm, absolute };

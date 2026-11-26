@@ -2,7 +2,7 @@
 
 Aplicación personal local para Windows y Yamaha CLP-825; código en este repositorio, datos y recursos personales fuera de Git. No existe repositorio remoto configurado.
 
-- Leer `README.md`, `docs\DECISIONS.md` y `docs\PHASE3.md` antes de cambiar la arquitectura o afirmar resultados.
+- Leer `README.md`, `docs\DECISIONS.md`, `docs\PHASE3.md` y `docs\PHASE4.md` antes de cambiar la arquitectura o afirmar resultados. Los informes anteriores son históricos, no el estado actual de todas las capacidades.
 - Mantener **Shigeru Kawai SK-EX Warm original**; IR solo para altavoces. Auriculares: standalone privado TOPPING ASIO. Altavoces: host VST3 propio + IR seleccionada, WASAPI compartido; muestras como alternativa explícita.
 - Las preferencias de Pianoteq contienen licencias. No imprimir, copiar a documentación ni versionar sus valores. Usar `tools\prepare-pianoteq.ps1` y modo solo lectura.
 - No adoptar, matar ni modificar procesos/canciones/configuraciones de otras aplicaciones. El servidor administra solo su standalone privado y su árbol JSONL `lib\live-host.mjs` → `tools\live-host.py`. Esperar cierre completo al cambiar de motor.
@@ -13,6 +13,11 @@ Aplicación personal local para Windows y Yamaha CLP-825; código en este reposi
 - Validar cancelaciones y cambios rápidos: no puntuar preguntas interrumpidas ni permitir que una introducción/temporizador antiguo altere otra sesión.
 - Diferenciar ayuda, preparación inmediata y retención; no volver a introducir un umbral motor obligatorio como medida de dominio auditivo.
 - Preparación y evidencia deben conservar el contexto (tonalidad, modalidad, registro, longitud). Registrar exposición también si se abandona o repite una pregunta; no inventar retención del historial anterior.
+- Formato 4: recomendaciones/repasos/introducciones usan `contexts[scope]`, con sufijo `|level:N` y máximo 32 contextos por ejercicio. `items` conserva totales históricos, no evidencia intercambiable. Migrar solo contexto/nivel conocidos; las etiquetas anteriores se conservan como `historicalKind`.
+- Lectura: notas naturales, claves de sol/fa alternadas, altura/orden exactos y ritmo libre. La pregunta y los errores iniciales son silenciosos; la pista sonora explícita es asistida. No presentar el grabado limitado como importador de partituras ni gran pentagrama.
+- Ritmo: evaluar ataques y período medio, no releases/pedal ni primera entrada contra audio no calibrado. Conservar el compás completo para detectar ataques extra. En lectura abrir la entrada después del último clic, antes del siguiente tiempo fuerte, también al repetir/reintentar/reanudar. Cancelar tomas/temporizadores al abandonar, repetir, pausar o cambiar de lección.
+- Acordes: esperar tres/cuatro clases de altura distintas mantenidas; duplicar una octava no completa una séptima. El bajo real es opcional e independiente del orden de llegada MIDI.
+- Bravura local sin modificaciones, SIL OFL: conservar `public\fonts\LICENSE.txt`. Las capacidades nuevas deben esperar a cargar la fuente o mostrar un error explícito.
 - `node tools\mutation-check.mjs` modifica solo copias temporales. `python test\soak.py` usa Web Audio real con eventos simulados: no ejecutarlo durante mediciones de endpoints ni llamarlo prueba humana de larga duración.
 - El diagnóstico MIDI real no incluye `simulate()`. Nunca usar sus timestamps, un RPC o el tamaño del búfer como latencia audible.
 - Entornos Python y presets/estados privados del experimento `tools\live-*` están excluidos de Git. Revisar nombres de archivos antes de añadir cambios.

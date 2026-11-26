@@ -55,7 +55,7 @@ test('a conflicted draft stays blocked after an offline reload even when its cac
 test('a future schema is refused without renaming, normalizing away or overwriting its progress', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-future-'));
   try {
-    const text = '{"version":4,"newSkill":{"valuable":"untouched"}}';
+    const text = '{"version":5,"newSkill":{"valuable":"untouched"}}';
     fs.writeFileSync(path.join(dir, 'progress.json'), text);
     assert.throws(() => new ProgressFiles(dir), /versión más nueva/);
     assert.equal(fs.readFileSync(path.join(dir, 'progress.json'), 'utf8'), text);

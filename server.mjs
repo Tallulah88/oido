@@ -205,7 +205,7 @@ if (progress.notice) log(progress.notice);
 
 // ───────────────────────────── HTTP ─────────────────────────────
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+  '.json': 'application/json', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.otf': 'font/otf', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 let lastSeen = Date.now();
 
 async function readBody(req, limit = 2e6) {
@@ -217,8 +217,8 @@ async function readBody(req, limit = 2e6) {
   }
   return Buffer.concat(chunks).toString('utf8');
 }
-async function readJson(req) {
-  try { return JSON.parse(await readBody(req)); }
+async function readJson(req, limit) {
+  try { return JSON.parse(await readBody(req, limit)); }
   catch (e) { e.status ??= 400; throw e; }
 }
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
@@ -299,15 +299,15 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'PUT') {
         const expected = req.headers['if-match']?.replaceAll('"', '');
         if (expected === undefined) return send(res, 428, { error: 'Falta la revisión del progreso' });
-        const raw = await readJson(req);
+        const raw = await readJson(req, 4e6);
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return send(res, 400, { error: 'Documento de progreso inválido' });
         const revision = progress.save(raw, expected);
         return send(res, 200, { ok: true, revision });
       }
     }
-    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 3 });
+    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 4 });
     if (url.pathname === '/api/diagnostics') return send(res, 200, {
-      app: 'oido', version: 3, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
+      app: 'oido', version: 4, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
       pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device },
       live: await live.status(),
     });
@@ -378,6 +378,8 @@ const server = http.createServer(async (req, res) => {
     stream.pipe(res);
   } catch (e) {
     log('Error', req.url, e.message);
+    // A rejected body can abort the request; its socket must not re-enter the keep-alive pool.
+    if (e.status === 413) res.setHeader('Connection', 'close');
     send(res, e.status ?? 500, { error: e.message });
   }
 });

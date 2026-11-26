@@ -124,4 +124,4 @@ Las preferencias del instrumento están en `%APPDATA%\Modartt\Pianoteq93.prefs`;
 
 Próxima mejora de mayor impacto: una canción/host aislado para Pianoteq + convolución en vivo con medición real de ida y vuelta. Después, validar retención y ergonomía con práctica humana antes de añadir dictados o lectura temporal.
 
-La continuación y revisión de estas conclusiones está en [Fase 3](PHASE3.md). Las cifras y limitaciones anteriores corresponden a la segunda fase; no se sustituyen retroactivamente por resultados nuevos.
+La continuación y revisión de estas conclusiones está en [Fase 3](PHASE3.md) y [Fase 4](PHASE4.md). Las cifras y limitaciones anteriores corresponden a la segunda fase; no se sustituyen retroactivamente por resultados nuevos.

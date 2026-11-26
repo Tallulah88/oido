@@ -20,12 +20,15 @@ export class Keyboard {
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', `0 0 ${whites.length * WHITE_W} ${WHITE_H + 2}`);
     svg.setAttribute('class', 'kb');
+    svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', 'Teclado de piano virtual');
     svg.setAttribute('preserveAspectRatio', 'xMidYMax meet');
     this.keys.clear();
     const mk = (n, x, black) => {
       const g = document.createElementNS(NS, 'g');
       g.setAttribute('class', `key ${black ? 'black' : 'white'}`);
       g.dataset.note = n;
+      g.setAttribute('role', 'button'); g.setAttribute('aria-label', `Tocar ${noteName(n, 'es', true)}`);
+      g.setAttribute('tabindex', n === low ? '0' : '-1');
       const r = document.createElementNS(NS, 'rect');
       r.setAttribute('x', x); r.setAttribute('y', 0);
       r.setAttribute('width', black ? BLACK_W : WHITE_W - 1); r.setAttribute('height', black ? BLACK_H : WHITE_H);
@@ -45,6 +48,24 @@ export class Keyboard {
       g.addEventListener('pointerup', () => this.onRelease(n));
       g.addEventListener('pointercancel', () => this.onRelease(n));
       g.addEventListener('lostpointercapture', () => this.onRelease(n));
+      let keyHeld = false;
+      g.addEventListener('keydown', (e) => {
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+          e.preventDefault(); e.stopPropagation();
+          const next = e.key === 'Home' ? low : e.key === 'End' ? high : Math.max(low, Math.min(high, n + (e.key === 'ArrowLeft' ? -1 : 1)));
+          g.setAttribute('tabindex', '-1'); this.keys.get(next).setAttribute('tabindex', '0'); this.keys.get(next).focus();
+        } else if (e.key === 'Enter' || e.code === 'Space') {
+          e.preventDefault(); e.stopPropagation();
+          if (!keyHeld && !e.repeat) { keyHeld = true; this.onPress(n); }
+        }
+      });
+      g.addEventListener('keyup', (e) => {
+        if (e.key === 'Enter' || e.code === 'Space') {
+          e.preventDefault(); e.stopPropagation();
+          if (keyHeld) { keyHeld = false; this.onRelease(n); }
+        }
+      });
+      g.addEventListener('blur', () => { if (keyHeld) { keyHeld = false; this.onRelease(n); } });
       this.keys.set(n, g);
       return g;
     };

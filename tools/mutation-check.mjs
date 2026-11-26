@@ -14,8 +14,12 @@ const mutations = [
   ['premature retention', 'public/js/progress.js', 'now - s.exposureAt >= DELAYED_GAP', 'now - s.exposureAt >= 0', 'delayed evidence'],
   ['in-flight draft loss', 'public/js/store.js', '!!(this.pending || this.inFlight)', '!!this.pending', 'page closing while PUT'],
   ['offline conflict overwrite', 'public/js/store.js', 'this.conflict = !!cached?.conflict;', 'this.conflict = false;', 'conflicted draft stays blocked'],
-  ['future data overwrite', 'public/js/model.js', 'raw.version > 3', 'raw.version > 999', 'future schema'],
+  ['future data overwrite', 'public/js/model.js', 'raw.version > 4', 'raw.version > 999', 'future schema'],
   ['melody octave confusion', 'public/js/exercises.js', 'notes[i] !== n', 'pc(notes[i]) !== pc(n)', 'melodic phrases vary'],
+  ['context item contamination', 'public/js/progress.js', 'const h = itemHistory(state, item, scope)?.independentHist', 'const h = state.items[item]?.independentHist', 'context histories'],
+  ['reading octave confusion', 'public/js/musical.js', 'notes[i] !== n', 'notes[i] % 12 !== n % 12', 'reading varies'],
+  ['rhythm extra attacks', 'public/js/musical.js', 'if (times.length !== q.onsets.length)', 'if (false)', 'rhythm scoring'],
+  ['rhythm arbitrary tempo', 'public/js/musical.js', "? 'tempo' : maxBeatError", "? 'none' : maxBeatError", 'rhythm scoring'],
 ];
 const results = [];
 for (const [name, relative, original, replacement, selector] of mutations) {
@@ -24,7 +28,7 @@ for (const [name, relative, original, replacement, selector] of mutations) {
     for (const folder of ['public', 'lib']) fs.cpSync(path.join(root, folder), path.join(dir, folder),
       { recursive: true, filter: (source) => !source.includes(`${path.sep}samples`) && !source.includes(`${path.sep}ir`) });
     fs.mkdirSync(path.join(dir, 'test'));
-    for (const file of ['learning.test.mjs', 'adversarial.test.mjs']) fs.copyFileSync(path.join(root, 'test', file), path.join(dir, 'test', file));
+    for (const file of ['learning.test.mjs', 'adversarial.test.mjs', 'musical.test.mjs']) fs.copyFileSync(path.join(root, 'test', file), path.join(dir, 'test', file));
     fs.copyFileSync(path.join(root, 'package.json'), path.join(dir, 'package.json'));
     const file = path.join(dir, relative);
     const source = fs.readFileSync(file, 'utf8');

@@ -18,7 +18,15 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 
 def wait_phase(page, phase, timeout=20):
-    page.wait_for_function('(phase) => window.oido.trainer.phase === phase', arg=phase, timeout=timeout * 1000)
+    try:
+        page.wait_for_function('(phase) => window.oido.trainer.phase === phase', arg=phase, timeout=timeout * 1000)
+    except Exception:
+        print('Phase failure:', phase, page.evaluate('''() => {const t=oido.trainer;return {
+          active:t.active,phase:t.phase,ex:t.ex?.id,resumePhase:t.resumePhase,token:t.token,
+          n:t.session?.n,attempts:t.q?.attempts,feedback:document.querySelector("#p-feedback").textContent,
+          prompt:document.querySelector("#p-prompt").textContent,notice:document.querySelector("#sound-notice").textContent
+        }}'''))
+        raise
 
 
 def introductions(page):
@@ -27,12 +35,14 @@ def introductions(page):
         if phase == 'answering':
             return
         if phase == 'overlay':
-            page.keyboard.press('Enter')
+            page.locator('#ov-go').click()
         page.wait_for_timeout(150)
     wait_phase(page, 'answering')
 
 
 def play_answer(page, notes):
+    if page.evaluate('window.oido.trainer.ex?.inputMode === "rhythm"'):
+        return play_rhythm(page, page.evaluate('window.oido.trainer.q.onsets'))
     chord = page.evaluate('window.oido.trainer.ex?.inputMode === "chord"')
     before = page.evaluate('({phase:oido.trainer.phase,n:oido.trainer.session.n,attempts:oido.trainer.q.attempts})')
     for n in notes:
@@ -46,6 +56,20 @@ def play_answer(page, notes):
         page.wait_for_timeout(200)
     for n in notes:
         page.evaluate('(n) => window.oido.midi.simulate("noteoff", {note:n})', n)
+
+def play_rhythm(page, onsets, lesson=False):
+    beat = page.evaluate('(oido.trainer.lesson ?? oido.trainer.q).beatMs' if lesson else 'oido.trainer.q.beatMs') / 1000
+    before = page.evaluate('({n:oido.trainer.session.n,attempts:oido.trainer.q?.attempts})')
+    started = time.perf_counter()
+    for onset in onsets:
+        time.sleep(max(0, started + onset * beat - time.perf_counter()))
+        page.evaluate('oido.midi.simulate("noteon", {note:60,vel:80})')
+        page.wait_for_timeout(20)
+        page.evaluate('oido.midi.simulate("noteoff", {note:60})')
+    if lesson:
+        page.wait_for_function('() => document.querySelector("#ov-check").textContent.includes("✓")')
+    else:
+        page.wait_for_function('''(b) => oido.trainer.session.n !== b.n || oido.trainer.q.attempts !== b.attempts''', arg=before)
 
 
 def run(url, headed=False):
@@ -75,7 +99,8 @@ def run(url, headed=False):
         assert page.evaluate('window.cardsBeforeAudio')
         print('Input discovery:', page.inner_text('#pill-midi'), '| audio:', page.inner_text('#pill-sound'))
         page.screenshot(path=OUT / 'home.png')
-        assert page.locator('[data-start]').count() == 5
+        assert page.locator('[data-start]').count() == 7
+        page.evaluate('oido.store.data.settings.rhythmBpm = 160')
         page.evaluate('document.querySelector("#home").scrollTop = 200')
         assert page.evaluate('document.querySelector("#home").scrollTop') > 0
         for exercise in ['functional', 'intervals', 'chords', 'absolute']:
@@ -94,7 +119,7 @@ def run(url, headed=False):
             for _ in range(3):
                 play_answer(page, wrong)
                 if page.evaluate('window.oido.trainer.phase') == 'playing':
-                    wait_phase(page, 'answering')
+                    wait_phase(page, 'confirm' if page.evaluate('oido.trainer.q.attempts >= 3') else 'answering')
                 page.wait_for_timeout(100)
             wait_phase(page, 'confirm')
             assert page.evaluate('window.oido.trainer.session.n') == 2
@@ -105,6 +130,31 @@ def run(url, headed=False):
             page.keyboard.press('Escape')
             assert page.evaluate('document.querySelector("#home").scrollTop') == 0
             print(exercise, 'correct + three errors + confirmation OK')
+
+        page.evaluate('oido.store.data.exercises.chords.level=4;oido.store.data.settings.inversions="mixed"')
+        page.click('[data-start="chords"]')
+        introductions(page)
+        page.evaluate('() => {oido.trainer.session.reviewItems=[6];oido.trainer.next();}')
+        wait_phase(page, 'answering')
+        q = page.evaluate('oido.trainer.q')
+        assert len(q['targets']) == 4
+        partial = q['targets'][:3] + [q['targets'][0] + 12]
+        for note in partial:
+            page.evaluate('(note)=>oido.midi.simulate("noteon",{note,vel:85})', note)
+        page.wait_for_timeout(250)
+        assert page.evaluate('oido.trainer.session.n') == 0
+        page.evaluate('(note)=>oido.midi.simulate("noteon",{note,vel:85})', q['targets'][3])
+        page.wait_for_function('() => oido.trainer.session.n === 1')
+        assert page.evaluate('oido.trainer.session.ok') == 1
+        for note in partial + q['targets'][3:]:
+            label = page.locator(f'#kb [data-note="{note}"] .lbl').text_content()
+            assert label and 'Séptima' not in label, label
+        for note in partial + q['targets'][3:]:
+            page.evaluate('(note)=>oido.midi.simulate("noteoff",{note})', note)
+        page.screenshot(path=OUT / 'phase4-seventh.png')
+        page.keyboard.press('Escape')
+        page.evaluate('oido.store.data.exercises.chords.level=0;oido.store.data.settings.inversions="root"')
+        print('sevenths: four classes, actual holding, octave duplicates do not prematurely score OK')
 
         # A complete phrase, not a chord or partial note match; ignore keys during listening.
         page.click('[data-start="melodies"]')
@@ -135,6 +185,131 @@ def run(url, headed=False):
         assert page.evaluate('window.oido.trainer.q.responseNotes.length') == 0
         page.keyboard.press('Escape')
         print('melodies: whole listening, ordered phrase, precise error and pause cancellation OK')
+
+        # Actual engraved notation and interactive teaching, not an auditory hint in reading assessment.
+        page.select_option('[data-practice-setting="readingClef"]', 'bass')
+        page.click('[data-learn="reading"]')
+        wait_phase(page, 'overlay')
+        page.wait_for_function('() => Number.isFinite(oido.trainer.lesson?.readyAt)')
+        lesson = page.evaluate('oido.trainer.lesson')
+        assert page.evaluate('document.fonts.check("64px OidoMusic")')
+        page.locator(f'#ov-kb .key[data-note="{lesson["target"]}"] rect').click()
+        assert '✓' in page.inner_text('#ov-check')
+        assert page.evaluate('oido.trainer.session.n') == 0
+        page.locator(f'#ov-kb .key[data-note="{lesson["target"]}"]').press('Space')
+        assert page.locator(f'#ov-kb .key[data-note="{lesson["target"]}"].down').count() == 0
+        assert page.locator('#ov-go').bounding_box()['y'] + page.locator('#ov-go').bounding_box()['height'] <= 800
+        page.screenshot(path=OUT / 'phase4-reading-lesson.png')
+        introductions(page)
+        assert page.locator('#p-score svg').is_visible()
+        for control in ['#btn-repeat', '#btn-reveal', '#btn-pause']:
+            box = page.locator(control).bounding_box()
+            assert 0 <= box['y'] and box['y'] + box['height'] <= 800, (control, box)
+        page.evaluate('''() => {
+          window.readingSounds=0; window.originalPlay=oido.sound.play.bind(oido.sound);
+          oido.sound.play=(...args)=>{window.readingSounds++;return window.originalPlay(...args)};
+          oido.trainer.next();
+        }''')
+        wait_phase(page, 'answering')
+        q = page.evaluate('oido.trainer.q')
+        play_answer(page, [q['target'] + 12])
+        wait_phase(page, 'answering')
+        assert page.evaluate('window.readingSounds') == 0
+        assert page.evaluate('oido.trainer.session.n') == 1
+        assert 'octava' in page.inner_text('#p-feedback')
+        play_answer(page, q['targets'])
+        wait_phase(page, 'answering')
+        count = page.evaluate('oido.trainer.session.n')
+        page.evaluate('''oido.midi._emit("noteon",{note:oido.trainer.q.target,time:oido.trainer.q.readyAt-1,source:"midi"})''')
+        assert page.evaluate('oido.trainer.session.n') == count
+        page.screenshot(path=OUT / 'phase4-reading.png')
+        page.evaluate('() => { oido.sound.play=window.originalPlay; }')
+        page.keyboard.press('Escape')
+        page.evaluate('oido.store.data.exercises.reading.level=3')
+        page.click('[data-start="reading"]')
+        introductions(page)
+        q = page.evaluate('oido.trainer.q')
+        assert len(q['targets']) == 3
+        for note in q['targets']:
+            play_answer(page, [note])
+        assert page.evaluate('oido.trainer.session.ok') == 1
+        page.screenshot(path=OUT / 'phase4-reading-phrase.png')
+        page.keyboard.press('Escape')
+        page.evaluate('oido.store.data.exercises.reading.level=0')
+        print('reading: real font, bass staff, keyboard teaching, silent assessment, exact octave and ordered phrases OK')
+
+        # Timed takes finish the whole bar, including extra attacks; interrupted takes never score.
+        page.click('[data-learn="rhythm"]')
+        wait_phase(page, 'overlay')
+        page.wait_for_function('() => Number.isFinite(oido.trainer.lesson?.readyAt)')
+        play_rhythm(page, page.evaluate('oido.trainer.lesson.onsets'), lesson=True)
+        assert page.evaluate('oido.trainer.session.n') == 0
+        page.screenshot(path=OUT / 'phase4-rhythm-lesson.png')
+        introductions(page)
+        assert not page.locator('#p-score').is_visible()
+        play_rhythm(page, [0, 1, 2, 3, 3.5])
+        assert page.evaluate('oido.trainer.es.trials.at(-1).timing.issue') == 'count'
+        wait_phase(page, 'answering')
+        page.keyboard.press('Escape')
+        page.click('[data-start="rhythm"]')
+        introductions(page)
+        page.evaluate('oido.midi.simulate("noteon",{note:60,vel:80});oido.midi.simulate("noteoff",{note:60})')
+        page.keyboard.press('p'); wait_phase(page, 'paused')
+        assert page.evaluate('oido.trainer.q.responseTimes.length') == 0
+        page.wait_for_timeout(1900)
+        assert page.evaluate('oido.trainer.session.n') == 0
+        page.keyboard.press('p'); wait_phase(page, 'answering')
+        play_answer(page, [60])
+        assert page.evaluate('oido.trainer.session.n') == 1
+        assert page.evaluate('oido.trainer.session.independentN') == 0
+        page.keyboard.press('Escape')
+        page.select_option('[data-practice-setting="rhythmMode"]', 'read')
+        page.click('[data-start="rhythm"]')
+        introductions(page)
+        assert page.locator('#p-score svg').is_visible()
+        page.screenshot(path=OUT / 'phase4-rhythm-read.png')
+        page.evaluate('''() => {
+          window.originalRhythmPlay=oido.sound.play.bind(oido.sound);
+          oido.sound.play=async (...args) => {
+            const result=await window.originalRhythmPlay(...args);
+            window.rhythmDownbeat=performance.now()+(result.targetLead??0)*1000+4*oido.trainer.q.beatMs;
+            return result;
+          };
+          oido.trainer.next();
+        }''')
+        wait_phase(page, 'answering')
+        assert page.evaluate('performance.now() < window.rhythmDownbeat - 40'), 'Read entry must open before the downbeat'
+        page.evaluate('''async () => {
+          const t=oido.trainer, start=window.rhythmDownbeat-30;
+          for (const onset of t.q.onsets) {
+            const at=start+onset*t.q.beatMs;
+            await new Promise(r=>setTimeout(r,Math.max(0,at-performance.now())));
+            oido.midi._emit("noteon",{note:60,vel:80,time:at,source:"screen"});
+            oido.midi._emit("noteoff",{note:60,source:"screen"});
+          }
+        }''')
+        page.wait_for_function('() => oido.trainer.session.n === 1')
+        assert page.evaluate('oido.trainer.es.trials.at(-1).timing.issue') == 'none'
+        wait_phase(page, 'answering')
+        page.evaluate('() => {oido.trainer.repeat();}')
+        wait_phase(page, 'answering')
+        assert page.evaluate('performance.now() < window.rhythmDownbeat - 40'), 'Replayed count-in must not close early entry'
+        page.evaluate('''oido.midi._emit("noteon",{note:60,vel:80,time:performance.now(),source:"screen"});
+          oido.midi._emit("noteoff",{note:60,source:"screen"})''')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(1900)
+        assert page.evaluate('oido.store.data.exercises.rhythm.trials.at(-1).timing.issue') == 'none'
+        page.evaluate('() => {oido.sound.play=window.originalRhythmPlay;}')
+        page.click('[data-go="stats"]')
+        assert 'Dificultades en ataques sin ayuda:' in page.inner_text('#stats-body')
+        assert 'cantidad ×0 · tempo ×0 · subdivisión ×0' in page.inner_text('#stats-body')
+        page.click('[data-go="home"]')
+        page.select_option('[data-practice-setting="rhythmMode"]', 'ear')
+        page.click('[data-go="stats"]')
+        assert 'cantidad ×1 · tempo ×0 · subdivisión ×0' in page.inner_text('#stats-body')
+        page.click('[data-go="home"]')
+        page.select_option('[data-practice-setting="rhythmMode"]', 'read')
+        print('rhythm: teaching, full-bar/extra attacks, cancellation, early-downbeat entry and scoped error statistics OK')
 
         # Daily blocks advance exactly once and retain each block's session record.
         page.evaluate('''() => {
@@ -205,9 +380,9 @@ def run(url, headed=False):
 
         # Supersede an unfinished introduction with the same exercise.
         page.evaluate('''() => { window.oido.store.data.exercises.absolute.introduced=[];
-          window.firstStart=window.oido.trainer.start('absolute'); }''')
+          window.firstStart=window.oido.trainer.start('absolute', {teach:true}); }''')
         wait_phase(page, 'overlay')
-        page.evaluate("() => { window.secondStart=window.oido.trainer.start('absolute'); }")
+        page.evaluate("() => { window.secondStart=window.oido.trainer.start('absolute', {teach:true}); }")
         wait_phase(page, 'overlay')
         page.wait_for_timeout(250)
         assert page.evaluate('window.oido.trainer.phase') == 'overlay'
@@ -254,7 +429,7 @@ def run(url, headed=False):
 
         # Deliberately stop during an introduction and prove that no deferred question appears.
         page.evaluate('''() => { window.oido.store.data.exercises.chords.introduced=[];
-          window.oido.trainer.start('chords'); }''')
+          window.oido.trainer.start('chords', {teach:true}); }''')
         wait_phase(page, 'overlay')
         page.keyboard.press('Escape')
         page.wait_for_timeout(400)

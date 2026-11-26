@@ -13,7 +13,7 @@ test('delayed evidence requires a known variant and an actual exposure-free gap;
   assert.equal(trialKind(s, 7, scope, variant, now + DELAYED_GAP - 1), 'practice');
   assert.equal(trialKind(s, 7, scope, variant, now + DELAYED_GAP), 'delayed');
   assert.equal(trialKind(s, 7, scope, '61', now + DELAYED_GAP), 'transfer');
-  assert.equal(trialKind(s, 7, 'intervals|harmonic', variant, now + DELAYED_GAP), 'transfer');
+  assert.equal(trialKind(s, 7, 'intervals|harmonic', variant, now + DELAYED_GAP), 'practice');
   recordExposure(s, 7, scope, now + DELAYED_GAP);
   assert.equal(trialKind(s, 7, scope, variant, now + DELAYED_GAP + 1000), 'practice');
   recordAnswer(s, { item: 7, ok: true, assisted: true, kind: 'delayed', now: now + DELAYED_GAP + 1000, scope, variant });
@@ -94,8 +94,8 @@ test('melodic phrases vary across keys and patterns, preserve repeated attacks, 
 
 test('practice plans prioritise due known items without introducing unseen material in a review block', () => {
   const d = normalizeProgress({}), now = 1_800_000_000_000;
-  assert.deepEqual(practicePlan(d, now).map((b) => b.id), ['functional', 'intervals', 'melodies']);
-  recordAnswer(d.exercises.chords, { item: 0, ok: false, now: now - 86400000 });
+  assert.deepEqual(practicePlan(d, now).map((b) => b.id), ['functional', 'reading', 'melodies']);
+  recordAnswer(d.exercises.chords, { item: 0, ok: false, now: now - 86400000, scope: practiceScope('chords', d.settings) });
   const plan = practicePlan(d, now);
   assert.equal(plan[0].id, 'chords'); assert.equal(plan[0].review, true);
   assert.equal(new Set(plan.map((b) => b.id)).size, plan.length);

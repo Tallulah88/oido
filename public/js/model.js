@@ -1,5 +1,5 @@
 import { EXERCISES } from './exercises.js';
-import { emptyExerciseState } from './progress.js';
+import { emptyExerciseState, restoreContexts, CONTEXT_LIMIT } from './progress.js';
 
 export const DEFAULTS = {
   output: 'pc', engine: 'auto', volume: 0.8, notation: 'es',
@@ -8,6 +8,7 @@ export const DEFAULTS = {
   pianoOut: '', correction: 'ir/clp825-bass-boost.wav', monitor: true, monitorPiano: false,
   speakerEngine: 'auto', speakerGain: 0.12,
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
+  readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80,
 };
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v, max = 1e8) => Number.isInteger(v) && v >= 0 ? Math.min(v, max) : 0;
@@ -16,7 +17,7 @@ const bounded = (v, lo, hi, fallback) => Number.isFinite(v) ? Math.min(hi, Math.
 /** Repair invalid fields, not a damaged JSON file. Recovery of the original file is the server's responsibility. */
 export function normalizeProgress(raw) {
   if (!object(raw)) throw new Error('El progreso no es un objeto JSON');
-  if (Number.isFinite(raw.version) && raw.version > 3) {
+  if (Number.isFinite(raw.version) && raw.version > 4) {
     const error = new Error('Este progreso pertenece a una versión más nueva de Oído. No se modificará; usa esa versión.');
     error.code = 'UNSUPPORTED_VERSION'; error.status = 409; throw error;
   }
@@ -29,6 +30,7 @@ export function normalizeProgress(raw) {
     speakerEngine: ['auto', 'samples'],
     notation: ['es', 'en'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
+    readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
@@ -39,6 +41,7 @@ export function normalizeProgress(raw) {
   s.speakerGain = bounded(s.speakerGain, 0, 0.2, DEFAULTS.speakerGain);
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
+  s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));
   s.pianoOut = typeof s.pianoOut === 'string' ? s.pianoOut.slice(0, 250) : '';
   s.correction = typeof s.correction === 'string' && /^(?:|(?:ir|user-ir)\/[^/\\]+\.wav)$/i.test(s.correction) ? s.correction : DEFAULTS.correction;
   const settings = Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, s[k]]));
@@ -50,10 +53,9 @@ export function normalizeProgress(raw) {
     st.maxLevel = Math.round(bounded(old.maxLevel, st.level, ex.levels.length - 1, st.level));
     st.total = count(old.total); st.correct = Math.min(st.total, count(old.correct));
     st.introduced = Array.isArray(old.introduced) ? [...new Set(old.introduced.filter((it) => ex.levels.at(-1).items.includes(it)))] : [];
-    st.items = {};
-    for (const it of ex.levels.at(-1).items) {
-      const v = old.items?.[it]; if (!object(v)) continue;
-      st.items[it] = {
+    const repairItems = (items) => Object.fromEntries(ex.levels.at(-1).items.filter((it) => object(items?.[it])).map((it) => {
+      const v = items[it];
+      return [it, {
         n: count(v.n), ok: Math.min(count(v.n), count(v.ok)),
         hist: Array.isArray(v.hist) ? v.hist.filter((x) => x === 0 || x === 1).slice(-20) : [],
         rt: Array.isArray(v.rt) ? v.rt.filter((x) => Number.isFinite(x) && x >= 0 && x < 600000).slice(-10) : [],
@@ -64,22 +66,44 @@ export function normalizeProgress(raw) {
         independentHist: Array.isArray(v.independentHist) ? v.independentHist.filter((x) => x === 0 || x === 1).slice(-20) : [],
         variants: Array.isArray(v.variants) ? [...new Set(v.variants.filter((x) => typeof x === 'string' && x.length < 250))].slice(-128) : [],
         exposureAt: count(v.exposureAt, 1e14), exposureScope: typeof v.exposureScope === 'string' ? v.exposureScope.slice(0, 200) : '',
-      };
-    }
+      }];
+    }));
+    st.items = repairItems(old.items);
+    const scoped = (value, level) => {
+      const scope = typeof value === 'string' ? value.slice(0, 170) : '';
+      return scope && !(raw.version >= 4) && !/\|level:\d+$/.test(scope) && Number.isInteger(level) && level >= 0 && level < ex.levels.length
+        ? `${scope}|level:${level}` : scope;
+    };
     st.confusions = Object.fromEntries(Object.entries(object(old.confusions) ? old.confusions : {})
       .filter(([k, v]) => /^-?\d+>-?\d+$/.test(k) && Number.isInteger(v) && v > 0).slice(0, 512));
     st.recent = Array.isArray(old.recent) ? old.recent.filter((r) => object(r) && ex.levels.at(-1).items.includes(r.item) && [0, 1].includes(r.ok))
-      .slice(-120).map((r) => ({ item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 ? r.rt : null, assisted: !!r.assisted,
-        scope: typeof r.scope === 'string' ? r.scope.slice(0, 200) : '', variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '' })) : [];
+      .slice(-Math.min(200, Math.max(120, 5 * ex.levels.at(-1).items.length))).map((r) => ({ item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 ? r.rt : null, assisted: !!r.assisted,
+        scope: scoped(r.scope, st.level), variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '' })) : [];
     st.trials = Array.isArray(old.trials) ? old.trials.filter((r) => object(r) && ex.levels.at(-1).items.includes(r.item) &&
       [0, 1].includes(r.ok) && Number.isFinite(r.at) && r.at > 0).slice(-500).map((r) => ({
         item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 && r.rt < 600000 ? r.rt : null, assisted: !!r.assisted,
-        scope: typeof r.scope === 'string' ? r.scope.slice(0, 200) : '', variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '',
-        kind: !r.assisted && ['delayed', 'transfer'].includes(r.kind) ? r.kind : 'practice', at: Math.max(1, count(Math.round(r.at), 1e14)),
+        scope: scoped(r.scope, r.level), variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '',
+        kind: raw.version >= 4 && !r.assisted && ['delayed', 'transfer'].includes(r.kind) ? r.kind : 'practice',
+        ...(['delayed', 'transfer'].includes(r.historicalKind) || (!(raw.version >= 4) && ['delayed', 'transfer'].includes(r.kind))
+          ? { historicalKind: ['delayed', 'transfer'].includes(r.historicalKind) ? r.historicalKind : r.kind } : {}),
+        at: Math.max(1, count(Math.round(r.at), 1e14)),
         source: ['midi', 'screen', 'unknown'].includes(r.source) ? r.source : 'unknown',
         errorPosition: Number.isInteger(r.errorPosition) && r.errorPosition >= 0 && r.errorPosition <= 200 ? r.errorPosition : null,
         level: Math.round(bounded(r.level, 0, ex.levels.length - 1, 0)),
+        ...(object(r.timing) ? { timing: {
+          count: count(r.timing.count, 32), expected: count(r.timing.expected, 32),
+          tempoRatio: bounded(r.timing.tempoRatio, 0, 10, 0), maxBeatError: bounded(r.timing.maxBeatError, 0, 100, 0),
+          issue: ['count', 'tempo', 'spacing', 'invalid', 'none'].includes(r.timing.issue) ? r.timing.issue : 'invalid',
+        } } : {}),
       })) : [];
+    if (object(old.contexts)) {
+      st.contexts = Object.fromEntries(Object.entries(old.contexts)
+        .filter(([scope, ctx]) => scope.startsWith(`${id}|`) && scope.length <= 200 && object(ctx))
+        .sort(([, a], [, b]) => count(b.lastAt, 1e14) - count(a.lastAt, 1e14)).slice(0, CONTEXT_LIMIT)
+        .map(([scope, ctx]) => [scope, { items: repairItems(ctx.items),
+          introduced: Array.isArray(ctx.introduced) ? [...new Set(ctx.introduced.filter((it) => ex.levels.at(-1).items.includes(it)))] : [],
+          lastAt: count(ctx.lastAt, 1e14) }]));
+    } else restoreContexts(st, (scope) => scope.startsWith(`${id}|`) && /\|level:\d+$/.test(scope));
     exercises[id] = st;
   }
   const daily = Object.fromEntries(Object.entries(object(raw.daily) ? raw.daily : {})
@@ -90,5 +114,5 @@ export function normalizeProgress(raw) {
       level: count(v.level, EXERCISES[v.ex].levels.length - 1), endLevel: count(v.endLevel ?? v.level, EXERCISES[v.ex].levels.length - 1),
       independentN: Math.min(count(v.n), count(v.independentN)), independentOk: Math.min(count(v.n), count(v.independentN), count(v.independentOk)),
       scope: typeof v.scope === 'string' ? v.scope.slice(0, 200) : '', mode: ['review', 'transfer'].includes(v.mode) ? v.mode : 'practice' })) : [];
-  return { version: 3, settings, exercises, daily, sessions };
+  return { version: 4, settings, exercises, daily, sessions };
 }

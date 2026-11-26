@@ -4,32 +4,50 @@ import { median } from './theory.js';
 export const HISTORY = 20;          // per-item recent answers kept
 export const MASTERY = { accuracy: 0.9, minPerItem: 3, perItem: 0.8 };
 export const DELAYED_GAP = 20 * 60 * 60 * 1000;
+export const CONTEXT_LIMIT = 32;
 
 export function emptyExerciseState() {
-  return { level: 0, maxLevel: 0, items: {}, confusions: {}, recent: [], trials: [], total: 0, correct: 0 };
+  return { level: 0, maxLevel: 0, items: {}, contexts: {}, confusions: {}, recent: [], trials: [], total: 0, correct: 0 };
 }
 
-function itemStats(state, key) {
-  return (state.items[key] ??= { n: 0, ok: 0, hist: [], rt: [], independentHist: [], variants: [], independentN: 0, independentOk: 0 });
+export function learningContext(state, scope, now = Date.now()) {
+  const contexts = (state.contexts ??= {});
+  if (!Object.hasOwn(contexts, scope)) {
+    Object.defineProperty(contexts, scope, { value: { items: {}, introduced: [], lastAt: now }, enumerable: true, configurable: true, writable: true });
+    if (Object.keys(contexts).length > CONTEXT_LIMIT) {
+      const oldest = Object.keys(contexts).filter((k) => k !== scope).sort((a, b) => contexts[a].lastAt - contexts[b].lastAt)[0];
+      delete contexts[oldest];
+    }
+  }
+  contexts[scope].lastAt = Math.max(contexts[scope].lastAt, now);
+  return contexts[scope];
+}
+
+export function itemHistory(state, item, scope) {
+  return (scope === undefined ? state.items : Object.hasOwn(state.contexts ?? {}, scope) ? state.contexts[scope].items : {})?.[item];
+}
+
+function itemStats(state, key, scope, now) {
+  const items = scope ? learningContext(state, scope, now).items : state.items;
+  return (items[key] ??= { n: 0, ok: 0, hist: [], rt: [], independentHist: [], variants: [], independentN: 0, independentOk: 0,
+    due: 0, interval: 0, lastDay: '', exposureAt: 0, exposureScope: '' });
 }
 
 /** Classify before playing. An abandoned/replayed question still counts as an exposure, not a retention test. */
 export function trialKind(state, item, scope, variant, now = Date.now()) {
-  const s = state.items[item];
+  const s = itemHistory(state, item, scope);
   if (!s?.independentOk) return 'practice';
   if (!(s.variants ?? []).includes(`${scope}:${variant}`)) return 'transfer';
   return s.exposureScope === scope && s.exposureAt > 0 && now - s.exposureAt >= DELAYED_GAP ? 'delayed' : 'practice';
 }
 
 export function recordExposure(state, item, scope, now = Date.now()) {
-  const s = itemStats(state, item);
-  s.exposureAt = now; s.exposureScope = scope;
+  for (const s of [itemStats(state, item), ...(scope ? [itemStats(state, item, scope, now)] : [])]) {
+    s.exposureAt = Math.max(s.exposureAt ?? 0, now); s.exposureScope = scope;
+  }
 }
 
-/** Record a first-attempt answer. `answerKey` is what the user played (for confusion stats). */
-export function recordAnswer(state, { item, answer, ok, rtMs, assisted = false, now = Date.now(),
-  scope = '', variant = '', kind = 'practice', source = 'unknown', errorPosition = null, level = state.level }) {
-  const s = itemStats(state, item);
+function updateItem(s, { ok, rtMs, assisted, now, scope, variant }) {
   s.n++; if (ok) s.ok++;
   s.hist.push(ok ? 1 : 0); if (s.hist.length > HISTORY) s.hist.shift();
   if (ok && !assisted && Number.isFinite(rtMs) && rtMs >= 0) { s.rt.push(Math.round(rtMs)); if (s.rt.length > 10) s.rt.shift(); }
@@ -50,23 +68,45 @@ export function recordAnswer(state, { item, answer, ok, rtMs, assisted = false, 
     s.due = now + (ok ? s.interval * 86400000 : 300000);
     s.lastDay = day;
   } else if (assisted && !s.due) { s.interval = 0; s.due = now + 300000; }
+}
+
+/** Rebuild only from retained, explicitly contextual trials. Unknown old exposure is treated conservatively. */
+export function restoreContexts(state, accepts = () => true) {
+  for (const r of state.trials) {
+    if (!r.scope || !accepts(r.scope)) continue;
+    const ctx = learningContext(state, r.scope, r.at);
+    const s = itemStats(state, r.item, r.scope, r.at);
+    updateItem(s, { ...r, ok: !!r.ok, rtMs: r.rt, now: r.at });
+    s.exposureScope = r.scope;
+    s.exposureAt = Math.max(r.at, state.items[r.item]?.exposureAt ?? 0);
+    if (state.introduced?.includes(r.item) && !ctx.introduced.includes(r.item)) ctx.introduced.push(r.item);
+  }
+}
+
+/** Record a first-attempt answer; historical totals never select a different context's practice. */
+export function recordAnswer(state, { item, answer, ok, rtMs, assisted = false, now = Date.now(),
+  scope = '', variant = '', kind = 'practice', source = 'unknown', errorPosition = null, level = state.level, timing = null }) {
+  const args = { ok, rtMs, assisted, now, scope, variant };
+  updateItem(itemStats(state, item), args);
+  if (scope) updateItem(itemStats(state, item, scope, now), args);
   if (!ok && answer !== undefined && answer !== item) {
     const k = `${item}>${answer}`;
     state.confusions[k] = (state.confusions[k] ?? 0) + 1;
   }
   const rt = Number.isFinite(rtMs) && rtMs >= 0 ? Math.round(rtMs) : null;
   state.recent.push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant) });
-  if (state.recent.length > 120) state.recent.shift();
+  const recentLimit = Math.min(200, Math.max(120, 5 * Object.keys(state.items).length));
+  if (state.recent.length > recentLimit) state.recent.shift();
   (state.trials ??= []).push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant),
-    kind: assisted ? 'practice' : kind, at: now, source, errorPosition, level });
+    kind: assisted ? 'practice' : kind, at: now, source, errorPosition, level, ...(timing ? { timing } : {}) });
   state.trials = state.trials.slice(-500);
   recordExposure(state, item, scope, now);
   state.total++; if (ok) state.correct++;
 }
 
 /** Recent accuracy of an item in [0,1] (Laplace-smoothed so unseen items count as uncertain). */
-export function itemAccuracy(state, item) {
-  const h = state.items[item]?.independentHist ?? [];
+export function itemAccuracy(state, item, scope) {
+  const h = itemHistory(state, item, scope)?.independentHist ?? [];
   const last = h.slice(-10);
   return (last.reduce((a, b) => a + b, 0) + 1) / (last.length + 2);
 }
@@ -78,10 +118,11 @@ export function itemAccuracy(state, item) {
 export function pickItem(state, items, rand = Math.random, lastItems = [], now = Date.now(), scope) {
   if (!items.length) throw new Error('El ejercicio no tiene elementos');
   const weights = items.map((it) => {
-    const acc = itemAccuracy(state, it);
-    const seen = state.items[it]?.n ?? 0;
+    const acc = itemAccuracy(state, it, scope);
+    const st = itemHistory(state, it, scope);
+    const seen = st?.n ?? 0;
     let w = 1 + 4 * (1 - acc) ** 2 + (seen < 5 ? 1 : 0);
-    if (state.items[it]?.due && state.items[it].due <= now) w += 2;
+    if (st?.due && st.due <= now) w += 2;
     const coverage = state.recent.filter((r) => items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope))
       .slice(-Math.max(20, 5 * items.length)).filter((r) => r.item === it).length;
     w += 2 * Math.max(0, MASTERY.minPerItem - coverage);
