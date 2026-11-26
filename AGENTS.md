@@ -8,7 +8,8 @@ Aplicación personal local para Windows y Yamaha CLP-825; código en este reposi
 - Publicar solo como **Tallulah88**: antes de crear repositorios o forzar operaciones, comprobar la identidad. En este equipo `gh` está autenticado con otra cuenta (`jpastoal`, vía `GH_TOKEN`); no usarla para este repositorio.
 - El repositorio es público. Antes de cada commit revisar `git status`/`git diff --cached`: nunca añadir `data\`, `public\samples`, `public\ir`, IR propias, preferencias/estados/presets de Pianoteq, `tools\live-env`, `test\out`, tokens, licencias ni rutas/datos personales. Si algo se cuela, no hacer push y corregirlo antes.
 - Lo privado se respalda con `tools\backup-private.ps1` en un destino fuera del repositorio, nunca en GitHub.
-- Mantener el README útil para terceros (clon limpio sin Pianoteq → «Sonido básico») y la licencia MIT/avisos de terceros en `LICENSE`.
+- Mantener el README útil para terceros (clon limpio sin Pianoteq → «Sonido básico») y la licencia MIT (`LICENSE` sin añadidos para que GitHub la detecte; avisos de terceros en `THIRD_PARTY_NOTICES.md`).
+- Push en este equipo: `origin` hace fetch por HTTPS público y push por SSH (`git@github-oido:Tallulah88/oido.git`), alias de `~\.ssh\config` con la deploy key `~\.ssh\oido_deploy_ed25519` (escritura solo sobre este repositorio). `ssh -T github-oido` debe responder «Hi Tallulah88/oido!». Identidad de commits local al repositorio: «Oido local <oido@localhost>». En otro equipo: clonar por HTTPS y crear una nueva deploy key en Settings → Deploy keys.
 
 ## Contexto técnico
 

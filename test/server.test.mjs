@@ -149,7 +149,13 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     assert.equal((await fetch(url + '/%zz')).status, 400);
     assert.match((await fetch(url + '/')).headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
     stage = 'IR validation';
-    const ir = fs.readFileSync(path.join(root, 'public', 'ir', 'clp825.wav'));
+    // Synthetic impulse: the real public/ir files are private and absent from a fresh clone.
+    const ir = Buffer.alloc(44 + 4800 * 2);
+    ir.write('RIFF', 0); ir.writeUInt32LE(ir.length - 8, 4); ir.write('WAVEfmt ', 8);
+    ir.writeUInt32LE(16, 16); ir.writeUInt16LE(1, 20); ir.writeUInt16LE(1, 22);
+    ir.writeUInt32LE(48000, 24); ir.writeUInt32LE(96000, 28); ir.writeUInt16LE(2, 32); ir.writeUInt16LE(16, 34);
+    ir.write('data', 36); ir.writeUInt32LE(4800 * 2, 40);
+    for (let i = 0; i < 4800; i++) ir.writeInt16LE(Math.round(16000 * Math.exp(-i / 400) * (i % 2 ? -1 : 1)), 44 + 2 * i);
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 200);
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 409);
     assert.equal((await fetch(url + '/api/ir?name=broken.wav', { method: 'POST', body: 'RIFF0000WAVE' })).status, 400);

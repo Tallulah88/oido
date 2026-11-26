@@ -134,7 +134,7 @@ npm test
 python test\e2e.py
 ```
 
-`npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado.
+`npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado. En un clon limpio `npm test` funciona sin archivos privados; el E2E y `test\live-integration.py` necesitan además las muestras de `public\samples` y la IR `public\ir\clp825.wav` (privadas, ver más abajo).
 
 ```powershell
 # Introduce defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
@@ -169,7 +169,7 @@ La lógica musical, el modelo de datos, la persistencia y la programación MIDI 
 
 ## Licencia
 
-El código propio de Oído se publica bajo la [licencia MIT](LICENSE). Bravura conserva su licencia SIL OFL 1.1. Pianoteq es software propietario de Modartt y **no** se incluye: tampoco sus muestras renderizadas, presets, preferencias ni estados. Las dependencias opcionales de Python (`pedalboard`, GPL-3.0; `sounddevice`, `soundfile`, `numpy`) se instalan desde PyPI y no se redistribuyen.
+El código propio de Oído se publica bajo la [licencia MIT](LICENSE). Bravura conserva su licencia SIL OFL 1.1. Pianoteq es software propietario de Modartt y **no** se incluye: tampoco sus muestras renderizadas, presets, preferencias ni estados. Las dependencias opcionales de Python (`pedalboard`, GPL-3.0; `sounddevice`, `soundfile`, `numpy`) se instalan desde PyPI y no se redistribuyen. Detalle en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Copia externa y recuperación
 
