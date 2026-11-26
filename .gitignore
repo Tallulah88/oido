@@ -1,0 +1,9 @@
+data/
+test/out/
+__pycache__/
+node_modules/
+public/samples/
+public/ir/
+*.prefs
+*.prefs.bak
+*.log
