@@ -15,10 +15,7 @@
       <span id="pill-midi" class="pill" title="Piano MIDI">🎹 <span>…</span></span>
       <button id="pill-sound" class="pill" title="Sonido">🔊 <span>…</span></button>
     </div>
-    <div class="seg" id="out-switch" role="radiogroup" aria-label="Dónde escuchar">
-      <button role="radio" data-output="pc" title="Auriculares o altavoces del PC (Pianoteq en vivo)">🎧 Auriculares</button>
-      <button role="radio" data-output="piano" title="Altavoces del piano digital (su salida de audio USB), con su propia corrección">🎹 Altavoces del piano</button>
-    </div>
+    <select id="out-profile" class="out-profile hidden" aria-label="Perfil de salida de audio" title="Perfil de salida de audio (se configuran en Ajustes)"></select>
     <nav>
       <button id="btn-panic" title="Silenciar todas las notas" aria-label="Silenciar todas las notas">■</button>
       <button data-go="stats" title="Estadísticas" aria-label="Estadísticas">📈</button>
@@ -87,37 +84,33 @@
         <h2>Ajustes</h2>
         <form id="settings-form" class="settings">
           <fieldset><legend>Sonido</legend>
-            <label>Escuchar por
-              <select name="output">
-                <option value="pc">Auriculares / altavoces del PC</option>
-                <option value="piano">Altavoces del piano (sonido de Oído, con corrección opcional)</option>
-                <option value="piano-internal">Altavoces del piano (su propio sonido, por MIDI)</option>
-              </select></label>
-            <label>Piano MIDI <select name="midiIn" id="sel-midi"></select></label>
+            <label>Perfil de salida
+              <span><select id="sel-profile" aria-label="Perfil de salida"></select>
+              <button type="button" id="btn-profile-new" title="Crear un perfil para otra salida (auriculares, interfaz, altavoces, instrumento…)">Nuevo</button>
+              <button type="button" id="btn-profile-dup" title="Crear una copia de este perfil">Duplicar</button>
+              <button type="button" id="btn-profile-del" title="Eliminar este perfil">✕</button></span></label>
             <div class="mode-live" id="audio-profile">
-              <p class="small" id="profile-title"></p>
+              <label>Nombre <input type="text" data-prof="name" id="txt-profile-name" maxlength="40" required></label>
               <label>Motor <select data-prof="engine" id="sel-engine"></select></label>
-              <label>Controlador y salida
-                <span><select data-prof="route" id="sel-route"></select>
-                <button type="button" id="btn-detect" title="Prueba en silencio cada controlador plausible y elige el de menor latencia estable">Detectar</button></span></label>
-              <label>Búfer <select data-prof="block" id="sel-block"></select></label>
-              <label>Frecuencia de muestreo <select data-prof="rate" id="sel-rate"><option value="44100">44,1 kHz</option><option value="48000">48 kHz</option></select></label>
-              <label>Corrección acústica
-                <span><select data-prof="correction" id="sel-ir"></select>
-                <button type="button" id="btn-ir-add">Añadir…</button>
-                <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista">✕</button></span></label>
-              <input type="file" id="file-ir" accept=".wav,audio/wav" hidden>
-              <label>Volumen del motor en vivo <input type="range" data-prof="gain" id="rng-gain" min="0" max="1" step="0.01"></label>
+              <div class="audio-only">
+                <label>Controlador y salida
+                  <span><select data-prof="route" id="sel-route"></select>
+                  <button type="button" id="btn-detect" title="Prueba en silencio cada controlador plausible para esta salida y elige el de menor latencia estable">Detectar</button></span></label>
+                <label>Búfer <select data-prof="block" id="sel-block"></select></label>
+                <label>Frecuencia de muestreo <select data-prof="rate" id="sel-rate"><option value="44100">44,1 kHz</option><option value="48000">48 kHz</option></select></label>
+                <label>Corrección acústica
+                  <span><select data-prof="correction" id="sel-ir"></select>
+                  <button type="button" id="btn-ir-add">Añadir…</button>
+                  <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista">✕</button></span></label>
+                <input type="file" id="file-ir" accept=".wav,audio/wav" hidden>
+                <label>Ganancia de salida
+                  <span><input type="range" data-prof="gainDb" id="rng-gain" min="-40" max="12" step="0.5"> <output id="gain-value" for="rng-gain"></output></span></label>
+              </div>
+              <label class="check monitor-row"><input type="checkbox" data-prof="monitor" id="chk-monitor"> <span>Oír lo que toco en el instrumento con este sonido (si el instrumento también suena, baja su volumen o pon <i>Local Control</i> en Off)</span></label>
               <p class="muted small" id="profile-info" role="status"></p>
             </div>
-            <div class="mode-pc">
-              <label class="check"><input type="checkbox" name="monitor"> Oír por aquí lo que toco en el piano (con el volumen del piano al mínimo)</label>
-            </div>
-            <div class="mode-piano">
-              <label class="check"><input type="checkbox" name="monitorPiano"> <span>Oír lo que toco con este mismo sonido (pon <i>Local Control</i> en Off en el piano para no oír dos pianos)</span></label>
-            </div>
+            <label>Instrumento MIDI <select name="midiIn" id="sel-midi"></select></label>
             <label class="check"><input type="checkbox" name="strictLatency"> Modo de baja latencia: si el motor en vivo falla, no monitorizar lo que toco con un motor más lento (avisa en rojo)</label>
-            <label>Volumen de las muestras <input type="range" name="volume" min="0" max="1" step="0.05"></label>
           </fieldset>
           <fieldset><legend>Notas en una tonalidad</legend>
             <label>Tonalidad

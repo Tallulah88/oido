@@ -25,11 +25,11 @@ test('a page closing while PUT is in flight retains a dirty browser copy until a
   };
   try {
     const store = new ProgressStore(); await store.load();
-    store.data.settings.volume = 0.23;
+    store.data.settings.sessionLength = 23;
     const saving = store.save(true);
     store.cache();
     assert.equal(JSON.parse(cache).dirty, true);
-    assert.equal(JSON.parse(cache).data.settings.volume, 0.23);
+    assert.equal(JSON.parse(cache).data.settings.sessionLength, 23);
     release(); await saving;
     assert.equal(JSON.parse(cache).dirty, false);
     assert.equal(JSON.parse(cache).revision, 'saved');
@@ -39,13 +39,13 @@ test('a page closing while PUT is in flight retains a dirty browser copy until a
 test('a conflicted draft stays blocked after an offline reload even when its cached token matches the server', async () => {
   const oldFetch = globalThis.fetch, oldStorage = globalThis.localStorage;
   let puts = 0;
-  const data = normalizeProgress({ settings: { volume: 0.91 } });
+  const data = normalizeProgress({ settings: { sessionLength: 91 } });
   globalThis.localStorage = { getItem: () => JSON.stringify({ data, revision: 'remote-new', dirty: true, conflict: true }), setItem() {} };
   globalThis.fetch = async () => { throw new Error('offline'); };
   try {
     const store = new ProgressStore(); await store.load();
     assert.equal(store.conflict, true);
-    assert.equal(store.data.settings.volume, 0.91);
+    assert.equal(store.data.settings.sessionLength, 91);
     globalThis.fetch = async () => { puts++; return new Response('{"revision":"overwritten"}'); };
     await store.flush();
     assert.equal(puts, 0); assert.ok(store.pending);
@@ -61,19 +61,19 @@ test('a stale window cannot replace another window’s offline draft, even when 
     const first = new ProgressStore(), stale = new ProgressStore();
     await Promise.all([first.load(), stale.load()]);
     globalThis.fetch = async () => { throw new Error('offline'); };
-    first.data.settings.volume = 0.21;
+    first.data.settings.sessionLength = 21;
     await first.save(true);
     const firstDraft = cache;
     assert.equal(JSON.parse(firstDraft).dirty, true);
     assert.equal(stale.cache(), false);
     assert.equal(cache, firstDraft);
-    stale.data.settings.volume = 0.88;
+    stale.data.settings.sessionLength = 88;
     await stale.save(true);
     assert.equal(cache, firstDraft);
     assert.match(stale.status, /Otra ventana.*no tienen copia local.*exporta/);
-    assert.equal(stale.data.settings.volume, 0.88);
+    assert.equal(stale.data.settings.sessionLength, 88);
     const restored = new ProgressStore(); await restored.load();
-    assert.equal(restored.data.settings.volume, 0.21);
+    assert.equal(restored.data.settings.sessionLength, 21);
     assert.ok(restored.pending);
   } finally { globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; }
 });
@@ -86,13 +86,13 @@ test('an offline quota error does not claim safety and a damaged cache can be re
   globalThis.fetch = async () => { throw new Error('offline'); };
   try {
     const store = new ProgressStore(); await store.load();
-    store.data.settings.volume = 0.27;
+    store.data.settings.sessionLength = 27;
     await store.save(true);
     assert.match(store.status, /No hay una copia local actualizada.*exporta/);
     assert.ok(store.pending);
     quota = false; cache = 'incomplete JSON';
     await store.flush();
-    assert.equal(JSON.parse(cache).data.settings.volume, 0.27);
+    assert.equal(JSON.parse(cache).data.settings.sessionLength, 27);
     assert.match(store.status, /La copia local está pendiente de guardar/);
     globalThis.fetch = async () => new Response('{"revision":"ack"}');
     await store.flush();
@@ -104,7 +104,7 @@ test('an offline quota error does not claim safety and a damaged cache can be re
 test('a future schema is refused without renaming, normalizing away or overwriting its progress', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-future-'));
   try {
-    const text = '{"version":5,"newSkill":{"valuable":"untouched"}}';
+    const text = '{"version":6,"newSkill":{"valuable":"untouched"}}';
     fs.writeFileSync(path.join(dir, 'progress.json'), text);
     assert.throws(() => new ProgressFiles(dir), /versión más nueva/);
     assert.equal(fs.readFileSync(path.join(dir, 'progress.json'), 'utf8'), text);
@@ -121,7 +121,7 @@ test('a failed atomic replacement leaves the acknowledged file and revision inta
     files.save({}, '0');
     const before = fs.readFileSync(files.file), revision = files.revision;
     fs.renameSync = () => { const e = new Error('Injected sharing violation'); e.code = 'EPERM'; throw e; };
-    assert.throws(() => files.save({ settings: { volume: 0.2 } }, revision), /sharing violation/);
+    assert.throws(() => files.save({ settings: { sessionLength: 20 } }, revision), /sharing violation/);
     assert.deepEqual(fs.readFileSync(files.file), before);
     assert.equal(files.revision, revision);
     assert.ok(!fs.readdirSync(dir).some((name) => name.endsWith('.tmp')));

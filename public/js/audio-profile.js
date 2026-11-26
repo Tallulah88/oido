@@ -3,19 +3,33 @@
 
 export const BLOCKS = [0, 32, 64, 128, 256, 512];
 export const RATES = [44100, 48000];
-export const ENGINES = { pc: ['live', 'standalone', 'samples'], piano: ['live', 'samples'] };
+/**
+ * live: Pianoteq VST hosted natively (lowest latency) · standalone: the Pianoteq application with its own audio setup ·
+ * samples: recorded notes in the browser (no Pianoteq needed) · midi: the notes are sent to a MIDI instrument's own sound.
+ */
+export const ENGINES = ['live', 'standalone', 'samples', 'midi'];
+/** Output gain in dB, applied after the acoustic correction (live host and browser samples alike). */
+export const GAIN_DB = { min: -40, max: 12, step: 0.5 };
+export const MAX_PROFILES = 8;
 export const PROFILE_DEFAULTS = {
-  pc: { engine: 'live', api: '', device: '', block: 64, rate: 44100, exclusive: false, correction: '', gain: 1 },
-  piano: { engine: 'live', api: '', device: '', block: 64, rate: 44100, exclusive: false, correction: '', gain: 0.12 },
+  id: 'main', name: 'Salida principal', engine: 'live', api: '', device: '', block: 64, rate: 44100, exclusive: false,
+  correction: '', gainDb: 0, monitor: true,
 };
 const bounded = (v, lo, hi, fallback) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export const CORRECTION = /^(?:|(?:ir|user-ir)\/[^/\\]+\.wav)$/i;
+export const PROFILE_ID = /^[a-z0-9-]{1,24}$/;
+export const dbToGain = (db) => 10 ** (db / 20);
+export const gainToDb = (gain) => gain > 0 ? 20 * Math.log10(gain) : GAIN_DB.min;
+export const formatDb = (db) => `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1).replace('.', ',')} dB`;
 
-export function normalizeProfile(raw, target) {
-  const d = PROFILE_DEFAULTS[target];
+/** One output profile: what sounds (engine), where (driver and device), how (buffer, rate, correction, gain). */
+export function normalizeProfile(raw, fallbackId = PROFILE_DEFAULTS.id) {
+  const d = PROFILE_DEFAULTS;
   const p = { ...d, ...(object(raw) ? raw : {}) };
-  if (!ENGINES[target].includes(p.engine)) p.engine = d.engine;
+  p.id = typeof p.id === 'string' && PROFILE_ID.test(p.id) ? p.id : fallbackId;
+  p.name = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : d.name;
+  if (!ENGINES.includes(p.engine)) p.engine = d.engine;
   if (!['', 'asio', 'wasapi'].includes(p.api)) p.api = '';
   p.device = typeof p.device === 'string' ? p.device.slice(0, 200) : '';
   if (!p.device) p.api = '';
@@ -24,14 +38,19 @@ export function normalizeProfile(raw, target) {
   p.exclusive = p.exclusive === true && p.api === 'wasapi';
   if (p.exclusive) p.block = 0; // fixed-size exclusive callbacks failed clock pacing on real hardware
   if (typeof p.correction !== 'string' || !CORRECTION.test(p.correction)) p.correction = d.correction;
-  p.gain = Math.round(bounded(p.gain, 0, MAX_GAIN[target], d.gain) * 1000) / 1000;
+  p.gainDb = Math.round(bounded(p.gainDb, GAIN_DB.min, GAIN_DB.max, d.gainDb) * 2) / 2;
+  if (typeof p.monitor !== 'boolean') p.monitor = d.monitor;
   return Object.fromEntries(Object.keys(d).map((k) => [k, p[k]]));
 }
 
-/** Linear output gain caps: the piano's own amplifier is far louder than headphone levels. */
-export const MAX_GAIN = { pc: 1, piano: 0.2 };
-/** Sample-peak safety ceiling applied after gain inside the host. */
-export const CEILING = { pc: 1, piano: 0.25 };
+/** A non-empty list of uniquely identified profiles and a valid active id. */
+export function normalizeProfiles(list, active) {
+  const seen = new Set();
+  const profiles = (Array.isArray(list) ? list : []).slice(0, MAX_PROFILES).map((raw, i) => normalizeProfile(raw, `p${i + 1}`))
+    .map((p) => { let id = p.id; for (let i = 2; seen.has(id); i++) id = `${p.id.slice(0, 20)}-${i}`; seen.add(id); return { ...p, id }; });
+  if (!profiles.length) profiles.push(normalizeProfile({}));
+  return { profiles, profile: profiles.some((p) => p.id === active) ? active : profiles[0].id };
+}
 
 /** Words that identify hardware, without generic audio vocabulary. */
 const GENERIC = new Set(['audio', 'device', 'devices', 'usb', 'asio', 'driver', 'speakers', 'speaker', 'line', 'output', 'out', 'the',
@@ -45,22 +64,24 @@ const shares = (a, b) => [...tokens(a)].some((w) => tokens(b).has(w));
 const WRAPPER = /asio4all|flexasio|asio2wasapi|asio ?link|voicemeeter|realtek asio|generic low latency/i;
 
 /**
- * Ordered candidate configurations for a target.
- * pc: the system default output, its matching ASIO driver, then shared WASAPI (never exclusive by default: it would
- *     silence every other application while practising).
- * piano: the endpoint named like the MIDI instrument (hints), its ASIO driver if any, exclusive and shared WASAPI.
+ * Ordered candidate configurations for one physical output: the profile's device (any driver name that identifies it),
+ * or the system default output when the profile has none. ASIO drivers named like that device — or like the MIDI
+ * instrument when the output belongs to the instrument itself (hints) — come first. Exclusive WASAPI is only tried for
+ * a dedicated device, never for the system default output, where it would silence every other application.
  */
-export function candidates(devices, target, hints = []) {
+export function candidates(devices, { device = '', hints = [] } = {}) {
   const wasapi = devices.filter((d) => d.api === 'wasapi');
-  const endpoint = target === 'pc'
-    ? wasapi.find((d) => d.isDefault) ?? wasapi[0]
-    : wasapi.find((d) => hints.some((h) => shares(d.name, h)));
-  if (!endpoint) return [];
-  const names = [endpoint.name, ...hints];
+  const endpoint = device
+    ? wasapi.find((d) => d.name === device) ?? wasapi.find((d) => shares(d.name, device))
+    : wasapi.find((d) => d.isDefault) ?? wasapi[0];
+  const asioOnly = devices.find((d) => d.api === 'asio' && d.name === device && !WRAPPER.test(d.name));
+  if (!endpoint) return asioOnly ? [{ api: 'asio', device: asioOnly.name, block: 64, exclusive: false }] : [];
+  const related = hints.filter((h) => shares(endpoint.name, h));
+  const names = [endpoint.name, device, ...(related.length ? hints : [])].filter(Boolean);
   const asio = devices.filter((d) => d.api === 'asio' && !WRAPPER.test(d.name) && names.some((n) => shares(d.name, n)));
   return [
     ...asio.map((d) => ({ api: 'asio', device: d.name, block: 64, exclusive: false })),
-    ...(target === 'piano' ? [{ api: 'wasapi', device: endpoint.name, block: 0, exclusive: true }] : []),
+    ...(endpoint.isDefault ? [] : [{ api: 'wasapi', device: endpoint.name, block: 0, exclusive: true }]),
     { api: 'wasapi', device: endpoint.name, block: 0, exclusive: false },
   ];
 }
@@ -80,5 +101,5 @@ export function preferredRate(devices, profile) {
   return RATES.includes(d?.defaultRate) ? d.defaultRate : 44100;
 }
 
-export const describe = (p) => !p.device ? 'detección automática'
+export const describe = (p) => p.engine === 'midi' ? 'instrumento MIDI' : !p.device ? 'detección automática'
   : `${p.api === 'asio' ? 'ASIO' : p.exclusive ? 'WASAPI exclusivo' : 'WASAPI compartido'} · ${p.device}`;

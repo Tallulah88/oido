@@ -7,7 +7,7 @@ import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio
 import { Midi } from './midi.js';
 import { Keyboard, computerKeyToMidi } from './keyboard.js';
 import { DEFAULTS } from './model.js';
-import { BLOCKS, ENGINES, MAX_GAIN, normalizeProfile, matchPort, tokens, describe } from './audio-profile.js';
+import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, normalizeProfile, matchPort, tokens, describe, formatDb } from './audio-profile.js';
 import { ProgressStore } from './store.js';
 
 const $ = (s) => document.querySelector(s);
@@ -27,6 +27,10 @@ const itemShown = (st) => {
 const notice = (id, message) => { const el = $(id); el.textContent = message; el.classList.toggle('hidden', !message); };
 const store = new ProgressStore((message) => notice('#save-notice', message));
 const S = () => store.data.settings;
+/** The active audio output profile (model.js guarantees at least one and a valid id). */
+const active = () => S().profiles.find((p) => p.id === S().profile) ?? S().profiles[0];
+/** Replace a stored profile by id; false when it no longer exists (deleted or reloaded meanwhile). */
+const setProfile = (p) => { const list = S().profiles, i = list.findIndex((x) => x.id === p.id); if (i < 0) return false; list[i] = normalizeProfile(p, p.id); return true; };
 
 // ───────────────────────── sound ─────────────────────────
 const RETRY_MS = [2000, 5000, 10000, 30000];
@@ -44,14 +48,14 @@ const sound = {
   }),
   samples: null,
   samplesLoading: null,
-  clavinova: null, // MIDI-out engine: the instrument's own sound
+  instrument: null, // MIDI-out engine: a MIDI instrument's own sound
   current: null,
   name: '',
-  target: 'pc', // where the current engine sounds: 'pc' | 'piano' | 'piano-internal'
+  profileId: '', // the profile the current engine was chosen for
   problem: '', // why the chosen output could not be used (shown under the pill)
   failure: '', failures: 0, retryAt: 0, retryTimer: null,
   degraded: false, // the low-latency engine is wanted and installed but is not the one sounding
-  nativePorts: { pc: [], piano: [] },
+  nativePorts: [],
   irs: [], // available speaker corrections [{url, name, builtin}]
   async loadIrs() {
     try {
@@ -63,7 +67,7 @@ const sound = {
   loadSamples() {
     if (!this.samplesLoading) {
       this.samples ??= new SampleEngine();
-      this.samples.volume = S().volume;
+      this.samples.gainDb = active().gainDb;
       this.samples.loaded = this.samples.buffers.size;
       this.samplesLoading = this.samples.load([...Array(49)].map((_, i) => 36 + i), () => updatePills()).catch((e) => {
         this.samplesLoading = null; notice('#sound-notice', `No se pudo cargar el sonido: ${e.message}`); throw e;
@@ -82,13 +86,17 @@ const sound = {
     this.outputs = devs.filter((d) => d.kind === 'audiooutput' && d.label && !['default', 'communications'].includes(d.deviceId));
     return this.outputs;
   },
-  /** Browser output for the piano fallback: the profile's device by name, else the one named like the MIDI instrument. */
-  pianoDevice() {
-    const p = S().audio.piano;
-    const exact = this.outputs.find((o) => p.device && o.label === p.device);
+  /**
+   * Browser output for a profile's device: the same label, else the only one sharing its significant words (driver
+   * names differ between ASIO, WASAPI and the browser). Null for the system default output.
+   */
+  browserDevice(p = active()) {
+    if (!p.device) return null;
+    const exact = this.outputs.find((o) => o.label === p.device);
     if (exact) return exact;
-    const wanted = [p.device, ...midi.hints].filter(Boolean).map((n) => tokens(n));
-    return this.outputs.find((o) => [...tokens(o.label)].some((w) => wanted.some((set) => set.has(w))));
+    const wanted = tokens(p.device);
+    const similar = this.outputs.filter((o) => [...tokens(o.label)].some((w) => wanted.has(w)));
+    return similar.length === 1 ? similar[0] : similar.find((o) => /^(altavoces|speakers|line|línea)/i.test(o.label)) ?? similar[0];
   },
   choose() {
     const previous = this.choosing ?? Promise.resolve();
@@ -99,13 +107,13 @@ const sound = {
     this.choosing = next;
     return next;
   },
-  async select(engine, name, target) {
-    if (this.current !== engine || this.name !== name || this.target !== target) {
+  async select(engine, name, profileId = active().id) {
+    if (this.current !== engine || this.name !== name || this.profileId !== profileId) {
       this.playGeneration = (this.playGeneration ?? 0) + 1;
       try { await this.current?.stopAll(true); }
       catch (error) { notice('#sound-notice', `El motor anterior no pudo detenerse: ${error.message}`); }
     }
-    this.current = engine; this.name = name; this.target = target;
+    this.current = engine; this.name = name; this.profileId = profileId;
   },
   /** A failed low-latency attempt waits 2, 5, 10 and then 30 s before the next automatic try. */
   fail(message) {
@@ -125,46 +133,39 @@ const sound = {
   },
   /** Whether a better engine may be ready now (checked between questions). */
   upgradeDue() {
-    const p = S().audio[S().output === 'piano' ? 'piano' : 'pc'];
-    if (S().output === 'piano-internal' || this.current === this.direct) return false;
+    const p = active();
+    if (p.engine === 'midi' || this.current === this.direct) return false;
     if (p.engine === 'live' && this.failures) return Date.now() >= this.retryAt;
     return p.engine === 'standalone' && this.current !== this.pianoteq && this.pianoteq.ready;
   },
-  /** Host-side MIDI input for this target: the host reads the instrument directly, without the browser relay. */
-  routing(target) {
-    const s = S();
-    const on = target === 'piano' ? s.monitorPiano : s.monitor;
+  /** Host-side MIDI input for a profile: the host reads the instrument directly, without the browser relay. */
+  routing(p = active()) {
     const web = midi.inputs[0]?.name;
     if (web) {
       const port = matchPort(web, this.direct.info.midiPorts);
-      this.nativePorts[target] = port ? [port] : [];
+      this.nativePorts = port ? [port] : [];
     }
-    return { inputs: on ? this.nativePorts[target] : [], ignoreCC: s.pedalControls ? [66, 67] : [] };
+    return { inputs: p.monitor ? this.nativePorts : [], ignoreCC: S().pedalControls ? [66, 67] : [] };
   },
-  routingKey(target) { return JSON.stringify(this.routing(target)); },
-  label(target) {
-    const p = S().audio[target];
-    return target === 'piano' ? (midi.deviceName || p.device || 'Altavoces del piano') : (p.device || 'PC');
-  },
-  async startLive(target) {
-    let p = S().audio[target];
+  routingKey(p) { return JSON.stringify(this.routing(p)); },
+  async startLive(p) {
     if (Date.now() < this.retryAt) return false;
     await this.direct.refresh();
     if (this.direct.info.available === false) return false;
     try {
       if (!p.device) {
-        if (target === 'piano' && !midi.hints.length) throw new Error('enciende el piano para encontrar su salida de audio, o elígela en Ajustes');
-        const found = await this.direct.detect(target, midi.hints, p);
-        this.detection = found;
+        const found = await this.direct.detect(midi.hints, p);
+        this.detection = { ...found, profileId: p.id };
         if (!found.best) throw new Error(found.results.length ? 'ninguna salida funcionó sin cortes; elige otra en Ajustes' : 'no encuentro una salida adecuada; elígela en Ajustes');
         const { api, device, block, exclusive, rate } = found.best;
-        p = S().audio[target] = normalizeProfile({ ...p, api, device, block, exclusive, rate: rate ?? p.rate }, target);
+        p = normalizeProfile({ ...p, api, device, block, exclusive, rate: rate ?? p.rate }, p.id);
+        if (!setProfile(p)) return false;
         store.save();
         await this.direct.refresh();
       }
-      await this.direct.configure({ target, profile: p, midi: this.routing(target) });
+      await this.direct.configure({ profile: p, midi: this.routing(p) });
       this.succeeded();
-      await this.select(this.direct, this.label(target), target);
+      await this.select(this.direct, p.name, p.id);
       return true;
     } catch (error) {
       this.fail(error.message);
@@ -179,55 +180,49 @@ const sound = {
       : 'Suena con muestras, con más latencia.'} Reintento automático en ${seconds} s; pulsa el indicador de sonido para reintentar ya.`;
   },
   async _choose() {
-    const s = S();
+    const p = active();
     this.problem = ''; this.degraded = false;
-    if (s.output === 'piano-internal') {
+    if (p.engine === 'midi') {
       await this.direct.deactivate().catch(() => {});
-      const out = midi.findOutput();
+      const out = midi.findOutput(S().midiIn || undefined);
       if (out) {
-        if (this.clavinova?.output !== out) this.clavinova = new MidiOutEngine(out);
-        await this.select(this.clavinova, midi.deviceName || 'Piano', 'piano-internal'); return;
+        if (this.instrument?.output !== out) this.instrument = new MidiOutEngine(out);
+        await this.select(this.instrument, p.name, p.id); return;
       }
-      this.problem = 'El piano no está conectado por MIDI: suena por el PC hasta que lo enciendas.';
+      this.problem = 'El instrumento MIDI no está conectado: suena con muestras por la salida predeterminada hasta que lo enciendas.';
     }
-    const target = s.output === 'piano' ? 'piano' : 'pc';
-    const p = s.audio[target];
     if (p.engine === 'live') {
-      if (await this.startLive(target)) return;
+      if (await this.startLive(p)) return;
       if (this.direct.info.available !== false) { this.degraded = true; this.problem = this.liveProblem(); }
     }
     await this.direct.deactivate().catch(() => {});
-    if (target === 'piano') {
+    // Browser fallback (or the samples engine itself): the profile's device and correction when the browser can reach
+    // that device; never a correction designed for one device applied to another.
+    let sink = null;
+    if (p.engine !== 'midi' && p.device) {
       await this.listOutputs(false).catch((e) => { this.problem ||= `No se pudieron consultar las salidas (${e.message}).`; });
-      const dev = this.pianoDevice();
-      if (dev) {
-        await this.loadSamples();
-        try {
-          await this.samples.setSink(dev.deviceId);
-          try { await this.samples.setCorrection(p.correction); }
-          catch (e) { this.problem ||= `No se pudo cargar la corrección (${e.message}); suena sin corregir.`; await this.samples.setCorrection(''); }
-          await this.select(this.samples, this.label('piano'), 'piano'); return;
-        } catch (e) { this.problem ||= `No se pudo usar la salida "${dev.label}" (${e.name}).`; }
-      } else this.problem ||= 'No encuentro la salida de audio del piano (¿está apagado o deshabilitado en Windows?). Suena por el PC mientras tanto.';
+      sink = this.browserDevice(p);
+      if (!sink) this.problem ||= `No encuentro «${p.device}» (¿está apagado o deshabilitado en Windows?). Suena por la salida predeterminada mientras tanto.`;
     }
-    // PC / headphones: default system output with the headphone profile's own correction (normally none)
-    if (this.samples) {
-      await this.samples.setSink('');
-      try { await this.samples.setCorrection(s.audio.pc.correction); }
+    const correction = p.engine === 'midi' || (p.device && !sink) ? '' : p.correction;
+    if (this.samples || p.engine !== 'standalone') {
+      await this.loadSamples();
+      try { await this.samples.setSink(sink?.deviceId ?? ''); }
+      catch (e) { this.problem ||= `No se pudo usar la salida «${sink.label}» (${e.name}).`; sink = null; await this.samples.setSink(''); }
+      try { await this.samples.setCorrection(sink || !p.device ? correction : ''); }
       catch (e) { this.problem ||= `No se pudo cargar la corrección (${e.message}); suena sin corregir.`; await this.samples.setCorrection(''); }
+      this.samples.gainDb = p.engine === 'midi' ? 0 : p.gainDb;
     }
-    const pc = s.audio.pc;
-    if (target === 'pc' && (pc.engine === 'standalone' || (pc.engine === 'live' && this.direct.info.available === false))) {
+    // The standalone application plays through its own audio settings: only offered when no correction is expected.
+    if (!p.correction && (p.engine === 'standalone' || (p.engine === 'live' && this.direct.info.available === false))) {
       await this.pianoteq.refresh();
       if (!this.pianoteq.ready) await this.pianoteq.activate().catch(() => {});
-      if (this.pianoteq.ready) { await this.select(this.pianoteq, 'Pianoteq', 'pc'); return; }
+      if (this.pianoteq.ready) { await this.select(this.pianoteq, 'Pianoteq', p.id); return; }
     }
     await this.loadSamples();
     if (this.samples.synthetic && !this.problem) this.problem = 'No hay muestras de Pianoteq instaladas: suena un piano sintético básico. Consulta el README para obtener un sonido realista.';
-    await this.select(this.samples, this.samples.synthetic ? 'Sonido básico' : 'Muestras', 'pc');
+    await this.select(this.samples, this.samples.synthetic ? 'Sonido básico' : p.engine === 'samples' ? p.name : 'Muestras', p.id);
   },
-  /** Effective output right now: 'pc' | 'piano' | 'piano-internal'. */
-  get where() { return this.current ? this.target : 'pc'; },
   async play(events) {
     if (!this.current) throw new Error('No hay un motor de sonido preparado');
     const generation = this.playGeneration = (this.playGeneration ?? 0) + 1;
@@ -248,8 +243,7 @@ const sound = {
   },
   /** Monitoring: what is played on the piano also sounds through the app's engine. */
   live(bytes) {
-    const on = this.where === 'piano' ? S().monitorPiano : this.where === 'pc' && S().monitor;
-    if (!on || !this.current?.live) return;
+    if (!active().monitor || this.current === this.instrument || !this.current?.live) return;
     if (S().pedalControls && (bytes[0] & 0xf0) === 0xb0 && [66, 67].includes(bytes[1])) return;
     if (this.current === this.direct && this.direct.nativeMidi) return; // the host already reads the instrument
     if (this.degraded && S().strictLatency) return;
@@ -278,7 +272,7 @@ function updatePills() {
       : '<b>Este navegador no soporta Web MIDI.</b> Usa Microsoft Edge o Google Chrome.';
   }
   let txt = sound.name || 'Preparando sonido…', cls = 'ok', title = 'Sonido';
-  const target = S().output === 'piano' ? 'piano' : 'pc';
+  const profile = active();
   if (!sound.current) cls = 'warn';
   else if (sound.current === sound.pianoteq) txt = `Pianoteq (aplicación) · ${sound.pianoteq.info.bufferMs ? `búfer ${sound.pianoteq.info.bufferMs} ms` : 'latencia de su ajuste de audio'}`;
   else if (sound.current === sound.direct) {
@@ -286,23 +280,28 @@ function updatePills() {
     const api = e.api === 'asio' ? 'ASIO' : e.exclusive ? 'WASAPI excl.' : 'WASAPI';
     const ms = Number.isFinite(e.reportedOutputLatencyMs) ? ` · ${e.reportedOutputLatencyMs.toFixed(1).replace('.', ',')} ms` : '';
     txt = `En vivo · ${api}${e.block ? ` ${e.block}` : ''}${ms}${e.correction ? ' · corregido' : ''}`;
-    title = `Pianoteq en vivo → ${e.device} (${api}, ${e.rate} Hz, búfer ${e.block || 'automático'}). Latencia de salida declarada por el controlador: ${e.reportedOutputLatencyMs?.toFixed(1)} ms; no es una medición acústica. Corrección: ${e.correction ? irLabel(S().audio[target].correction) : 'ninguna'}. Entrada MIDI ${sound.direct.nativeMidi ? 'leída directamente por el motor' : 'reenviada por el navegador'}.`;
+    title = `${profile.name}: Pianoteq en vivo → ${e.device} (${api}, ${e.rate} Hz, búfer ${e.block || 'automático'}). Latencia de salida declarada por el controlador: ${e.reportedOutputLatencyMs?.toFixed(1)} ms; no es una medición acústica. Corrección: ${e.correction ? irLabel(profile.correction) : 'ninguna'}. Ganancia: ${formatDb(profile.gainDb)}. Entrada MIDI ${sound.direct.nativeMidi ? 'leída directamente por el motor' : 'reenviada por el navegador'}.`;
   } else if (sound.current === sound.samples) {
     const s = sound.samples;
     if (!s.ready) txt = `Cargando sonido ${s.loaded}/${s.total || 88}`;
-    else if (sound.where === 'piano') txt = `Muestras · ${s.correction ? 'corrección: ' + irLabel(s.correction) : 'sin corrección'}`;
     else if (s.synthetic) { txt = 'Sonido básico'; cls = 'warn'; }
-    else txt = 'Muestras';
-  } else if (sound.current === sound.clavinova) txt = 'Sonido propio del piano';
+    else txt = `Muestras${s.correction ? ' · corregido' : ''}`;
+    title = `${profile.name}: muestras en el navegador → ${sound.browserDevice(profile)?.label || 'salida predeterminada'}. Corrección: ${s.correction ? irLabel(s.correction) : 'ninguna'}. Ganancia: ${formatDb(profile.gainDb)}.`;
+  } else if (sound.current === sound.instrument) { txt = 'Sonido del instrumento (MIDI)'; title = `${profile.name}: las notas suenan con el propio instrumento MIDI.`; }
   if (sound.problem) { cls = sound.degraded && S().strictLatency ? 'bad' : 'warn'; title = `${sound.problem}`; }
   notice('#sound-notice', sound.problem);
   ps.className = `pill ${cls}`;
   ps.querySelector('span').textContent = txt;
   ps.title = title;
-  document.querySelectorAll('#out-switch [data-output]').forEach((b) => {
-    const on = b.dataset.output === (S().output === 'pc' ? 'pc' : 'piano');
-    b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
-  });
+  renderProfileSwitch();
+}
+/** Quick output switch in the header: only worth the space when there is more than one profile. */
+function renderProfileSwitch() {
+  const sel = $('#out-profile'), list = S().profiles;
+  sel.classList.toggle('hidden', list.length < 2);
+  const html = list.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
+  if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
+  sel.value = S().profile;
 }
 const irLabel = (url) => (sound.irs.find((i) => i.url === url)?.name ?? decodeURIComponent(url.split('/').pop()).replace(/\.wav$/i, '')).replace(/ \(.*\)$/, '');
 
@@ -1059,8 +1058,8 @@ $('#btn-pause').onclick = () => trainer.pause();
 $('#btn-panic').onclick = () => { sound.stop(); if (trainer.active && trainer.phase !== 'paused') trainer.pause(); };
 $('#btn-reveal').onclick = () => (trainer.phase === 'confirm' ? (trainer.phase = 'resolving', trainer.afterCorrect()) : trainer.reveal());
 $('#pill-sound').onclick = async () => {
-  const p = S().audio[S().output === 'piano' ? 'piano' : 'pc'];
-  if (S().output === 'piano-internal') return;
+  const p = active();
+  if (p.engine === 'midi') { await applySound(); return; }
   if (p.engine === 'live') { sound.retryNow(); await applySound(); }
   else if (p.engine === 'standalone' && sound.current !== sound.pianoteq) { await sound.pianoteq.retry(); setTimeout(async () => { await sound.choose(); updatePills(); }, 4000); }
 };
@@ -1135,47 +1134,61 @@ function renderStats() {
 }
 
 // ───────────────────────── settings ─────────────────────────
-const audioTarget = () => (S().output === 'piano' ? 'piano' : 'pc');
 const routeValue = (p) => (p.device ? `${p.api === 'asio' ? 'asio' : p.exclusive ? 'wasapi-ex' : 'wasapi'}::${p.device}` : '');
 const ms = (v) => (Number.isFinite(v) ? `${v.toFixed(1).replace('.', ',')} ms` : '—');
-const ENGINE_LABELS = { live: 'Pianoteq en vivo (menor latencia)', standalone: 'Pianoteq como aplicación (su propio ajuste de audio)', samples: 'Muestras en el navegador (no necesita Pianoteq)' };
-function profileInfo(target, p) {
+const dbfs = (peak) => (peak > 0 ? `${(20 * Math.log10(peak)).toFixed(1).replace('.', ',')} dBFS` : '—');
+const ENGINE_LABELS = { live: 'Pianoteq en vivo (menor latencia)', standalone: 'Pianoteq como aplicación (su propio ajuste de audio)', samples: 'Muestras en el navegador (no necesita Pianoteq)', midi: 'Instrumento MIDI (su propio sonido)' };
+function profileInfo(p) {
   const esc = escapeHtml;
   const lines = [];
   const status = sound.direct.info;
+  const here = sound.profileId === p.id;
   if (p.engine === 'live' && status.available === false) {
-    lines.push(`El motor en vivo no está instalado o no puede arrancar (${esc(status.reason || 'desconocido')}). Consulta <code>tools/live-README.md</code>. Mientras tanto suena ${target === 'pc' ? 'Pianoteq como aplicación si existe, o' : ''} con muestras.`);
+    lines.push(`El motor en vivo no está instalado o no puede arrancar (${esc(status.reason || 'desconocido')}). Consulta <code>tools/live-README.md</code>. Mientras tanto suena con ${p.correction ? 'muestras' : 'Pianoteq como aplicación si existe, o con muestras'}.`);
   }
-  if (p.engine === 'live' && sound.current === sound.direct && sound.where === target) {
-    const e = status.info?.effective ?? {}, m = status.info?.midiInput ?? {};
+  if (p.engine === 'live' && sound.current === sound.direct && here) {
+    const info = status.info ?? {}, e = info.effective ?? {}, m = info.midiInput ?? {};
     const req = status.requested;
     lines.push(`<b>Solicitado:</b> ${esc(describe(p))} · búfer ${p.block || 'automático'} · ${p.rate} Hz${req && req.rate !== p.rate ? ` (se usa ${req.rate} Hz, la frecuencia del mezclador de Windows)` : ''}.`);
-    lines.push(`<b>Efectivo:</b> ${e.api === 'asio' ? 'ASIO' : e.exclusive ? 'WASAPI exclusivo' : 'WASAPI compartido'} · ${esc(e.device ?? '?')} · búfer ${e.block || 'automático'}${e.blockMs ? ` (${ms(e.blockMs)})` : ''} · ${e.rate} Hz · latencia de salida declarada por el controlador ${ms(e.reportedOutputLatencyMs)} · corrección ${e.correction ? esc(irLabel(p.correction)) : 'ninguna'}.`);
-    lines.push(m.native ? `<b>MIDI:</b> ${m.open?.length ? `el motor lee directamente ${esc(m.open.join(', '))}` : `esperando ${esc((m.missing ?? []).join(', ') || 'el piano')}`}${Object.keys(m.dropped ?? {}).length ? ` · ignorados: ${esc(Object.entries(m.dropped).map(([k, v]) => `${k} ${v}`).join(', '))}` : ''}.`
-      : '<b>MIDI:</b> reenviado por el navegador (activa «Oír lo que toco» para que el motor lea el piano directamente, con menos latencia).');
+    lines.push(`<b>Efectivo:</b> ${e.api === 'asio' ? 'ASIO' : e.exclusive ? 'WASAPI exclusivo' : 'WASAPI compartido'} · ${esc(e.device ?? '?')} · búfer ${e.block || 'automático'}${e.blockMs ? ` (${ms(e.blockMs)})` : ''} · ${e.rate} Hz · latencia de salida declarada por el controlador ${ms(e.reportedOutputLatencyMs)} · corrección ${e.correction ? esc(irLabel(p.correction)) : 'ninguna'} · ganancia ${formatDb(p.gainDb)}.`);
+    lines.push(m.native ? `<b>MIDI:</b> ${m.open?.length ? `el motor lee directamente ${esc(m.open.join(', '))}` : `esperando ${esc((m.missing ?? []).join(', ') || 'el instrumento')}`}${Object.keys(m.dropped ?? {}).length ? ` · ignorados: ${esc(Object.entries(m.dropped).map(([k, v]) => `${k} ${v}`).join(', '))}` : ''}.`
+      : '<b>MIDI:</b> reenviado por el navegador (activa «Oír lo que toco» para que el motor lea el instrumento directamente, con menos latencia).');
+    if (info.outputSamplePeak > 0) {
+      lines.push(`<b>Nivel:</b> pico de salida ${dbfs(info.outputSamplePeak)}${info.ceilingClippedSamples ? ` · <b>${info.ceilingClippedSamples} muestras recortadas</b>: baja la ganancia unos decibelios si lo oyes áspero en los fortísimos` : ' · sin recortes'}.`);
+    }
     if (e.api === 'asio') lines.push('Algunos controladores ASIO fijan su latencia en su propio panel de control (por ejemplo, un modo «estable»): si la latencia declarada no cambia con el búfer, ajústalo allí.');
-  } else if (p.engine === 'live' && sound.degraded && sound.where !== 'piano-internal') lines.push(esc(sound.problem));
+  } else if (p.engine === 'live' && sound.degraded && here) lines.push(esc(sound.problem));
   if (p.engine === 'standalone') {
     const pi = sound.pianoteq.info;
-    lines.push(pi.state === 'ready' ? `Pianoteq activo: ${esc(pi.preset)} → ${esc(pi.device)} (búfer ${pi.bufferMs} ms).` : `Pianoteq no disponible: ${esc(pi.reason || pi.state || 'desconocido')}.`);
+    lines.push(pi.state === 'ready' ? `Pianoteq activo: ${esc(pi.preset)} → ${esc(pi.device)} (búfer ${pi.bufferMs} ms). Su volumen y su salida se ajustan en la propia aplicación.` : `Pianoteq no disponible: ${esc(pi.reason || pi.state || 'desconocido')}.`);
+    if (p.correction) lines.push('Pianoteq como aplicación no aplica la corrección de Oído: con corrección suena con muestras.');
   }
-  if (p.engine === 'samples') lines.push(target === 'piano'
-    ? `Muestras enviadas a ${esc(sound.pianoDevice()?.label ?? 'la salida del piano (no encontrada: ¿está encendido o deshabilitado en Windows?)')}.`
-    : 'Muestras por la salida predeterminada de Windows. La latencia la decide el navegador.');
+  if (p.engine === 'samples') {
+    const dev = sound.browserDevice(p);
+    lines.push(p.device ? `Muestras enviadas a ${esc(dev?.label ?? `«${p.device}» (no encontrada: ¿está encendida o deshabilitada en Windows?)`)}. La latencia la decide el navegador.`
+      : 'Muestras por la salida predeterminada de Windows. La latencia la decide el navegador.');
+  }
+  if (p.engine === 'midi') lines.push(`Las notas de los ejercicios se envían a ${esc(midi.findOutput(S().midiIn || undefined)?.name ?? 'la salida MIDI del instrumento (no conectada ahora)')} y suenan con su propio sonido y volumen.`);
   const d = sound.detection;
-  if (d?.target === target && d.results?.length) {
+  if (d?.profileId === p.id && d.results?.length) {
     lines.push(`<b>Última detección:</b> ${d.results.map((r) => `${esc(describe({ ...r, engine: 'live' }))}: ${r.ok ? ms(r.reportedLatencyMs) : `no válida (${esc(r.error)})`}`).join(' · ')}.`);
   }
   return lines.map((l) => `<span>${l}</span>`).join('<br>');
 }
 function renderSoundSettings() {
-  const s = S(); const target = audioTarget(); const p = s.audio[target];
+  const s = S(); const p = active();
   const esc = escapeHtml;
   const ins = [...new Set([...midi.available, s.midiIn].filter(Boolean))];
   $('#sel-midi').innerHTML = `<option value="">Automático${midi.inputs[0] && !s.midiIn ? ` (${esc(midi.inputs[0].name)})` : ''}</option>`
     + ins.map((n) => `<option value="${esc(n)}">${esc(n)}${midi.available.includes(n) ? '' : ' (desconectado)'}</option>`).join('');
-  $('#profile-title').textContent = target === 'piano' ? 'Ajustes de los altavoces del piano' : 'Ajustes de auriculares / altavoces del PC';
-  $('#sel-engine').innerHTML = ENGINES[target].map((e) => `<option value="${e}">${ENGINE_LABELS[e]}</option>`).join('');
+  $('#sel-midi').value = s.midiIn;
+  $('#sel-profile').innerHTML = s.profiles.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+  $('#sel-profile').value = p.id;
+  $('#btn-profile-new').disabled = $('#btn-profile-dup').disabled = s.profiles.length >= MAX_PROFILES;
+  $('#btn-profile-del').disabled = s.profiles.length < 2;
+  if (document.activeElement !== $('#txt-profile-name')) $('#txt-profile-name').value = p.name;
+  $('#audio-profile').dataset.engine = p.engine;
+  $('#sel-engine').innerHTML = ENGINES.map((e) => `<option value="${e}">${ENGINE_LABELS[e]}</option>`).join('');
   $('#sel-engine').value = p.engine;
   const routes = [];
   for (const d of sound.direct.info.devices ?? []) {
@@ -1187,7 +1200,7 @@ function renderSoundSettings() {
   }
   const current = routeValue(p);
   if (current && !routes.some(([v]) => v === current)) routes.unshift([current, `${describe(p)} (no disponible ahora)`]);
-  $('#sel-route').innerHTML = '<option value="">Automática (detectar)</option>' + routes.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  $('#sel-route').innerHTML = `<option value="">${p.engine === 'live' ? 'Automática (detectar)' : 'Salida predeterminada de Windows'}</option>` + routes.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
   $('#sel-route').value = current;
   $('#sel-block').innerHTML = BLOCKS.map((b) => `<option value="${b}">${b ? `${b} muestras (${ms(b / p.rate * 1000)})` : 'Automático (el del controlador)'}</option>`).join('');
   $('#sel-block').value = String(p.block);
@@ -1195,19 +1208,23 @@ function renderSoundSettings() {
   $('#sel-ir').innerHTML = '<option value="">Ninguna</option>' + sound.irs.map((i) => `<option value="${esc(i.url)}">${esc(i.name)}</option>`).join('');
   $('#sel-ir').value = p.correction;
   $('#btn-ir-del').disabled = !sound.irs.find((i) => i.url === p.correction && !i.builtin);
-  $('#rng-gain').max = String(MAX_GAIN[target]);
-  $('#rng-gain').value = String(p.gain);
-  const live = p.engine === 'live';
-  for (const id of ['#sel-route', '#btn-detect', '#sel-block', '#sel-rate', '#rng-gain']) $(id).disabled = !live || sound.detecting;
+  Object.assign($('#rng-gain'), { min: String(GAIN_DB.min), max: String(GAIN_DB.max), step: String(GAIN_DB.step), value: String(p.gainDb) });
+  $('#gain-value').textContent = formatDb(p.gainDb);
+  $('#chk-monitor').checked = p.monitor;
+  const live = p.engine === 'live', standalone = p.engine === 'standalone';
+  $('#sel-route').disabled = standalone || sound.detecting;
+  $('#btn-detect').disabled = !live || sound.detecting;
+  for (const id of ['#sel-block', '#sel-rate']) $(id).disabled = !live || sound.detecting;
   if (live && p.api === 'wasapi') $('#sel-block').disabled = true; // Windows chooses the WASAPI period
   if (live && p.api === 'wasapi' && !p.exclusive) $('#sel-rate').disabled = true; // the Windows mixer rate is used
-  $('#sel-ir').disabled = $('#btn-ir-add').disabled = p.engine === 'standalone';
-  $('#profile-info').innerHTML = sound.detecting ? 'Probando en silencio cada controlador plausible…' : profileInfo(target, p);
+  $('#rng-gain').disabled = standalone || sound.detecting;
+  $('#rng-gain').title = standalone ? 'Pianoteq como aplicación usa su propio volumen' : 'Ganancia digital tras la corrección. 0 dB deja el instrumento tal cual; súbela solo si te falta volumen y no aparecen recortes.';
+  $('#sel-ir').disabled = $('#btn-ir-add').disabled = standalone;
+  $('#profile-info').innerHTML = sound.detecting ? 'Probando en silencio cada controlador plausible…' : profileInfo(p);
 }
 function renderSettings() {
   const f = $('#settings-form'); const s = S();
   $('#sel-fixedKey').innerHTML = Object.entries(TONICS).map(([k, t]) => `<option value="${k}">${pcName(t, s.notation)} mayor</option>`).join('');
-  f.dataset.output = s.output;
   renderSoundSettings();
   for (const el of f.elements) { if (!el.name) continue; if (el.type === 'checkbox') el.checked = !!s[el.name]; else el.value = s[el.name]; }
   $('#level-pickers').innerHTML = Object.values(EXERCISES).map((ex) => {
@@ -1222,31 +1239,90 @@ $('#settings-form').addEventListener('change', async (e) => {
   if (!el.checkValidity()) { el.reportValidity(); notice('#save-notice', 'Ese ajuste no es válido. Corrige el valor para guardarlo.'); return; }
   s[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? +el.value : el.value;
   store.save();
-  if (el.name === 'volume' && sound.samples) sound.samples.volume = s.volume;
   if (el.name === 'notation') renderSettings();
   if (el.name === 'midiIn') midi.prefer(s.midiIn);
-  if (['output', 'midiIn', 'monitor', 'monitorPiano', 'pedalControls'].includes(el.name)) { sound.retryNow(); await applySound(); }
+  if (['midiIn', 'pedalControls'].includes(el.name)) { sound.retryNow(); await applySound(); }
   else if (el.name === 'strictLatency') { updatePills(); renderSoundSettings(); }
 });
+/** Gain only: applied in place (a one-block ramp in the host, the gain node in the browser), never by reopening audio. */
+let gainTimer;
+function applyGain(db) {
+  $('#gain-value').textContent = formatDb(db);
+  if (sound.current === sound.samples) sound.samples.gainDb = db;
+  else if (sound.current === sound.direct) {
+    clearTimeout(gainTimer);
+    gainTimer = setTimeout(() => sound.direct.setGain(db).catch((e) => notice('#sound-notice', `No se pudo cambiar la ganancia: ${e.message}`)), 60);
+  }
+}
+$('#rng-gain').addEventListener('input', (e) => { if (sound.profileId === active().id) applyGain(+e.target.value); else $('#gain-value').textContent = formatDb(+e.target.value); });
 $('#audio-profile').addEventListener('change', async (e) => {
   const key = e.target.dataset.prof; if (!key) return;
-  const target = audioTarget(); const p = { ...S().audio[target] };
+  const p = { ...active() };
+  if (key === 'name') {
+    if (!e.target.value.trim()) { e.target.value = p.name; return; }
+    p.name = e.target.value;
+    setProfile(p); store.save(); updatePills(); renderSoundSettings(); return;
+  }
+  if (key === 'gainDb') {
+    p.gainDb = +e.target.value;
+    setProfile(p); store.save();
+    if (sound.profileId === p.id) applyGain(active().gainDb);
+    renderSoundSettings(); return;
+  }
   if (key === 'route') {
     const [kind, ...rest] = e.target.value.split('::'); const device = rest.join('::');
     Object.assign(p, device ? { api: kind === 'asio' ? 'asio' : 'wasapi', exclusive: kind === 'wasapi-ex', device } : { api: '', device: '', exclusive: false });
     if (kind === 'asio' && !p.block) p.block = 64;
     if (kind.startsWith('wasapi')) p.block = 0;
-  } else if (['block', 'rate', 'gain'].includes(key)) p[key] = +e.target.value;
+  } else if (['block', 'rate'].includes(key)) p[key] = +e.target.value;
+  else if (key === 'monitor') p.monitor = e.target.checked;
   else p[key] = e.target.value;
-  S().audio[target] = normalizeProfile(p, target);
+  setProfile(p);
   store.save();
   sound.retryNow();
   await applySound();
   renderSoundSettings();
 });
+/** Switch the active profile: the old engine is silenced first, then the new one is prepared and confirmed audibly. */
+async function switchProfile(id, { confirmChord = false } = {}) {
+  if (!S().profiles.some((p) => p.id === id) || S().profile === id) return;
+  S().profile = id; store.save();
+  sound.retryNow();
+  if (!(await applySound()) || !confirmChord || trainer.active) return;
+  sound.play([{ t: 0, notes: [60, 64, 67], dur: 0.8, vel: 0.6 }]).catch((e) => notice('#sound-notice', e.message));
+}
+$('#sel-profile').addEventListener('change', (e) => switchProfile(e.target.value));
+$('#out-profile').addEventListener('change', (e) => switchProfile(e.target.value, { confirmChord: true }));
+function newProfileId() {
+  for (let i = 1; ; i++) { const id = `perfil-${i}`; if (!S().profiles.some((p) => p.id === id)) return id; }
+}
+async function addProfile(base) {
+  if (S().profiles.length >= MAX_PROFILES) return;
+  const id = newProfileId();
+  const names = new Set(S().profiles.map((p) => p.name));
+  let name = base ? `${base.name} (copia)` : 'Nueva salida';
+  for (let i = 2; names.has(name); i++) name = base ? `${base.name} (copia ${i})` : `Nueva salida ${i}`;
+  S().profiles.push(normalizeProfile(base ? { ...base, id, name } : { id, name, gainDb: -12 }, id));
+  await switchProfile(id);
+  renderSoundSettings();
+  $('#txt-profile-name').focus(); $('#txt-profile-name').select();
+}
+$('#btn-profile-new').onclick = () => addProfile(null);
+$('#btn-profile-dup').onclick = () => addProfile(active());
+$('#btn-profile-del').onclick = async () => {
+  const p = active(); const list = S().profiles;
+  if (list.length < 2 || !confirm(`¿Eliminar el perfil «${p.name}»? Las correcciones acústicas no se borran.`)) return;
+  const i = list.indexOf(p);
+  list.splice(i, 1);
+  S().profile = list[Math.min(i, list.length - 1)].id;
+  store.save();
+  sound.retryNow();
+  await applySound();
+  renderSoundSettings();
+};
 $('#btn-detect').onclick = async () => {
-  const target = audioTarget();
-  S().audio[target] = normalizeProfile({ ...S().audio[target], engine: 'live', api: '', device: '' }, target);
+  const p = active();
+  setProfile({ ...p, engine: 'live', api: '', device: '' });
   store.save();
   sound.detecting = true; renderSoundSettings();
   sound.retryNow();
@@ -1269,19 +1345,11 @@ async function applySound() {
   if ($('#settings').classList.contains('active')) renderSettings();
   return true;
 }
-document.querySelectorAll('#out-switch [data-output]').forEach((b) => b.onclick = async () => {
-  if (S().output === b.dataset.output) return;
-  S().output = b.dataset.output; store.save();
-  sound.retryNow();
-  if (!(await applySound()) || trainer.active) return;
-  // short audible confirmation of where the sound now comes from
-  sound.play([{ t: 0, notes: [60, 64, 67], dur: 0.8, vel: 0.6 }]).catch((e) => notice('#sound-notice', e.message));
-});
 $('#btn-ir-add').onclick = () => $('#file-ir').click();
 $('#file-ir').onchange = async (e) => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
-  const target = audioTarget();
+  const id = active().id;
   try {
     if (file.size > 50e6) throw new Error('el archivo supera 50 MB');
     const data = await file.arrayBuffer();
@@ -1291,19 +1359,22 @@ $('#file-ir').onchange = async (e) => {
     const r = await fetch(`/api/ir?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: data });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
-    sound.irs = j.list; S().audio[target] = normalizeProfile({ ...S().audio[target], correction: j.url }, target); store.save();
+    sound.irs = j.list;
+    const p = S().profiles.find((x) => x.id === id);
+    if (p) { setProfile({ ...p, correction: j.url }); store.save(); }
     await applySound();
   } catch (err) { $('#profile-info').textContent = `No se pudo añadir "${file.name}": ${err.message}`; }
 };
 $('#btn-ir-del').onclick = async () => {
-  const target = audioTarget();
-  const ir = sound.irs.find((i) => i.url === S().audio[target].correction && !i.builtin);
-  if (!ir || !confirm(`¿Quitar la corrección "${ir.name}"?`)) return;
+  const ir = sound.irs.find((i) => i.url === active().correction && !i.builtin);
+  if (!ir) return;
+  const users = S().profiles.filter((p) => p.correction === ir.url).map((p) => `«${p.name}»`);
+  if (!confirm(`¿Quitar la corrección "${ir.name}"? Dejará de aplicarse en ${users.join(', ')}.`)) return;
   try {
     const r = await fetch(`/api/ir?name=${encodeURIComponent(ir.name)}`, { method: 'DELETE' });
     const j = await r.json(); if (!r.ok) throw new Error(j.error);
     sound.irs = j;
-    for (const t of ['pc', 'piano']) if (S().audio[t].correction === ir.url) S().audio[t] = normalizeProfile({ ...S().audio[t], correction: '' }, t);
+    for (const p of S().profiles) if (p.correction === ir.url) setProfile({ ...p, correction: '' });
     store.save();
     await applySound();
   } catch (e) { $('#profile-info').textContent = `No se pudo quitar la corrección: ${e.message}`; }
@@ -1368,7 +1439,7 @@ async function boot() {
       if (!sound.direct.ready || !sound.direct.info.info?.active) { sound.fail(sound.direct.info.reason || 'salida interrumpida'); return recoverSound(); }
       return;
     }
-    if (old === sound.pianoteq || (S().audio.pc.engine === 'standalone' && S().output === 'pc')) {
+    if (old === sound.pianoteq || active().engine === 'standalone') {
       await sound.pianoteq.refresh();
       if (old === sound.pianoteq && !sound.pianoteq.ready) return recoverSound();
     }
@@ -1385,7 +1456,7 @@ async function boot() {
     const key = `${midi.status}|${midi.inputs[0]?.name ?? ''}`;
     if (key === routeKey) return;
     routeKey = key;
-    if (midi.status !== 'connected' && S().output !== 'piano-internal') return;
+    if (midi.status !== 'connected' && active().engine !== 'midi') return;
     sound.retryNow();
     if (trainer.active) sound.routeDirty = true; else if (!sound.busy) recoverSound();
   });
@@ -1435,8 +1506,8 @@ $('#btn-check-audio').onclick = async (e) => {
     if (!prepared) { status.textContent = 'No se pudo preparar la salida. Comprueba el aviso de sonido y vuelve a probar.'; return; }
     const route = sound.current === sound.direct ? `${sound.name} (${sound.direct.info.info?.effective?.device ?? 'motor en vivo'})`
       : sound.current === sound.pianoteq ? sound.pianoteq.info.device || 'Pianoteq'
-      : sound.where === 'piano-internal' ? `${midi.deviceName || 'el piano'} por MIDI`
-      : sound.where === 'piano' ? sound.pianoDevice()?.label || 'la salida del piano' : 'la salida de Windows';
+      : sound.current === sound.instrument ? `${sound.instrument.output?.name || 'el instrumento'} por MIDI`
+      : sound.browserDevice()?.label || 'la salida predeterminada de Windows';
     const result = await sound.play([{ t: 0, notes: [60], dur: 0.6, vel: 0.38 }]);
     if (visible()) status.textContent = result.cancelled ? 'La nota de prueba se canceló.'
       : `Nota enviada a ${route}. Confirma dónde la oyes; esto no mide el sonido acústico.`;
@@ -1456,7 +1527,7 @@ $('#latency-verdict').addEventListener('click', async (e) => {
     } catch {}
   }
   const route = effective ? `${sound.name} · ${effective.device}` : sound.name;
-  S().latencyChecks = [...S().latencyChecks, { at: new Date().toISOString(), verdict, output: S().output, route, midiToDacMs }].slice(-10);
+  S().latencyChecks = [...S().latencyChecks, { at: new Date().toISOString(), verdict, output: active().name, route, midiToDacMs }].slice(-10);
   store.save();
   const digital = midiToDacMs !== null
     ? ` Parte digital medida en el ordenador: ${ms(midiToDacMs)} (espera del motor + latencia declarada por el controlador; no incluye la entrada USB-MIDI, la conversión ni el aire).`
@@ -1470,9 +1541,11 @@ $('#btn-diagnostics').onclick = async () => {
   try {
     const r = await fetch('/api/diagnostics'); if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j = await r.json();
-    const target = audioTarget();
-    $('#diagnostics').textContent = JSON.stringify({ ...j, midi: midi.status, physicalMidi: midi.diagnostics, effectiveOutput: sound.where,
-      sound: { engine: sound.name, requestedProfile: S().audio[target], effective: sound.current === sound.direct ? sound.direct.info.info?.effective ?? null : null,
+    const live = sound.current === sound.direct ? sound.direct.info.info ?? {} : null;
+    $('#diagnostics').textContent = JSON.stringify({ ...j, midi: midi.status, physicalMidi: midi.diagnostics,
+      sound: { engine: sound.name, activeProfile: active(), soundingProfile: sound.profileId, profiles: S().profiles.length,
+        effective: live?.effective ?? null,
+        levels: live ? { outputPeakDbfs: dbfs(live.outputSamplePeak), instrumentPeakDbfs: dbfs(live.instrumentSamplePeak), clippedSamples: live.ceilingClippedSamples ?? 0 } : null,
         degraded: sound.degraded, problem: sound.problem || null, strictLatency: S().strictLatency, preferredMidiIn: S().midiIn || null, latencyChecks: S().latencyChecks },
       audioContext: sound.samples?.ctx.state, browserSamplesLatencyEstimateMs: sound.samples ? Math.round(sound.samples.outputLatency * 1000) : null, progress: store.status || 'Guardado' }, null, 2);
   } catch (e) { $('#diagnostics').textContent = `Diagnóstico no disponible: ${e.message}`; }

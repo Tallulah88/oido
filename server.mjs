@@ -7,7 +7,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ProgressFiles } from './lib/storage.mjs';
 import { schedule, validateEvents, filterMusicalMidi, panic } from './public/js/midi-events.js';
-import { normalizeProfile, candidates, CEILING } from './public/js/audio-profile.js';
+import { normalizeProfile, candidates, dbToGain, GAIN_DB } from './public/js/audio-profile.js';
 import { validateIr } from './lib/wav.mjs';
 import { LiveHost, liveEvents } from './lib/live-host.mjs';
 
@@ -30,7 +30,7 @@ const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: ne
 let midiQueue = Promise.resolve();
 let closing = false;
 const live = new LiveHost(ROOT, args.includes('--no-pianoteq'));
-let routeTarget = 'pc', routeQueue = Promise.resolve();
+let routeTarget = 'standalone', routeQueue = Promise.resolve();
 function routeChange(action) {
   const call = routeQueue.catch(() => {}).then(async () => {
     if (closing) throw new Error('El servidor se está cerrando');
@@ -94,7 +94,7 @@ function startPianoteq() {
 }
 async function launchPianoteq() {
   if (args.includes('--no-pianoteq')) { pt.state = 'unavailable'; pt.reason = 'Pianoteq desactivado en esta ejecución'; return; }
-  if (routeTarget !== 'pc' || live.proc) { pt.state = 'off'; return; }
+  if (routeTarget !== 'standalone' || live.proc) { pt.state = 'off'; return; }
   pt.state = 'starting'; pt.reason = '';
   if (pt.proc) {
     try { await rpc('getInfo'); await ensurePreset(); return await checkAudio(); }
@@ -111,13 +111,13 @@ async function launchPianoteq() {
     pt.state = 'unavailable'; pt.reason = 'Pianoteq ya está abierto en otra ventana (ocupa la tarjeta de sonido). Ciérralo y pulsa "Reintentar".';
     return;
   }
-  if (closing || routeTarget !== 'pc') return;
+  if (closing || routeTarget !== 'standalone') return;
   log('Launching', exe);
   const privatePrefs = path.join(process.env.LOCALAPPDATA ?? DATA, 'Oido', 'runtime', `pianoteq-${PT_PORT}.prefs`);
   await new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
     '-File', path.join(ROOT, 'tools', 'prepare-pianoteq.ps1'), '-Destination', privatePrefs],
   { windowsHide: true }, (error) => error ? reject(new Error('No se pudieron preparar las preferencias privadas de Pianoteq')) : resolve()));
-  if (closing || routeTarget !== 'pc') { pt.state = 'off'; return; }
+  if (closing || routeTarget !== 'standalone') { pt.state = 'off'; return; }
   // --prefs-read-only: uses the user's audio device / licence but never modifies their preferences
   pt.proc = spawn(exe, ['--headless', '--prefs', privatePrefs, '--prefs-read-only', '--serve', `127.0.0.1:${PT_PORT}`, '--preset', PT_PRESET, '--do-not-block-screensaver', '--midi-channel', 'all', '--midi-transpose', '0'],
     { stdio: 'ignore', windowsHide: true });
@@ -260,9 +260,9 @@ function midiRouting(raw) {
 }
 /** A complete, explicit host configuration: no silent default-device fallback. */
 function liveConfiguration(raw, devices = live.devices ?? []) {
-  if (!raw || !['pc', 'piano'].includes(raw.target)) invalid('Salida de directo inválida');
-  correctionPath(raw.profile?.correction ?? ''); // reject, rather than silently drop, a bad correction path
-  const profile = normalizeProfile(raw.profile, raw.target);
+  if (!raw || typeof raw.profile !== 'object' || raw.profile === null) invalid('Perfil de directo inválido');
+  correctionPath(raw.profile.correction ?? ''); // reject, rather than silently drop, a bad correction path
+  const profile = normalizeProfile(raw.profile);
   if (profile.engine !== 'live' || !profile.api || !profile.device) invalid('Perfil de directo incompleto: falta el controlador o el dispositivo');
   let rate = profile.rate;
   if (profile.api === 'wasapi' && !profile.exclusive) {
@@ -270,23 +270,24 @@ function liveConfiguration(raw, devices = live.devices ?? []) {
     const device = devices.find((d) => d.api === 'wasapi' && d.name === profile.device);
     if (device && [44100, 48000].includes(device.defaultRate)) rate = device.defaultRate;
   }
-  return { label: raw.target, api: profile.api, device: profile.device, block: profile.block, rate, exclusive: profile.exclusive,
-    gain: profile.gain, ceiling: CEILING[raw.target], irPath: correctionPath(profile.correction), measurementWindow: 2048,
+  // The ceiling is only a full-scale safety net (counted in diagnostics); the level is set by the profile's gain.
+  return { label: profile.name, api: profile.api, device: profile.device, block: profile.block, rate, exclusive: profile.exclusive,
+    gain: dbToGain(profile.gainDb), ceiling: 1, irPath: correctionPath(profile.correction), measurementWindow: 2048,
     ...(raw.midi !== undefined ? { midi: midiRouting(raw.midi) } : {}) };
 }
 let liveRequested = null;
 /** Opens each plausible driver silently (the host is muted until the first note) and keeps the lowest reported latency. */
 async function detectOutput(raw) {
-  if (!raw || !['pc', 'piano'].includes(raw.target)) invalid('Salida inválida');
+  if (!raw || typeof raw.profile !== 'object' || raw.profile === null) invalid('Perfil inválido');
   const hints = Array.isArray(raw.hints) ? raw.hints.filter((h) => typeof h === 'string').slice(0, 8) : [];
   await live.refreshDevices();
   const devices = live.devices ?? [];
   const results = [];
-  for (const candidate of candidates(devices, raw.target, hints)) {
+  for (const candidate of candidates(devices, { device: typeof raw.profile.device === 'string' ? raw.profile.device : '', hints })) {
     const profile = { ...raw.profile, engine: 'live', ...candidate };
     const result = { ...candidate };
     try {
-      const config = liveConfiguration({ target: raw.target, profile }, devices);
+      const config = liveConfiguration({ profile }, devices);
       result.rate = config.rate;
       const snapshot = await live.configure(config);
       await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -304,7 +305,7 @@ async function detectOutput(raw) {
   }
   await live.deactivate();
   const ok = results.filter((r) => r.ok).sort((a, b) => a.reportedLatencyMs - b.reportedLatencyMs);
-  return { target: raw.target, results, best: ok[0] ?? null };
+  return { results, best: ok[0] ?? null };
 }
 async function handleIr(req, res, url) {
   if (req.method === 'GET') return send(res, 200, listIr());
@@ -365,10 +366,10 @@ const server = http.createServer(async (req, res) => {
     });
     if (url.pathname === '/api/pianoteq/status') return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
     if (url.pathname === '/api/pianoteq/activate' && req.method === 'POST') {
-      await routeChange(async () => { routeTarget = 'pc'; await live.close(); if (pt.state !== 'ready') await startPianoteq(); });
+      await routeChange(async () => { routeTarget = 'standalone'; await live.close(); if (pt.state !== 'ready') await startPianoteq(); });
       return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
     }
-    if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'pc' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'standalone' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
     if (url.pathname === '/api/live/status') return send(res, 200, { ...(await live.status()), requested: liveRequested });
     if (url.pathname === '/api/live/devices') {
       const result = await routeChange(async () => { await live.refreshDevices(); return { devices: live.devices, midiPorts: live.midiPorts }; });
@@ -394,8 +395,21 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, detect ? result : { ...result, requested: liveRequested });
     }
     if (url.pathname === '/api/live/close' && req.method === 'POST') {
-      await routeChange(async () => { await live.deactivate(); liveRequested = null; routeTarget = 'pc'; });
+      await routeChange(async () => { await live.deactivate(); liveRequested = null; routeTarget = 'standalone'; });
       return send(res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/live/gain' && req.method === 'POST') {
+      const { gainDb } = await readJson(req);
+      if (!Number.isFinite(gainDb) || gainDb < GAIN_DB.min || gainDb > GAIN_DB.max) invalid('Ganancia inválida');
+      const result = await routeChange(async () => {
+        if (!liveRequested || !live.info?.active) return { applied: false };
+        await live.request('gain', { gain: dbToGain(gainDb) });
+        // Keep the requested configuration in step, so re-applying the same profile does not reopen the stream.
+        liveRequested = { ...liveRequested, gain: dbToGain(gainDb) };
+        if (live.configKey) live.configKey = JSON.stringify({ ...JSON.parse(live.configKey), gain: dbToGain(gainDb) });
+        return { applied: true };
+      });
+      return send(res, 200, result);
     }
     if (url.pathname.startsWith('/api/live/') && req.method === 'POST') {
       const op = url.pathname.slice('/api/live/'.length);

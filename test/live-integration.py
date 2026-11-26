@@ -81,10 +81,10 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
             with urllib.request.urlopen(req, timeout=90) as response:
                 return json.load(response)
 
-        def configure(correction, gain=0.08):
-            return request("/api/live/configure", {"target": "piano", "profile": {
+        def configure(correction, gain_db=-22):
+            return request("/api/live/configure", {"profile": {"id": "integration", "name": "Integration",
                 "engine": "live", "api": "wasapi", "device": PIANO_ENDPOINT, "exclusive": False, "block": 128,
-                "gain": gain, "correction": correction}})
+                "gainDb": gain_db, "correction": correction}})
 
         def status():
             return request("/api/live/status", method="GET")["info"]
@@ -119,6 +119,8 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
             assert configured["state"] == "ready"
             assert not request("/api/diagnostics", method="GET")["pianoteq"]["owned"]
             assert configured["info"]["config"]["ir"]["wholeImpulseMaxError"] < 1e-6
+            # in-place gain: applied by the running host, no stream reopen
+            assert request("/api/live/gain", {"gainDb": -24})["applied"] is True
             meter = hardware.Meter(seconds + 3)
             report["nativeMemory"] = []
             # Keep each command inside the app's 2048-note bound, even in the longer run.

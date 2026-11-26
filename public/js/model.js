@@ -1,13 +1,13 @@
 import { EXERCISES } from './exercises.js';
 import { emptyExerciseState, restoreContexts, CONTEXT_LIMIT } from './progress.js';
-import { PROFILE_DEFAULTS, normalizeProfile } from './audio-profile.js';
+import { normalizeProfile, normalizeProfiles, gainToDb } from './audio-profile.js';
 
 export const DEFAULTS = {
-  output: 'pc', volume: 0.8, notation: 'es',
+  notation: 'es',
   keyMode: 'fixed', fixedKey: 'C', keyChangeEvery: 8, contextMode: 'always',
   range: 'narrow', sessionLength: 20, wash: false, autoNext: true,
-  audio: { pc: { ...PROFILE_DEFAULTS.pc }, piano: { ...PROFILE_DEFAULTS.piano } },
-  strictLatency: true, midiIn: '', monitor: true, monitorPiano: false,
+  profiles: [normalizeProfile({})], profile: 'main', // named audio output profiles and the active one
+  strictLatency: true, midiIn: '',
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
   readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80,
   latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
@@ -16,50 +16,70 @@ const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v, max = 1e8) => Number.isInteger(v) && v >= 0 ? Math.min(v, max) : 0;
 const bounded = (v, lo, hi, fallback) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
 
+/** Speaker gain a v6 file at its old 0.2 cap moves to: the old 0.25 sample ceiling clipped ff playing (see PHASE7). */
+export const LEGACY_CAP_DB = -9;
+const LEGACY_GAIN = { pc: 1, piano: 0.12 };
+
 /**
- * Per-output audio profiles. Older progress files stored one engine choice, a browser sink label and one speaker
- * correction; they are carried into the profiles so nobody loses a chosen correction or volume.
+ * Named output profiles. Files up to phase 6 had two fixed outputs (headphones/PC and the piano's speakers, plus the
+ * piano's own sound over MIDI) with linear gains and global monitoring switches; they become ordinary, renameable
+ * profiles with the same devices, drivers, corrections and monitoring. Older single-engine files are handled too.
  */
 export function migrateAudio(settings) {
   const old = object(settings) ? settings : {};
-  if (object(old.audio)) return { pc: normalizeProfile(old.audio.pc, 'pc'), piano: normalizeProfile(old.audio.piano, 'piano') };
-  const pc = { engine: old.engine === 'samples' ? 'samples' : 'live' };
-  const piano = { engine: old.speakerEngine === 'samples' ? 'samples' : 'live' };
-  if (typeof old.correction === 'string') piano.correction = old.correction;
-  if (Number.isFinite(old.speakerGain)) piano.gain = old.speakerGain;
-  return { pc: normalizeProfile(pc, 'pc'), piano: normalizeProfile(piano, 'piano') };
+  if (Array.isArray(old.profiles)) return normalizeProfiles(old.profiles, old.profile);
+  if (!['audio', 'output', 'engine', 'speakerEngine', 'correction', 'speakerGain', 'sink'].some((k) => k in old)) return normalizeProfiles([]);
+  const legacy = object(old.audio) ? old.audio : {
+    pc: { engine: old.engine === 'samples' ? 'samples' : 'live' },
+    piano: { engine: old.speakerEngine === 'samples' ? 'samples' : 'live',
+      ...(typeof old.correction === 'string' ? { correction: old.correction } : {}),
+      ...(Number.isFinite(old.speakerGain) ? { gain: old.speakerGain } : {}) },
+  };
+  let output = ['pc', 'piano', 'piano-internal'].includes(old.output) ? old.output : 'pc';
+  if (old.engine === 'clavinova') output = 'piano-internal';
+  if (old.sink && /clavinova/i.test(old.sinkLabel ?? '')) output = 'piano';
+  const convert = (raw, target, name, monitor) => {
+    const r = object(raw) ? raw : {};
+    const gain = Number.isFinite(r.gain) ? Math.min(target === 'piano' ? 0.2 : 1, Math.max(0, r.gain)) : LEGACY_GAIN[target];
+    const gainDb = target === 'piano' && gain >= 0.2 ? LEGACY_CAP_DB : Math.round(gainToDb(gain) * 2) / 2;
+    return normalizeProfile({ ...r, id: target, name, engine: ['live', 'standalone', 'samples'].includes(r.engine) ? r.engine : 'live',
+      gainDb, monitor: typeof monitor === 'boolean' ? monitor : target === 'pc' });
+  };
+  const profiles = [convert(legacy.pc, 'pc', 'Auriculares', old.monitor)];
+  const p = object(legacy.piano) ? legacy.piano : {};
+  if (output === 'piano' || p.device || p.correction || (Number.isFinite(p.gain) && p.gain !== LEGACY_GAIN.piano) || p.engine === 'samples') {
+    profiles.push(convert(p, 'piano', 'Altavoces del piano', old.monitorPiano));
+  }
+  if (output === 'piano-internal') profiles.push(normalizeProfile({ id: 'midi', name: 'Sonido propio del piano', engine: 'midi', monitor: false }));
+  return normalizeProfiles(profiles, { pc: 'pc', piano: 'piano', 'piano-internal': 'midi' }[output]);
 }
 
 /** Repair invalid fields, not a damaged JSON file. Recovery of the original file is the server's responsibility. */
 export function normalizeProgress(raw) {
   if (!object(raw)) throw new Error('El progreso no es un objeto JSON');
-  if (Number.isFinite(raw.version) && raw.version > 4) {
+  if (Number.isFinite(raw.version) && raw.version > 5) {
     const error = new Error('Este progreso pertenece a una versión más nueva de Oído. No se modificará; usa esa versión.');
     error.code = 'UNSUPPORTED_VERSION'; error.status = 409; throw error;
   }
   const s = { ...DEFAULTS, ...(object(raw.settings) ? raw.settings : {}) };
-  if (s.engine === 'clavinova') { s.output = 'piano-internal'; s.engine = 'auto'; }
-  if (s.sink && /clavinova/i.test(s.sinkLabel ?? '')) s.output = 'piano';
-  s.audio = migrateAudio(raw.settings);
+  Object.assign(s, migrateAudio(raw.settings));
   const enums = {
-    output: ['pc', 'piano', 'piano-internal'],
     notation: ['es', 'en'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
     readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
-  for (const k of ['wash', 'autoNext', 'monitor', 'monitorPiano', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency']) {
+  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency']) {
     if (typeof s[k] !== 'boolean') s[k] = DEFAULTS[k];
   }
-  s.volume = bounded(s.volume, 0, 1, DEFAULTS.volume);
   s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
   s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));
   s.latencyChecks = (Array.isArray(s.latencyChecks) ? s.latencyChecks : []).filter((c) => object(c) &&
     ['immediate', 'slight', 'annoying'].includes(c.verdict) && typeof c.at === 'string').slice(-10).map((c) => ({
-    at: c.at.slice(0, 40), verdict: c.verdict, output: typeof c.output === 'string' ? c.output.slice(0, 20) : '',
+    at: c.at.slice(0, 40), verdict: c.verdict, output: typeof c.output === 'string' ? c.output.slice(0, 40) : '',
     route: typeof c.route === 'string' ? c.route.slice(0, 200) : '',
     midiToDacMs: Number.isFinite(c.midiToDacMs) ? Math.round(c.midiToDacMs * 10) / 10 : null }));
   const settings = Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, s[k]]));
@@ -132,5 +152,5 @@ export function normalizeProgress(raw) {
       level: count(v.level, EXERCISES[v.ex].levels.length - 1), endLevel: count(v.endLevel ?? v.level, EXERCISES[v.ex].levels.length - 1),
       independentN: Math.min(count(v.n), count(v.independentN)), independentOk: Math.min(count(v.n), count(v.independentN), count(v.independentOk)),
       scope: typeof v.scope === 'string' ? v.scope.slice(0, 200) : '', mode: ['review', 'transfer'].includes(v.mode) ? v.mode : 'practice' })) : [];
-  return { version: 4, settings, exercises, daily, sessions };
+  return { version: 5, settings, exercises, daily, sessions };
 }

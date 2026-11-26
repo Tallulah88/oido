@@ -22,6 +22,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 BLOCKS = (0, 32, 64, 128, 256, 512)
 APIS = {"asio": "ASIO", "wasapi": "Windows WASAPI"}
+MAX_GAIN = 4.0  # +12 dB
 
 
 def emit(value):
@@ -207,7 +208,7 @@ class Host:
         block = request.get("block", 128)
         rate = request.get("rate", self.core.RATE)
         gain = request.get("gain", 0.08)
-        ceiling = request.get("ceiling", 0.25)
+        ceiling = request.get("ceiling", 1.0)
         exclusive = request.get("exclusive", False)
         latency_ms = request.get("latencyMs")
         label = request.get("label", "")
@@ -224,8 +225,7 @@ class Host:
             raise ValueError("block must be native (0), 32, 64, 128, 256 or 512")
         if type(rate) is not int or rate not in self.core.RATES:
             raise ValueError("rate must be 44100 or 48000")
-        if type(gain) not in (float, int) or not math.isfinite(gain) or not 0 <= gain <= 1:
-            raise ValueError("Output gain must be finite and between 0 and 1")
+        check_gain(gain)
         if type(ceiling) not in (float, int) or not math.isfinite(ceiling) or not 0.05 <= ceiling <= 1:
             raise ValueError("ceiling must be finite and between 0.05 and 1")
         if type(exclusive) is not bool or (exclusive and api != "wasapi"):
@@ -284,7 +284,8 @@ class Host:
         self.last_frames = 0
         self.render_started = time.perf_counter()
         self.cpu_started = time.process_time()
-        self.gain, self.ceiling = gain, ceiling
+        self.gain = self.target_gain = float(gain)
+        self.ceiling = ceiling
         try:
             self.stream = self.sd.OutputStream(
                 device=matches[0]["index"], channels=2, samplerate=rate,
@@ -316,6 +317,8 @@ class Host:
         if op == "play":
             # Validation is deliberately outside the real-time callback.
             command["prepared"] = self.timeline.prepare(request.get("events"), self.rate)
+        if op == "gain":
+            command["gain"] = float(check_gain(request.get("gain")))
         if op == "midi":
             messages = request.get("messages", [request.get("bytes")])
             if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
@@ -396,6 +399,9 @@ class Host:
                     elif op == "play":
                         self.timeline.play_prepared(command["prepared"])
                         self.muted = False
+                    elif op == "gain":
+                        self.target_gain = command["gain"]
+                        self.config["gain"] = command["gain"]
                     elif op == "stop":
                         self.timeline.stop()
                     elif op == "panic":
@@ -433,7 +439,12 @@ class Host:
                 audio = self.convolver.process(audio)
             t2 = time.perf_counter()
             self.corrected_peak = max(self.corrected_peak, float(self.np.max(self.np.abs(audio))))
-            audio *= self.gain
+            if self.target_gain != self.gain:
+                # One-block linear ramp: no zipper noise or click when the user moves the gain while playing.
+                audio *= self.np.linspace(self.gain, self.target_gain, frames, endpoint=False, dtype=audio.dtype)
+                self.gain = self.target_gain
+            else:
+                audio *= self.gain
             self.clipped_samples += int(self.np.count_nonzero(self.np.abs(audio) > self.ceiling))
             self.np.clip(audio, -self.ceiling, self.ceiling, out=audio)
             self.last_peak = float(self.np.max(self.np.abs(audio)))
@@ -524,6 +535,13 @@ class Host:
         gc.collect()
 
 
+def check_gain(gain):
+    """Linear output gain after the correction: up to +12 dB, for quiet corrections or quiet outputs."""
+    if type(gain) not in (float, int) or not math.isfinite(gain) or not 0 <= gain <= MAX_GAIN:
+        raise ValueError(f"Output gain must be finite and between 0 and {MAX_GAIN}")
+    return gain
+
+
 def main():
     guarded = guarded_entry()
     if guarded is not None:
@@ -570,7 +588,7 @@ def main():
                     host.close_stream()
                     host.config = None
                     result = {"configured": False}
-                elif op in ("midi", "play", "stop", "panic"):
+                elif op in ("midi", "play", "stop", "panic", "gain"):
                     result = host.submit(op, request)
                 elif op == "quit":
                     host.close()

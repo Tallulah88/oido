@@ -50,15 +50,17 @@ def main():
         ctx = b.new_context(permissions=['midi', 'midi-sysex', 'microphone'])
         page = ctx.new_page()
         # This probe exercises the standalone engine (owned process, crash recovery); live has its own tests.
-        page.route('**/api/progress', lambda r: r.fulfill(json={'settings': {'audio': {'pc': {'engine': 'standalone'}}}})
+        profiles = [{'id': 'pc', 'name': 'Pianoteq', 'engine': 'standalone'},
+                    {'id': 'piano', 'name': 'Clavinova', 'engine': 'samples', 'device': 'Clavinova', 'correction': 'ir/clp825.wav', 'gainDb': -9}]
+        page.route('**/api/progress', lambda r: r.fulfill(json={'settings': {'profiles': profiles, 'profile': 'pc'}})
                    if r.request.method == 'GET' else r.fulfill(json={'ok': True, 'revision': 0}))
         page.goto(URL)
         page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
         page.wait_for_function('() => window.oido.sound.samples?.ready')
         result['midiDiscovery'] = page.inner_text('#pill-midi')
-        page.click('#out-switch [data-output="piano"]')
+        page.select_option('#out-profile', 'piano')
         page.wait_for_function('() => !window.oido.sound.switching')
-        if page.evaluate('window.oido.sound.where === "piano"'):
+        if page.evaluate('!!window.oido.sound.browserDevice(window.oido.store.data.settings.profiles[1])'):
             meter = subprocess.Popen(['powershell', '-NoProfile', '-File', str(ROOT / 'tools' / 'audio-meter.ps1'),
                                       '-Seconds', '6'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             assert meter.stdout.readline().strip() == 'ready'
@@ -73,7 +75,7 @@ def main():
             result['activeIR'] = page.evaluate('window.oido.sound.samples.correction')
         else:
             result['speakersNotAvailable'] = page.evaluate('window.oido.sound.problem')
-        page.click('#out-switch [data-output="pc"]')
+        page.select_option('#out-profile', 'pc')
         page.wait_for_function('() => !window.oido.sound.switching')
         page.evaluate('''() => { const t=window.oido.trainer;
           window.oido.store.data.exercises.absolute.introduced=[0,6]; t.start('absolute'); }''')

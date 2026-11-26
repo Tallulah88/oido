@@ -1,11 +1,23 @@
-// Sound output. Interchangeable engines behind the same `play(events)` API:
-//  • PianoteqEngine — live headless Pianoteq through the local server (default, headphones/PC)
-//  • LiveEngine — guarded Pianoteq VST3 through the local server, corrected piano speakers
-//  • SampleEngine — Pianoteq-rendered samples via Web Audio; fallback and previous speaker route
-//    (setSinkId to the Clavinova's USB audio + room-correction convolution)
-//  • MidiOutEngine — sends the notes to the Clavinova so they sound from the piano's own engine
+// Sound output. Interchangeable engines behind the same `play(events)` API, chosen by the active audio profile:
+//  • LiveEngine — guarded Pianoteq VST3 hosted natively by the local server (ASIO/WASAPI, correction, gain)
+//  • PianoteqEngine — the standalone Pianoteq application driven over MIDI by the local server
+//  • SampleEngine — recorded notes via Web Audio (any browser output via setSinkId, optional correction)
+//  • MidiOutEngine — sends the notes to a MIDI instrument so they sound from its own engine
 // events: [{t: seconds offset, notes: [midi], dur: seconds, vel: 0..1}]
 import { schedule } from './midi-events.js';
+import { dbToGain } from './audio-profile.js';
+
+/** Samples at 0 dB sit at the same level as the live Pianoteq engine at 0 dB in demanding chords (see PHASE7). */
+export const SAMPLE_LEVEL = 0.6;
+/** Overload curve: identity up to OVERLOAD_KNEE (−3 dBFS), then a smooth bend that never exceeds full scale. */
+export const OVERLOAD_KNEE = 0.7, OVERLOAD_RANGE = 4;
+export function overloadCurve(points = 8193) {
+  return Float32Array.from({ length: points }, (_, i) => {
+    const x = (i / (points - 1) * 2 - 1) * OVERLOAD_RANGE, a = Math.abs(x);
+    const y = a <= OVERLOAD_KNEE ? a : OVERLOAD_KNEE + (1 - OVERLOAD_KNEE) * Math.tanh((a - OVERLOAD_KNEE) / (1 - OVERLOAD_KNEE));
+    return Math.sign(x) * y;
+  });
+}
 
 export class SampleEngine {
   constructor(base = 'samples/skex-warm/') {
@@ -13,22 +25,22 @@ export class SampleEngine {
     this.buffers = new Map();
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
     this.master = this.ctx.createGain();
-    this.master.gain.value = 0.8;
-    // Compression for normal dynamics, followed by an overload-only sample ceiling.
-    const lim = this.ctx.createDynamicsCompressor();
-    lim.threshold.value = -6; lim.knee.value = 6; lim.ratio.value = 8; lim.attack.value = 0.003; lim.release.value = 0.15;
-    this.lim = lim;
-    const ceiling = this.ctx.createWaveShaper();
-    ceiling.curve = Float32Array.from({ length: 4097 }, (_, i) => Math.max(-0.95, Math.min(0.95, i / 2048 - 1)));
-    this.master.connect(lim).connect(ceiling).connect(this.ctx.destination);
+    this.master.gain.value = SAMPLE_LEVEL;
+    // No compressor: dynamics stay intact. The WaveShaper only sees ±1, so the signal is scaled into it and the curve
+    // (identity below −3 dBFS) covers ±OVERLOAD_RANGE; only rare overloads are bent smoothly instead of hard-clipped.
+    this.pre = this.ctx.createGain();
+    this.pre.gain.value = 1 / OVERLOAD_RANGE;
+    const overload = this.ctx.createWaveShaper();
+    overload.curve = overloadCurve();
+    this.master.connect(this.pre).connect(overload).connect(this.ctx.destination);
     this.conv = null; this.correction = '';
     this.voices = new Set();
     this.loaded = 0; this.total = 0;
   }
 
   /**
-   * Room/speaker correction: stereo impulse response (L→L, R→R) inserted between master and limiter.
-   * Used for the Clavinova's own speakers (REW-designed minimum-phase IR, unity gain as in the user's Cantabile chain).
+   * Room/speaker correction: stereo impulse response (L→L, R→R) inserted after the gain, before the overload curve.
+   * Unnormalized, exactly as designed (e.g. a REW minimum-phase filter), like the live engine's exact convolution.
    */
   async setCorrection(url) {
     if ((url || '') === this.correction) return;
@@ -41,7 +53,7 @@ export class SampleEngine {
     }
     this.master.disconnect();
     this.conv?.disconnect();
-    if (conv) this.master.connect(conv).connect(this.lim); else this.master.connect(this.lim);
+    if (conv) this.master.connect(conv).connect(this.pre); else this.master.connect(this.pre);
     this.conv = conv; this.correction = url || '';
   }
 
@@ -84,7 +96,9 @@ export class SampleEngine {
   }
 
   get ready() { return this.loaded === this.total && this.total > 0; }
-  set volume(v) { this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02); }
+  /** Profile output gain in dB (smoothed, so a moving slider never clicks). */
+  get gainDb() { return this._gainDb ?? 0; }
+  set gainDb(db) { this._gainDb = db; this.master.gain.setTargetAtTime(SAMPLE_LEVEL * dbToGain(db), this.ctx.currentTime, 0.02); }
   async resume() { if (this.ctx.state !== 'running') await this.ctx.resume(); }
 
   async play(events) {
@@ -211,7 +225,7 @@ export class PianoteqEngine {
     this.info = await this.request(this.base + '/activate', undefined, 60000);
     this.state = this.info.state;
   }
-  set volume(_) {}
+  set gainDb(_) {} // the standalone application keeps its own volume (its preferences are never modified)
   async resume() {}
   get outputLatency() { return 0; } // Unknown end-to-end latency; do not invent a 6 ms measurement.
   async play(events) {
@@ -247,12 +261,14 @@ export class LiveEngine extends PianoteqEngine {
     this.info = await this.request(this.base + '/configure', fields, 65000);
     this.state = this.info.state;
   }
-  /** Silently opens each plausible driver for this output and reports the lowest stable declared latency. */
-  async detect(target, hints, profile) {
-    const result = await this.request(this.base + '/detect', { target, hints, profile }, 90000);
+  /** Silently opens each plausible driver for this profile's device and reports the lowest stable declared latency. */
+  async detect(hints, profile) {
+    const result = await this.request(this.base + '/detect', { hints, profile }, 90000);
     this.state = 'off';
     return result;
   }
+  /** Changes the output gain of the running stream (one-block ramp in the host; no reopening, no click). */
+  setGain(gainDb) { return this.request(this.base + '/gain', { gainDb }); }
   async devices() {
     const r = await fetch(this.base + '/devices', { signal: AbortSignal.timeout(65000) });
     const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
@@ -270,7 +286,7 @@ export class LiveEngine extends PianoteqEngine {
 export class MidiOutEngine {
   constructor(output) { this.output = output; this.on = new Set(); this.screen = new Set(); }
   get ready() { return !!this.output && this.output.state === 'connected'; }
-  set volume(_) {}
+  set gainDb(_) {} // the instrument's own volume control applies
   async resume() {}
   get outputLatency() { return 0; }
   play(events) {

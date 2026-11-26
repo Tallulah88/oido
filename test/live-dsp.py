@@ -179,6 +179,51 @@ class LiveTests(unittest.TestCase):
         self.assertEqual([core.midi_drop_reason(tuple(m)) for m in ([0xB0, 19, 0], [0xC0, 1], [0xB0, 7, 127])],
                          ["cc19", "program", "cc7"])
 
+    def test_live_gain_ramps_over_one_block_and_full_scale_overloads_are_counted(self):
+        spec = importlib.util.spec_from_file_location("live_host", ROOT / "tools" / "live-host.py")
+        live_host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(live_host)
+        for bad in (-0.1, 4.01, float("nan"), True, "1"):
+            with self.assertRaises(ValueError):
+                live_host.check_gain(bad)
+        self.assertEqual(live_host.check_gain(4), 4)
+
+        class Plugin:
+            def __call__(self, messages, duration, sample_rate, buffer_size, reset):
+                return np.full((2, buffer_size), 0.5, dtype=np.float32)
+
+        host = live_host.Host.__new__(live_host.Host)
+        host.core, host.np = core, np
+        host.sd = SimpleNamespace(CallbackAbort=RuntimeError)
+        host.plugin, host.convolver, host.native, host.error = Plugin(), None, None, None
+        host.rate, host.timeline = core.RATE, core.Timeline(core.RATE)
+        host.commands = live_host.queue.Queue()
+        host.config, host.muted = {"gain": 1.0}, False
+        host.gain = host.target_gain = 1.0
+        host.ceiling = 1.0
+        host.measurements = {k: [] for k in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs", "dacLeadMs")}
+        host.frames_seen, host.flags = live_host.collections.Counter(), live_host.collections.Counter()
+        host.first_callback = host.last_callback = None
+        host.callbacks = host.output_underflows = host.deadline_exceeded = host.clipped_samples = host.last_frames = 0
+        host.maximum_callback_ms = host.raw_peak = host.corrected_peak = host.output_peak = host.last_peak = 0.0
+        timing = SimpleNamespace(outputBufferDacTime=0, currentTime=0)
+        out = np.zeros((64, 2), dtype=np.float32)
+        host.callback(out, 64, timing, None)
+        np.testing.assert_allclose(out, 0.5)
+        done = live_host.threading.Event()
+        host.commands.put({"op": "gain", "gain": 3.0, "request": {}, "done": done})
+        host.callback(out, 64, timing, None)
+        self.assertTrue(done.is_set())
+        ramp = out[:, 0]
+        self.assertAlmostEqual(float(ramp[0]), 0.5)  # starts at the old gain: no step
+        self.assertTrue(np.all(np.diff(ramp) >= 0) and ramp[1] > ramp[0])
+        self.assertEqual(host.config["gain"], 3.0)
+        host.callback(out, 64, timing, None)
+        np.testing.assert_allclose(out, 1.0)  # 0.5 × 3 = 1.5 → held at the full-scale safety net…
+        overloaded = int(np.count_nonzero(0.5 * np.linspace(1, 3, 64, endpoint=False) > 1.0))
+        self.assertEqual(host.clipped_samples, overloaded * 2 + 128)  # …and every sample is counted
+        self.assertEqual(host.error, None)
+
     def test_rejects_unbalanced_notes(self):
         with self.assertRaises(ValueError):
             core.Timeline().play([{"atMs": 0, "bytes": [0x90, 60, 72]}])

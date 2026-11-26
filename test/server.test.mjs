@@ -108,21 +108,21 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     const put = (revision, body = {}) => fetch(url + '/api/progress', { method: 'PUT', body: JSON.stringify(body), headers: { 'If-Match': `"${revision}"` } });
     assert.equal((await fetch(url + '/api/progress', { method: 'PUT', body: '{}' })).status, 428);
     stage = 'initial writes';
-    const results = await Promise.all([put(0, { settings: { volume: 0.2 } }), put(0, { settings: { volume: 0.9 } })]);
+    const results = await Promise.all([put(0, { settings: { sessionLength: 20 } }), put(0, { settings: { sessionLength: 90 } })]);
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
     const current = await fetch(url + '/api/progress');
     const revision = current.headers.get('ETag').replaceAll('"', '');
     assert.match(revision, /^[a-f0-9]{64}$/);
-    const saved = await current.json(); assert.ok([0.2, 0.9].includes(saved.settings.volume));
+    const saved = await current.json(); assert.ok([20, 90].includes(saved.settings.sessionLength));
     assert.equal((await put(revision, { settings: { sessionLength: 0 } })).status, 200);
     assert.equal((await put(revision, [])).status, 400);
     const beforeEdit = (await fetch(url + '/api/progress')).headers.get('ETag').replaceAll('"', '');
     const external = JSON.parse(fs.readFileSync(path.join(dir, 'progress.json')));
-    external.settings.volume = 0.65;
+    external.settings.sessionLength = 65;
     fs.writeFileSync(path.join(dir, 'progress.json'), JSON.stringify(external));
     assert.equal((await put(beforeEdit)).status, 409);
     const edited = await fetch(url + '/api/progress');
-    assert.equal((await edited.json()).settings.volume, 0.65);
+    assert.equal((await edited.json()).settings.sessionLength, 65);
     const externalRevision = edited.headers.get('ETag');
     stage = 'audio validation';
     const invalid = await fetch(url + '/api/pianoteq/midi', { method: 'POST', body: '{"bytes":[240,1,2]}' });
@@ -132,15 +132,20 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     assert.equal((await (await fetch(url + '/api/live/status')).json()).available, false);
     const profile = { engine: 'live', api: 'wasapi', device: 'Any output', block: 0, exclusive: false, gain: 0 };
     for (const correction of ['user-ir/%ZZ.wav', 'user-ir/%2e%2e%5csecret.wav', '../secret.wav']) {
-      const request = { target: 'piano', profile: { ...profile, correction } };
+      const request = { profile: { ...profile, correction } };
       const r = await fetch(url + '/api/live/configure', { method: 'POST', body: JSON.stringify(request) });
       assert.equal(r.status, 400); assert.match((await r.json()).error, /corrección/);
     }
-    for (const request of [{ target: 'tv', profile }, { target: 'pc', profile: { ...profile, device: '' } }, { target: 'pc', profile: { ...profile, engine: 'samples' } }]) {
+    for (const request of [{ profile: null }, { profile: { ...profile, device: '' } }, { profile: { ...profile, engine: 'samples' } }]) {
       const r = await fetch(url + '/api/live/configure', { method: 'POST', body: JSON.stringify(request) });
       assert.equal(r.status, 400, JSON.stringify(request));
     }
     assert.equal((await fetch(url + '/api/live/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' })).status, 400);
+    for (const gainDb of [13, -41, '0', null]) {
+      assert.equal((await fetch(url + '/api/live/gain', { method: 'POST', body: JSON.stringify({ gainDb }) })).status, 400, String(gainDb));
+    }
+    // without an active live stream a valid gain is stored with the profile and applied on the next configure
+    assert.deepEqual(await (await fetch(url + '/api/live/gain', { method: 'POST', body: '{"gainDb":-6}' })).json(), { applied: false });
     assert.equal((await fetch(url + '/api/live/close', { method: 'POST' })).status, 200);
     const malformed = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{oops' });
     assert.equal(malformed.status, 400);

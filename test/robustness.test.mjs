@@ -21,13 +21,13 @@ test('a stale window cannot overwrite progress; damaged JSON recovers without di
     const first = normalizeProgress({});
     files.save(first, '0');
     const revision = files.revision;
-    const changed = structuredClone(first); changed.settings.volume = 0.3;
+    const changed = structuredClone(first); changed.settings.sessionLength = 30;
     files.save(changed, revision);
     assert.throws(() => files.save(first, revision), /otra ventana/);
-    assert.equal(JSON.parse(fs.readFileSync(files.file)).settings.volume, 0.3);
+    assert.equal(JSON.parse(fs.readFileSync(files.file)).settings.sessionLength, 30);
     fs.writeFileSync(files.file, '{broken');
     const recovered = new ProgressFiles(dir);
-    assert.equal(recovered.data.settings.volume, 0.8);
+    assert.equal(recovered.data.settings.sessionLength, 20);
     assert.match(recovered.notice, /recuperó/);
     const damaged = fs.readdirSync(dir).find((s) => s.includes('.damaged-'));
     assert.equal(fs.readFileSync(path.join(dir, damaged), 'utf8'), '{broken');
@@ -42,10 +42,10 @@ test('external edits with an unchanged embedded counter invalidate stale windows
     files.save(normalizeProgress({}), files.revision);
     assert.ok(fs.readdirSync(path.join(dir, 'backups')).some((n) => n.startsWith('progress-')));
     const stale = files.revision;
-    const external = JSON.parse(fs.readFileSync(files.file)); external.settings.volume = 0.21;
+    const external = JSON.parse(fs.readFileSync(files.file)); external.settings.sessionLength = 21;
     fs.writeFileSync(files.file, JSON.stringify(external));
     assert.throws(() => files.save(normalizeProgress({}), stale), /otra ventana/);
-    assert.equal(files.data.settings.volume, 0.21);
+    assert.equal(files.data.settings.sessionLength, 21);
     const restarted = new ProgressFiles(dir);
     assert.equal(restarted.revision, files.revision);
     assert.throws(() => restarted.save(normalizeProgress({}), stale), /otra ventana/);
@@ -57,10 +57,10 @@ test('external edits with an unchanged embedded counter invalidate stale windows
 });
 
 test('invalid settings and nested fields do not crash the UI or erase valid history', () => {
-  const d = normalizeProgress({ settings: { sessionLength: 0, volume: 'LOUD', notation: null },
+  const d = normalizeProgress({ settings: { sessionLength: 0, rhythmBpm: 'LOUD', notation: null },
     exercises: { functional: { level: 999, items: null, recent: [null, {}], total: 17, correct: 12 } }, daily: [] });
   assert.equal(d.settings.sessionLength, 5);
-  assert.equal(d.settings.volume, 0.8);
+  assert.equal(d.settings.rhythmBpm, 80);
   assert.equal(d.settings.notation, 'es');
   assert.equal(d.exercises.functional.total, 17);
   assert.equal(d.exercises.functional.correct, 12);
@@ -328,17 +328,17 @@ test('browser saves serialize revisions, preserve pending offline work and refus
   };
   try {
     const s = new ProgressStore(); await s.load();
-    s.data.settings.volume = 0.3; const first = s.save(true);
-    s.data.settings.volume = 0.4; s.save(true);
+    s.data.settings.sessionLength = 30; const first = s.save(true);
+    s.data.settings.sessionLength = 40; s.save(true);
     await first;
     assert.deepEqual(puts, ['"0"', '"1"']);
     assert.equal(JSON.parse(cache).dirty, false);
     globalThis.fetch = async () => { throw new Error('offline'); };
-    s.data.settings.volume = 0.5; await s.save(true);
+    s.data.settings.sessionLength = 50; await s.save(true);
     assert.equal(JSON.parse(cache).dirty, true);
     globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"2"' } });
     const restarted = new ProgressStore(); await restarted.load();
-    assert.equal(restarted.data.settings.volume, 0.5);
+    assert.equal(restarted.data.settings.sessionLength, 50);
     assert.ok(restarted.pending);
     globalThis.fetch = async () => new Response('{}', { status: 409 });
     await restarted.flush();
@@ -349,9 +349,9 @@ test('browser saves serialize revisions, preserve pending offline work and refus
     assert.ok(conflictedReload.conflict);
     await conflictedReload.flush();
     assert.ok(conflictedReload.pending);
-    globalThis.fetch = async () => new Response('{"settings":{"volume":0.7}}', { headers: { ETag: '"remote-version"' } });
+    globalThis.fetch = async () => new Response('{"settings":{"sessionLength":70}}', { headers: { ETag: '"remote-version"' } });
     await restarted.loadServer();
-    assert.equal(restarted.data.settings.volume, 0.7);
+    assert.equal(restarted.data.settings.sessionLength, 70);
     assert.equal(restarted.revision, 'remote-version');
     assert.equal(restarted.conflict, false); assert.equal(restarted.pending, null);
     assert.equal(JSON.parse(cache).dirty, false);

@@ -517,25 +517,40 @@ def run(url, headed=False):
         page.screenshot(path=OUT / 'phase5-piano-check.png')
         page.locator('#piano-check summary').click()
         page.wait_for_function('() => !document.querySelector("#check-midi").textContent')
-        page.click('#out-switch [data-output="piano"]')
-        page.wait_for_function('() => !window.oido.sound.switching')
-        real_output = page.evaluate('!!window.oido.sound.pianoDevice()')
-        if not real_output:
-            assert page.evaluate('window.oido.sound.where') == 'pc'
-            assert page.evaluate('!!window.oido.sound.problem')
-            page.evaluate('window.oido.sound.pianoDevice = () => ({deviceId:"",label:"Simulated output"})')
+        # Profiles: a fresh install has one generic output; the header switch appears only with two or more.
+        assert page.evaluate('window.oido.store.data.settings.profiles.length') == 1
+        assert page.is_hidden('#out-profile')
+        page.click('#btn-profile-new')
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.store.data.settings.profiles.length === 2')
+        new_id = page.evaluate('window.oido.store.data.settings.profile')
+        assert new_id != 'main', new_id
+        page.fill('#txt-profile-name', 'Altavoces de prueba')
+        page.dispatch_event('#txt-profile-name', 'change')
+        assert page.is_visible('#out-profile')
+        assert page.inner_text('#out-profile option:checked') == 'Altavoces de prueba'
+        new_profile = page.evaluate('window.oido.store.data.settings.profiles[1]')
+        assert new_profile['gainDb'] == -12 and new_profile['correction'] == '' and new_profile['device'] == '', new_profile
+        page.select_option('#sel-engine', 'samples')
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.current === window.oido.sound.samples')
+        assert page.evaluate('window.oido.sound.samples.gainDb') == -12
         page.select_option('#sel-ir', 'ir/clp825.wav')
         page.wait_for_function('() => window.oido.sound.samples.correction === "ir/clp825.wav"')
-        assert page.evaluate('window.oido.sound.where') == 'piano'
-        assert page.evaluate('window.oido.store.data.settings.audio.piano.correction') == 'ir/clp825.wav'
-        assert page.evaluate('window.oido.store.data.settings.audio.pc.correction') == ''
-        page.screenshot(path=OUT / 'settings-piano.png')
+        profiles = page.evaluate('window.oido.store.data.settings.profiles')
+        assert [x['correction'] for x in profiles] == ['', 'ir/clp825.wav'], profiles  # corrections stay per profile
+        # gain is applied in place, without reselecting the engine or touching its correction
+        page.evaluate('''() => { const r = document.querySelector('#rng-gain'); r.value = '-6.5';
+          r.dispatchEvent(new Event('input', {bubbles:true})); r.dispatchEvent(new Event('change', {bubbles:true})); }''')
+        page.wait_for_function('() => window.oido.store.data.settings.profiles[1].gainDb === -6.5')
+        assert page.evaluate('window.oido.sound.samples.gainDb') == -6.5
+        assert page.inner_text('#gain-value') == '−6,5 dB', page.inner_text('#gain-value')
+        page.screenshot(path=OUT / 'settings-profiles.png')
         ir = ROOT / 'public' / 'ir' / 'clp825.wav'
         page.set_input_files('#file-ir', files=[{'name': 'E2E room.wav', 'mimeType': 'audio/wav', 'buffer': ir.read_bytes()}])
         page.wait_for_function('() => window.oido.sound.samples.correction.startsWith("user-ir/")')
         page.on('dialog', lambda d: d.accept())
         page.click('#btn-ir-del')
         page.wait_for_function('() => window.oido.sound.samples.correction === "" && !window.oido.sound.switching')
+        assert all(x['correction'] == '' for x in page.evaluate('window.oido.store.data.settings.profiles'))
         page.set_input_files('#file-ir', files=[{'name': 'bad.wav', 'mimeType': 'audio/wav', 'buffer': b'not audio'}])
         page.wait_for_function('() => document.querySelector("#profile-info").textContent.includes("No se pudo")')
         page.select_option('#sel-ir', 'ir/clp825.wav')
@@ -544,20 +559,24 @@ def run(url, headed=False):
         devices = [{'api': 'asio', 'name': 'Test DAC ASIO'}, {'api': 'wasapi', 'name': 'Speakers (Test DAC)', 'isDefault': True},
                    {'api': 'wasapi', 'name': 'Line (Test piano)'}]
         live = {'state': 'off', 'available': True, 'info': None, 'devices': devices, 'midiPorts': []}
-        virtual_midi, configured = [], []
+        virtual_midi, configured, gains, detected = [], [], [], []
         def live_api(route):
             op = route.request.url.split('/api/live/')[1].split('?')[0]
             if op == 'configure':
                 body = route.request.post_data_json
                 configured.append(body)
                 prof = body['profile']
-                live.update(state='ready', requested={'rate': prof['rate']}, info={'active': True,
+                live.update(state='ready', requested={'rate': prof['rate']}, info={'active': True, 'outputSamplePeak': 0.5, 'ceilingClippedSamples': 3,
                   'effective': {'api': prof['api'], 'exclusive': prof['exclusive'], 'device': prof['device'], 'rate': prof['rate'],
                                 'block': prof['block'], 'reportedOutputLatencyMs': 12.7, 'correction': bool(prof['correction'])},
                   'midiInput': {'native': True, 'open': [], 'missing': [], 'dropped': {}}})
             elif op == 'detect':
+                detected.append(route.request.post_data_json)
                 best = {'api': 'asio', 'device': 'Test DAC ASIO', 'block': 64, 'exclusive': False, 'rate': 44100}
                 route.fulfill(json={'results': [{**best, 'ok': True, 'reportedLatencyMs': 3.5}], 'best': best}); return
+            elif op == 'gain':
+                gains.append(route.request.post_data_json['gainDb'])
+                route.fulfill(json={'applied': True}); return
             elif op == 'close':
                 live.update(state='off', info=None)
             elif op == 'midi':
@@ -566,17 +585,27 @@ def run(url, headed=False):
         page.route('**/api/live/**', live_api)
         page.evaluate('async () => { await oido.sound.direct.refresh(); oido.show("settings"); }')
         page.evaluate('window.oido.sound.samples.live([0x90,60,32])')
+        page.select_option('#sel-engine', 'live')
+        page.wait_for_function('() => !window.oido.sound.switching')
         page.select_option('#sel-route', 'wasapi-ex::Line (Test piano)')
-        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.current === window.oido.sound.direct')
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.current === window.oido.sound.direct && window.oido.sound.direct.info.info?.effective?.device === "Line (Test piano)"')
         assert page.evaluate('window.oido.sound.samples.voices.size === 0 && window.oido.sound.samples.held.size === 0')
         body = configured[-1]
-        assert body['target'] == 'piano' and body['profile']['exclusive'] is True and body['profile']['block'] == 0, body
-        assert body['profile']['correction'] == 'ir/clp825.wav', body  # the piano profile keeps its own correction
+        assert 'target' not in body and body['profile']['name'] == 'Altavoces de prueba', body
+        assert body['profile']['exclusive'] is True and body['profile']['block'] == 0 and body['profile']['gainDb'] == -6.5, body
+        assert body['profile']['correction'] == 'ir/clp825.wav', body  # the profile keeps its own correction
         assert 'En vivo · WASAPI excl.' in page.inner_text('#pill-sound') and '12,7 ms' in page.inner_text('#pill-sound')
         assert 'WASAPI exclusivo · Line (Test piano)' in page.inner_text('#sel-route option:checked')
         assert page.is_disabled('#sel-block'), 'Windows chooses the exclusive WASAPI period'
         info = page.inner_text('#profile-info')
-        assert 'Solicitado' in info and 'Efectivo' in info and 'declarada por el controlador' in info
+        assert 'Solicitado' in info and 'Efectivo' in info and 'declarada por el controlador' in info and 'recortad' in info, info
+        # a live gain change is one small request, never a reconfiguration of the audio stream
+        count = len(configured)
+        page.evaluate('''() => { const r = document.querySelector('#rng-gain'); r.value = '-3';
+          r.dispatchEvent(new Event('input', {bubbles:true})); r.dispatchEvent(new Event('change', {bubbles:true})); }''')
+        page.wait_for_function('() => window.oido.store.data.settings.profiles[1].gainDb === -3')
+        page.wait_for_timeout(400)
+        assert gains and gains[-1] == -3 and len(configured) == count, (gains, len(configured), count)
         page.evaluate('''() => { for(const note of [60,64,67]) oido.midi.simulate("noteon",{note,vel:90}); }''')
         page.wait_for_function('() => !window.oido.sound.direct._busy')
         assert virtual_midi == [0x9f, 60, 97, 0x9f, 64, 97, 0x9f, 67, 97]
@@ -585,12 +614,16 @@ def run(url, headed=False):
         assert virtual_midi[-9:] == [0x8f, 60, 0, 0x8f, 64, 0, 0x8f, 67, 0]
         page.select_option('#sel-ir', '')
         page.wait_for_function('() => !window.oido.sound.switching && !window.oido.sound.direct.info.info.effective.correction')
-        # the headphone profile is independent: switching output must not carry the piano route or correction
-        page.click('#out-switch [data-output="pc"]')
-        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.where === "pc"')
-        assert configured[-1]['target'] == 'pc' and configured[-1]['profile']['device'] != 'Line (Test piano)', configured[-1]
-        page.click('#out-switch [data-output="piano"]')
-        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.current === window.oido.sound.direct && window.oido.sound.where === "piano"')
+        page.select_option('#sel-ir', 'ir/clp825.wav')
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.direct.info.info.effective.correction')
+        # the other profile is independent: switching must not carry this route, correction or gain
+        page.select_option('#out-profile', 'main')
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.profileId === "main" && window.oido.sound.current === window.oido.sound.direct')
+        main = configured[-1]['profile']
+        assert main['device'] != 'Line (Test piano)' and main['correction'] == '' and main['gainDb'] == 0, main
+        page.select_option('#out-profile', new_id)
+        page.wait_for_function('(id) => !window.oido.sound.switching && window.oido.sound.profileId === id && window.oido.sound.current === window.oido.sound.direct', arg=new_id)
+        assert configured[-1]['profile']['correction'] == 'ir/clp825.wav' and configured[-1]['profile']['gainDb'] == -3
         page.click('[data-go="home"]')
         page.click('[data-start="melodies"]')
         introductions(page)
@@ -599,6 +632,7 @@ def run(url, headed=False):
         wait_phase(page, 'paused')
         page.wait_for_function('() => window.oido.sound.current === window.oido.sound.samples')
         assert page.evaluate('window.oido.trainer.session.n') == scored
+        # the device is not reachable from the browser: never apply its correction to the default output
         assert page.evaluate('window.oido.sound.samples.correction') == ''
         assert page.evaluate('window.oido.sound.degraded')
         assert 'bad' in page.get_attribute('#pill-sound', 'class'), 'strict latency mode must flag the slower engine'
@@ -607,43 +641,50 @@ def run(url, headed=False):
         page.select_option('#sel-engine', 'samples')
         page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.current === window.oido.sound.samples && !window.oido.sound.degraded')
         page.unroute('**/api/live/**', live_api)
-        print('Live UI contract: corrected/dry mode, failure pause and honest sample fallback OK (mock protocol)')
-        # Rapid switches must finish in the latest requested route with no stale convolution.
-        page.evaluate('''() => { for(let i=0;i<10;i++){
-          document.querySelector('#out-switch [data-output="pc"]').click();
-          document.querySelector('#out-switch [data-output="piano"]').click();
-        } document.querySelector('#out-switch [data-output="pc"]').click(); }''')
-        page.wait_for_function('() => window.oido.sound.where === "pc" && !window.oido.sound.samples.correction', timeout=15000)
+        print('Live UI contract: profiles, in-place gain, corrected/dry mode, failure pause and honest sample fallback OK (mock protocol)')
+        # Rapid switches must finish in the latest requested profile with no stale convolution.
+        page.evaluate('''(id) => { const sel = document.querySelector('#out-profile');
+          const pick = (v) => { sel.value = v; sel.dispatchEvent(new Event('change')); };
+          for(let i=0;i<10;i++){ pick('main'); pick(id); } pick('main'); }''', new_id)
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.profileId === "main" && !window.oido.sound.samples.correction', timeout=15000)
+        # deleting the active profile falls back to the remaining one and hides the header switch
+        page.select_option('#sel-profile', new_id)
+        page.wait_for_function('(id) => !window.oido.sound.switching && window.oido.sound.profileId === id', arg=new_id)
+        page.click('#btn-profile-del')
+        page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.profileId === "main"')
+        assert page.evaluate('window.oido.store.data.settings.profiles.map((p) => p.id)') == ['main']
+        assert page.is_hidden('#out-profile') and page.is_disabled('#btn-profile-del')
         page.click('#btn-diagnostics')
         page.wait_for_function('() => document.querySelector("#diagnostics").textContent.includes("progressRevision")')
         assert 'progressRevision' in page.inner_text('#diagnostics')
         diagnostics = json.loads(page.inner_text('#diagnostics'))
         assert isinstance(diagnostics['sound']['engine'], str) and '=>' not in diagnostics['sound']['engine'], diagnostics['sound']
         assert diagnostics['sound']['latencyChecks'][0]['verdict'] == 'slight'
+        assert diagnostics['sound']['activeProfile']['id'] == 'main', diagnostics['sound']
         awaitable = page.evaluate('window.oido.store.save(true)')
         assert not page.evaluate('window.oido.store.conflict')
         assert not page.evaluate('window.oido.store.pending')
         assert not errors, errors
         assert not http_errors, http_errors
         current = ctx.request.get(url + '/api/progress')
-        remote = current.json(); remote['settings']['volume'] = 0.23
+        remote = current.json(); remote['settings']['sessionLength'] = 23
         assert ctx.request.put(url + '/api/progress', data=json.dumps(remote),
                                headers={'If-Match': current.headers['etag']}).status == 200
-        page.evaluate('''async () => { window.oido.store.data.settings.volume=0.91;
+        page.evaluate('''async () => { window.oido.store.data.settings.sessionLength=91;
           await window.oido.store.save(true); }''')
         assert page.evaluate('window.oido.store.conflict')
         for _ in range(2):
             page.reload()
             page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
-            assert page.evaluate('window.oido.store.conflict && window.oido.store.data.settings.volume === 0.91')
-            assert ctx.request.get(url + '/api/progress').json()['settings']['volume'] == 0.23
+            assert page.evaluate('window.oido.store.conflict && window.oido.store.data.settings.sessionLength === 91')
+            assert ctx.request.get(url + '/api/progress').json()['settings']['sessionLength'] == 23
         page.click('[data-go="settings"]')
         with page.expect_download() as exported:
             page.click('#btn-load-server')
         exported.value.save_as(OUT / 'conflict-export.json')
-        assert json.loads((OUT / 'conflict-export.json').read_text())['settings']['volume'] == 0.91
-        page.wait_for_function('() => !window.oido.store.conflict && window.oido.store.data.settings.volume === 0.23')
-        assert ctx.request.get(url + '/api/progress').json()['settings']['volume'] == 0.23
+        assert json.loads((OUT / 'conflict-export.json').read_text())['settings']['sessionLength'] == 91
+        page.wait_for_function('() => !window.oido.store.conflict && window.oido.store.data.settings.sessionLength === 23')
+        assert ctx.request.get(url + '/api/progress').json()['settings']['sessionLength'] == 23
         assert http_errors == [(url + '/api/progress', 409)], http_errors
         assert all(e == 'Failed to load resource: the server responded with a status of 409 (Conflict)' for e in errors), errors
         page.evaluate('''() => { const s=window.oido.sound; s.play([{t:0,notes:[60],dur:5}]); s.stop(); }''')

@@ -135,3 +135,12 @@ La continuación y revisión de estas conclusiones está en [Fase 3](PHASE3.md) 
 - **No modificar el driver Yamaha.** Su modo *Stable* fija 15,3 ms. Se recomienda el modo *Low Latency* en su panel, sin cambiarlo automáticamente.
 
 Detalle y evidencia en [Fase 6](PHASE6.md).
+
+## Fase 7: volumen y perfiles universales (decisiones revisadas)
+
+- **Niveles basados en evidencia, no en suposiciones.** Un estudio offline con el Pianoteq real (12 escenarios habituales, exigentes y extremos; pico verdadero y muestras recortadas) mostró que el techo 0,25 y la ganancia ≤0,2 de los altavoces eran a la vez bajos y recortaban. Pasan a −9 dB con techo 1,0: unos 5 dB más fuertes y sin recortes en interpretaciones plausibles.
+- **Sin compresor ni limitador.** Se retiró el compresor del motor de muestras. El techo solo es una red de seguridad que se cuenta y se muestra. Los auriculares siguen a 0 dB: el instrumento ya roza 0 dBFS en *ff*, así que más volumen debe venir del amplificador analógico.
+- **Ganancia en dB por perfil, tras la corrección y en caliente.** El preset no se toca y el stream no se reabre.
+- **Perfiles con nombre en lugar de auriculares/altavoces.** Ninguna capacidad depende del tipo de aparato y la entrada MIDI es independiente. El cambio rápido de la cabecera solo aparece con ≥2 perfiles. La configuración del autor se migra sin pérdidas.
+
+Detalle y evidencia en [Fase 7](PHASE7.md).

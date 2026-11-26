@@ -4,7 +4,7 @@
 
 Oído reproduce un sonido —una nota en contexto tonal, un intervalo, un acorde, una melodía o un ritmo— o muestra una partitura, y tú respondes **tocando tu piano digital** conectado por USB/MIDI. Evalúa la respuesta, explica el error, enseña lo que aún no dominas y programa repasos según tu progreso. Siete modalidades, práctica diaria guiada, estadísticas por contexto y control desde los pedales.
 
-Se desarrolló para un equipo concreto (Yamaha Clavinova CLP-825, Pianoteq 9 con el Shigeru Kawai SK-EX y unos auriculares TOPPING), pero funciona con cualquier teclado MIDI y sin Pianoteq.
+Se desarrolló para un equipo concreto (Yamaha Clavinova CLP-825, Pianoteq 9 con el Shigeru Kawai SK-EX y unos auriculares Sennheiser HD 650 con un DAC TOPPING), pero funciona con cualquier teclado MIDI y sin Pianoteq.
 
 ## Empezar desde este repositorio
 
@@ -25,7 +25,7 @@ Abre `http://localhost:8765` en Edge o Chrome, permite el acceso MIDI y conecta 
 3. **Sonido básico**: un piano sintético sencillo generado en el navegador cuando no hay muestras. Sirve para practicar, pero no es un timbre realista.
 4. **El propio piano**: en Ajustes, «sonido interno del Clavinova» envía las notas al instrumento por MIDI.
 
-La ruta con corrección de sala por los altavoces del piano (`tools\live-*`, Python 3.12) y las IR de `public\ir` son específicas del equipo original; consulta [`tools/live-README.md`](tools/live-README.md) si quieres adaptarlas. Algunos nombres de dispositivos (Clavinova, TOPPING) se detectan por defecto, pero las salidas se pueden elegir en Ajustes.
+La ruta con corrección de sala por los altavoces del piano (`tools\live-*`, Python 3.12) y las IR de `public\ir` son específicas del equipo original; consulta [`tools/live-README.md`](tools/live-README.md) si quieres adaptarlas. Ningún dispositivo está fijado en el código: las salidas se configuran como perfiles en Ajustes.
 
 El resto de este documento describe el uso cotidiano en el equipo original.
 
@@ -81,37 +81,39 @@ El pedal derecho conserva su función musical. Con los atajos activados, los men
 
 ## Sonido y salidas
 
-Cada salida (PC/auriculares y altavoces del piano) tiene **su propio perfil** en Ajustes:
+El sonido se organiza en **perfiles de salida** con el nombre que tú elijas («Auriculares», «Monitores», «Interfaz USB»…). Oído no supone qué hay al otro lado: un perfil es solo *qué suena, por dónde y cómo*. En Ajustes puedes crear, duplicar, renombrar y eliminar perfiles (hasta 8); cada uno guarda:
 
-- **Motor:** Pianoteq en vivo, standalone (solo PC) o muestras.
-- **Controlador y salida:** ASIO, WASAPI compartido o WASAPI exclusivo.
-- **Búfer**, **frecuencia de muestreo**, **corrección acústica** y **volumen**.
+- **Motor:** Pianoteq en vivo (VST3 en un host propio, mínima latencia), Pianoteq como aplicación, muestras del navegador (sin Pianoteq) o **instrumento MIDI** (las notas suenan con el sonido interno de tu teclado).
+- **Controlador y dispositivo:** ASIO, WASAPI compartido o WASAPI exclusivo, con el nombre exacto del dispositivo.
+- **Búfer**, **frecuencia de muestreo**, **corrección acústica** (IR opcional), **ganancia en dB** y si se **monitoriza** lo que tocas.
 
-**Detectar** prueba en silencio los controladores plausibles y elige el de menor latencia estable. No hay nombres de dispositivos fijos: sirve cualquier interfaz, DAC o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada y underruns). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
+La entrada MIDI es independiente: se elige aparte y puede ser otro aparato distinto de la salida. Con dos perfiles o más aparece un selector rápido en la cabecera; con uno solo, no estorba. Un perfil nuevo empieza a −12 dB para que el primer sonido por un dispositivo desconocido nunca sea fuerte.
 
-Los mensajes MIDI irrelevantes del piano (por ejemplo CC19, volumen o program change) se descartan y se cuentan, sin tumbar el motor. Detalles y medidas: [`docs/PHASE6.md`](docs/PHASE6.md).
+**Detectar** prueba en silencio los controladores plausibles y elige el de menor latencia estable. No hay nombres de dispositivos fijos: sirve cualquier interfaz, DAC, altavoz o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada, underruns, pico de salida y muestras recortadas). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
 
-Lo que sigue describe la configuración de referencia de este proyecto:
+Los mensajes MIDI irrelevantes del piano (por ejemplo CC19, volumen o program change) se descartan y se cuentan, sin tumbar el motor. Latencia: [`docs/PHASE6.md`](docs/PHASE6.md); niveles y perfiles: [`docs/PHASE7.md`](docs/PHASE7.md).
 
-**Auriculares:** Pianoteq en vivo, preset **Shigeru Kawai SK-EX Warm original**, sin corrección de sala. La monitorización permite oír lo que tocas con el volumen del piano al mínimo. Se usan preferencias privadas con la entrada MIDI nativa deshabilitada: así el piano no entra dos veces en Pianoteq ni elude el interruptor de monitorización. Tus preferencias originales se copian, no se editan.
+### Volumen y margen
 
-**Altavoces del Clavinova:** **Pianoteq VST3 en vivo → IR seleccionada → Line (Clavinova)** por USB. Conserva el modelado, las velocidades y los pedales del **SK-EX Warm original**, no una recreación por muestras. En Ajustes, «Pianoteq en vivo si está disponible» es el modo habitual; «Muestras» conserva la alternativa anterior. La cabecera muestra el motor efectivo y si hay corrección. «Ninguna» respeta el bypass: no se impone otro filtro. No se cambia la salida predeterminada de Windows, que sigue siendo TOPPING en este equipo.
+La ganancia se aplica **después** de la corrección y antes de la salida, sin tocar el preset, sin compresor ni limitador. **0 dB deja el instrumento tal cual.** Medidas reales con Pianoteq (ver `docs/PHASE7.md`): tocando de forma habitual sobran más de 5 dB; acordes *ff* de 8–10 notas con pedal pueden rozar o superar 0 dBFS durante fracciones de milisegundo. Si una corrección realza graves, baja la ganancia de ese perfil (en el equipo de referencia, −9 dB). Si te falta volumen, sube primero el volumen analógico del amplificador o DAC: la señal digital ya está cerca de su máximo. Las muestras recortadas se cuentan en el diagnóstico; si aparecen a menudo, baja unos dB.
 
-El directo utiliza un estado completo Warm verificado y privado, independiente del preset predeterminado actual. **Mientras está activo, protege contra escritura las preferencias originales de Pianoteq.** Selecciona muestras o auriculares antes de abrir/editar otra instancia de Pianoteq o Cantabile; no se cierran programas ajenos. Al cambiar de salida se cierra primero el motor propio anterior, sin sumar una ruta seca y otra corregida.
+El directo utiliza un estado completo de Pianoteq verificado y privado, independiente del preset predeterminado. **Mientras está activo, protege contra escritura las preferencias originales de Pianoteq.** Elige un perfil de muestras antes de abrir/editar otra instancia de Pianoteq o Cantabile; no se cierran programas ajenos. Al cambiar de perfil se cierra primero el motor propio anterior, sin sumar dos rutas. Cambiar solo la ganancia no reabre el audio.
 
-El directo admite IR a **44,1 kHz** y ganancia externa de 0 a 0,2, inicialmente 0,12. La IR se conserva completa, compensando la normalización interna del convolucionador. Otras frecuencias o un fallo explícito del host conducen a las muestras. Estas siguen teniendo una sola capa de velocidad y 6,5 s de duración; no equivalen al modelado completo. El techo de muestras del directo es 0,25: **no garantiza pico verdadero ni volumen acústico seguro**. Empieza con volumen físico bajo.
+El directo admite IR a **44,1 kHz**, conservada completa. Otras frecuencias o un fallo explícito del host conducen a las muestras, que tienen una sola capa de velocidad y 6,5 s de duración: no equivalen al modelado completo. Empieza con volumen físico bajo al probar un dispositivo nuevo.
 
-La monitorización corregida por altavoces está desactivada inicialmente. Para activarla sin oír dos instrumentos, configura *Local Control Off* en el piano; Oído no cambia ese ajuste automáticamente. También puedes seleccionar el sonido interno del Clavinova en Ajustes.
+Si la salida es el propio piano digital y activas la monitorización, configura *Local Control Off* en el piano para no oír dos instrumentos; Oído no cambia ese ajuste automáticamente.
 
 Si Pianoteq falla, se intenta usar las muestras y se pausa la pregunta sin puntuarla. Puedes reanudarla con `P` o el pedal central. La recuperación del motor se intenta en segundo plano; el retorno al directo se hace al reanudar o entre preguntas, no cambiando el timbre a mitad de una.
 
 Si el piano se desconecta o la ventana deja de estar visible, se pausa la pregunta. Reanuda con `P` o el pedal central; la aplicación vuelve a comprobar el sonido. Una toma rítmica interrumpida no puntúa. Los mensajes de la cabecera distinguen problemas de MIDI, sonido y guardado.
 
+**Configuración de referencia** del autor: perfil «Auriculares» (Pianoteq en vivo, ASIO, DAC USB, búfer 64, 0 dB, sin corrección) y perfil «Altavoces del piano» (Pianoteq en vivo, WASAPI exclusivo hacia la salida USB del Clavinova, IR de sala, −9 dB), ambos con el preset Shigeru Kawai SK-EX Warm original.
+
 ### Correcciones de sala
 
-En Ajustes puedes añadir una IR WAV mono/estéreo, de hasta 10 s y 50 MB. Se comprueban formato, estructura y valores inválidos; no se sobrescribe otra IR con el mismo nombre. Las propias se guardan en `data\ir`; las originales permanecen en `public\ir`. La corrección solo se aplica en el modo de altavoces.
+En Ajustes puedes añadir una IR WAV mono/estéreo, de hasta 10 s y 50 MB. Se comprueban formato, estructura y valores inválidos; no se sobrescribe otra IR con el mismo nombre. Las propias se guardan en `data\ir`; las originales permanecen en `public\ir`. Cada perfil elige su corrección (o ninguna).
 
-Si faltan etiquetas de audio, pulsa **Buscar**. El permiso de micrófono permite enumerar dispositivos; **la app no graba el micrófono**. No se abre esa petición automáticamente al cambiar de modo. Comprueba que Windows permite `Line (Clavinova)` y que otro programa no ocupa su ASIO.
+Si faltan etiquetas de audio, pulsa **Buscar**. El permiso de micrófono permite enumerar dispositivos; **la app no graba el micrófono**. No se abre esa petición automáticamente al cambiar de modo. Si un dispositivo no aparece, comprueba que Windows lo permite y que otro programa no ocupa su ASIO.
 
 ## Progreso y recuperación
 

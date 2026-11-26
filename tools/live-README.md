@@ -56,7 +56,7 @@ No se usan los picos anteriores potencialmente contaminados para atribuir salida
 
 Cada ruta se ejercitó unos **20 s**, con nueve notas simultáneas a velocidad 72,
 936 eventos de guion, una nota viva y sustain 0/64/127. Un único `OutputStream`
-estuvo abierto en cada momento. Ganancia externa 0,08; techo de muestras 0,25.
+estuvo abierto en cada momento. Ganancia externa 0,08; techo de muestras 0,25 (valores de entonces; desde la fase 7 la ganancia va en dB por perfil y el techo es 1,0, ver `docs/PHASE7.md`).
 
 | Ruta | Frames de callback observados | Latencia de salida que declara PortAudio | Callback mediana / p95 / máximo | CPU del proceso, % de un núcleo |
 | --- | ---: | ---: | ---: | ---: |
@@ -182,22 +182,29 @@ Cada petición admite `id`; respuesta `{id,ok,result}` o `{id,ok:false,error}`.
 No se registra estado/licencia del plugin. Ejemplos:
 
 ```json
-{"id":1,"op":"configure","route":"speakers","api":"wasapi","block":128,"gain":0.08,"measurementWindow":2048}
+{"id":1,"op":"configure","label":"Altavoces","api":"wasapi","exclusive":true,"block":0,"irPath":"C:/ruta/sala.wav","gain":0.355,"measurementWindow":2048}
 {"id":2,"op":"midi","messages":[[144,60,72],[144,64,72],[144,67,72]]}
 {"id":3,"op":"midi","bytes":[176,64,127]}
 {"id":4,"op":"play","events":[{"atMs":0,"bytes":[145,48,72]},{"atMs":1000,"bytes":[129,48,64]}]}
 {"id":5,"op":"stop"}
 {"id":6,"op":"panic"}
-{"id":7,"op":"configure","route":"headphones","api":"asio","block":64,"gain":0.08}
+{"id":7,"op":"configure","label":"Auriculares","api":"asio","block":64,"irPath":"","gain":1.0}
+{"id":10,"op":"gain","gain":0.5}
 {"id":8,"op":"status"}
 {"id":9,"op":"quit"}
 ```
 
-- `configure`: solo la ruta elegida; `speakers` usa la IR builtin si se omite
-  `irPath`, una ruta WAV finita a 44,1 kHz si se proporciona, o bypass con
-  `irPath:""`. `headphones` siempre seca. La API HTTP confina esas rutas a las
-  carpetas de IR propias/builtin; no acepta un archivo arbitrario del equipo.
-  Ganancia finita 0–0,2; producción usa inicialmente 0,12. APIs `wasapi`/`asio`, nombres exactos de dispositivos;
+- `configure`: abre una sola salida. `label` es solo descriptivo (≤40
+  caracteres); no hay rutas fijas «auriculares/altavoces». `irPath` es una ruta
+  WAV finita a 44,1 kHz, o `""` (u omitido) para salida seca. La API HTTP confina
+  esas rutas a las carpetas de IR propias/builtin; no acepta un archivo
+  arbitrario del equipo. `gain` lineal finita 0–4 (+12 dB), aplicada tras la IR;
+  el servidor la envía como `10^(gainDb/20)` del perfil (si se omite, 0,08 por
+  prudencia). `ceiling` (0,05–1, por defecto 1,0) es solo una red de seguridad:
+  las muestras recortadas se cuentan en `ceilingClippedSamples` y el pico en
+  `lastOutputSamplePeak`.
+- `gain`: cambia la ganancia en caliente con una rampa de un bloque, sin
+  reabrir el stream (`/api/live/gain`). APIs `wasapi`/`asio`, nombres exactos de dispositivos;
   no fallback a Windows predeterminado. Bloques 0/64/128/256/512; 0 solicita
   tamaño nativo, **no significa cero latencia**. `exclusive:true` requiere 0.
   `latencyMs` es solo una petición al driver, no una garantía. `measurementWindow`

@@ -123,7 +123,7 @@ test('schema three migration keeps totals and explicit contextual trials but nev
     recent: [{ item: 7, ok: 0, scope: 'intervals|harmonic' }],
   } } };
   const d = normalizeProgress(raw), s = d.exercises.intervals;
-  assert.equal(d.version, 4);
+  assert.equal(d.version, 5);
   assert.equal(s.total, 120); assert.equal(s.correct, 100); assert.equal(s.maxLevel, 2);
   assert.equal(itemHistory(s, 7, 'intervals|ascending|level:0').independentOk, 1);
   assert.equal(itemHistory(s, 7, 'intervals|harmonic|level:1').independentOk, 0);
