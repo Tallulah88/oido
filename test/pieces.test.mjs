@@ -1,7 +1,7 @@
 // Musical checks of generated reading and rhythm material, on many seeds.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readingPiece, rhythmPiece, LEVEL_SPECS, playable, speller } from '../public/js/pieces.js';
+import { readingPiece, rhythmPiece, LEVEL_SPECS, playable, speller, PIECE_GEN } from '../public/js/pieces.js';
 import { KEYS, keyAlter } from '../public/js/score.js';
 
 const LETTERS = 'CDEFGAB';
@@ -78,4 +78,16 @@ test('treble melodies sit on the staff in every key: none at level 5–6 needs a
       assert.ok(Math.min(...notes) >= lo && Math.max(...notes) <= hi, `L${level} ${piece.key} seed ${seed}: ${Math.min(...notes)}–${Math.max(...notes)}`);
     }
   }
+});
+
+// A seed names a piece only within one generator revision (delayed checks replay seeds). If this fails because the
+// generator changed on purpose, bump PIECE_GEN for that kind and record the new revision and fingerprint here.
+test('generator output for stored seeds only changes together with its revision', () => {
+  const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0; return h.toString(16); };
+  const sig = (c) => JSON.stringify(c.perf.map((p) => [p.beat, p.notes]));
+  const reading = [], rhythm = [];
+  for (const [l, its] of [[4, [100, 101]], [5, [100, 101]], [6, [102]], [7, [102]]]) for (const it of its) for (let s = 1; s <= 25; s++) reading.push(sig(readingPiece(l, it, s).compiled));
+  for (const it of [6, 7, 8, 9, 10]) for (let s = 1; s <= 25; s++) rhythm.push(sig(rhythmPiece(it, s).compiled));
+  assert.deepEqual({ reading: [PIECE_GEN.reading, fnv(reading.join('|'))], rhythm: [PIECE_GEN.rhythm, fnv(rhythm.join('|'))] },
+    { reading: [2, '6328cac8'], rhythm: [1, '5cd0eb1f'] });
 });

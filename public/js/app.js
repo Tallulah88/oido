@@ -1136,7 +1136,8 @@ const trainer = {
     const next = { label: 'Siguiente pieza', fn: () => this.pieceNext() };
     const again = { label: 'Repetir', fn: () => this.runTake(this.retake(t)) };
     const listen = { label: '♫ Escuchar', fn: () => this.listenModel() };
-    const practise = bar !== null && bar !== undefined && t.compiled.bars > 1 && !rep.ok
+    // Offered whenever a bar is located, so the suggested next action always has its control; it leads only on a failed take.
+    const practise = bar !== null && bar !== undefined && t.compiled.bars > 1
       ? { label: `Practicar compás ${bar + 1}`, fn: () => this.practiceBar(bar) } : null;
     let list;
     if (t.purpose === 'bar') {
@@ -1146,9 +1147,9 @@ const trainer = {
       list = [{ label: 'Repetir esta mano', fn: () => this.runTake(this.retake(t)) },
         { label: t.purpose === 'right' ? 'Mano izquierda' : 'Las dos manos', fn: () => this.applyStep(q.step + 1), primary: true }];
     } else {
-      list = [...(practise ? [{ ...practise, primary: true }] : []), listen, again,
+      list = [...(practise ? [{ ...practise, primary: !rep.ok }] : []), listen, again,
         ...(t.purpose === 'both' && !rep.ok ? [{ label: 'Manos separadas', fn: () => this.applyStep(2) }] : []),
-        { ...next, label: q.apply ? 'Siguiente pieza' : 'Siguiente', primary: !practise }];
+        { ...next, label: q.apply ? 'Siguiente pieza' : 'Siguiente', primary: !practise || rep.ok }];
     }
     return list;
   },

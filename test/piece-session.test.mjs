@@ -5,7 +5,8 @@ import { compilePiece, pieceSVG } from '../public/js/score.js';
 import { scorePerformance } from '../public/js/performance.js';
 import { pieceFeedback, statusMap, barExtract, pieceQuestionScript, countIn, expectedNames, silenceWait } from '../public/js/piece-session.js';
 import { pieceSeed } from '../public/js/musical.js';
-import { recordAnswer, emptyExerciseState, masteryStatus, setLevel, recommendLevel, markMastered, placementRecommendation } from '../public/js/progress.js';
+import { pieceVariant, variantSeed } from '../public/js/pieces.js';
+import { recordAnswer, emptyExerciseState, masteryStatus, setLevel, recommendLevel, markMastered, placementRecommendation, trialKind, recordExposure } from '../public/js/progress.js';
 import { PIECE_RULE } from '../public/js/piece-session.js';
 
 // G major, 4/4: G A B G | A F# G (half) — F# is written without an accidental (key signature).
@@ -81,12 +82,27 @@ test('scripts: study plays nothing, reading at tempo only counts in, the ear mod
 
 test('a delayed check reuses one unassisted piece seen ≥20 h ago, once per session', () => {
   const state = emptyExerciseState(), now = Date.now(), scope = 'reading|treble|study|level:4';
-  recordAnswer(state, { item: 100, ok: true, scope, variant: 's123', now: now - 30 * 3600e3 });
-  recordAnswer(state, { item: 100, ok: true, scope, variant: 's555', now: now - 1 * 3600e3 });
+  recordAnswer(state, { item: 100, ok: true, scope, variant: pieceVariant('reading', 123), now: now - 30 * 3600e3 });
+  recordAnswer(state, { item: 100, ok: true, scope, variant: pieceVariant('reading', 555), now: now - 1 * 3600e3 });
   const session = {};
   const ctx = { state, session, scope, now, rand: () => 0.5 };
   assert.deepEqual(pieceSeed(ctx, 100), { seed: 123, delayed: true });
   assert.equal(pieceSeed(ctx, 100).delayed, false);
+});
+
+test('a seed from an older generator revision is never replayed as "the same piece", and its rebuild counts as new material', () => {
+  const state = emptyExerciseState(), now = Date.now(), scope = 'reading|treble|tempo|level:5';
+  // Phase 8 stored unsuffixed seeds; the phase 9 generator builds a different level-5 piece from this one.
+  const legacy = 's1';
+  recordAnswer(state, { item: 100, ok: true, scope, variant: legacy, now: now - 30 * 3600e3 });
+  recordExposure(state, 100, scope, now - 30 * 3600e3);
+  const ctx = { state, session: {}, scope, now, rand: () => 0.5 };
+  const { seed, delayed } = pieceSeed(ctx, 100);
+  assert.equal(delayed, false);
+  assert.notEqual(seed, 1);
+  assert.equal(trialKind(state, 100, scope, pieceVariant('reading', 1), now), 'transfer');
+  assert.equal(variantSeed('reading', legacy), null);
+  assert.equal(variantSeed('rhythm', 's7'), 7, 'rhythm output is unchanged, so its phase-8 seeds stay valid');
 });
 
 test('piece mastery: 8 recent pieces with ≥75 % passed; skipped levels are never mastered; recommendation follows evidence', () => {

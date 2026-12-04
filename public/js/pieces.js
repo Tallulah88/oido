@@ -11,6 +11,20 @@ export function seeded(seed) {
   let a = seed >>> 0;
   return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
+
+/**
+ * Generator revisions. A seed only names a piece for one revision of its generator: whenever the output for a seed
+ * changes, bump the revision, or a "same piece another day" retention check would silently show different material.
+ * Revision 1 is the unsuffixed `s<seed>` variant of phase 8; reading 2 = treble range centred on the staff (phase 9).
+ * test/pieces.test.mjs fingerprints the output so an unbumped change fails.
+ */
+export const PIECE_GEN = { reading: 2, rhythm: 1 };
+export const pieceVariant = (kind, seed) => PIECE_GEN[kind] === 1 ? `s${seed}` : `s${seed}g${PIECE_GEN[kind]}`;
+/** The seed of a stored variant if it was made by the current generator revision, otherwise null. */
+export function variantSeed(kind, variant) {
+  const m = /^s(\d+)(?:g(\d+))?$/.exec(variant ?? '');
+  return m && Number(m[2] ?? 1) === PIECE_GEN[kind] ? Number(m[1]) : null;
+}
 const choose = (rand, xs) => xs[Math.floor(rand() * xs.length)];
 function weighted(rand, entries) {
   const total = entries.reduce((s, [, w]) => s + w, 0);

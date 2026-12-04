@@ -1,6 +1,6 @@
 import { naturalMidi, staffPosition } from './notation.js';
 import { noteName } from './theory.js';
-import { readingPiece, rhythmPiece, LEVEL_SPECS } from './pieces.js';
+import { readingPiece, rhythmPiece, LEVEL_SPECS, pieceVariant, variantSeed } from './pieces.js';
 import { keyName } from './score.js';
 import { PIECE_RULE, PHRASE_RULE } from './piece-session.js';
 import { DELAYED_GAP } from './progress.js';
@@ -18,15 +18,16 @@ const PIECE_LABELS = { 100: 'Fragmento · clave de sol', 101: 'Fragmento · clav
  * Seed for a new piece. Once per session, a piece played without help at least DELAYED_GAP ago (and only once) comes
  * back unchanged: the same material on another day is the retention check; every other piece is new (transfer).
  */
-export function pieceSeed(ctx, item) {
+export function pieceSeed(ctx, item, kind = 'reading') {
   const now = ctx.now ?? Date.now();
   if (ctx.session && !ctx.session.delayedUsed && ctx.scope) {
-    const trials = (ctx.state.trials ?? []).filter((r) => r.item === item && r.scope === ctx.scope && /^s\d+$/.test(r.variant));
+    // Only variants of the current generator revision: an older seed now builds a different piece.
+    const trials = (ctx.state.trials ?? []).filter((r) => r.item === item && r.scope === ctx.scope && variantSeed(kind, r.variant) !== null);
     const byVariant = new Map();
     for (const r of trials) byVariant.set(r.variant, [...(byVariant.get(r.variant) ?? []), r]);
     const due = [...byVariant.entries()].filter(([, rs]) => rs.length === 1 && !rs[0].assisted && now - rs[0].at >= DELAYED_GAP)
       .sort((a, b) => a[1][0].at - b[1][0].at)[0];
-    if (due) { ctx.session.delayedUsed = true; return { seed: Number(due[0].slice(1)), delayed: true }; }
+    if (due) { ctx.session.delayedUsed = true; return { seed: variantSeed(kind, due[0]), delayed: true }; }
   }
   return { seed: 1 + Math.floor(ctx.rand() * 2 ** 31), delayed: false };
 }
@@ -63,7 +64,7 @@ export const reading = {
     if (this.levels[level].piece) {
       const { seed, delayed } = pieceSeed(ctx, item);
       const { compiled } = readingPiece(level, item, seed);
-      return { item, piece: true, compiled, seed, delayed, variant: `s${seed}`, mode: ctx.settings.readingMode,
+      return { item, piece: true, compiled, seed, delayed, variant: pieceVariant('reading', seed), mode: ctx.settings.readingMode,
         bpm: ctx.settings.readingBpm, visualOnly: true, wildcard: false, clef };
     }
     let indices = [index];
@@ -156,9 +157,9 @@ export const rhythm = {
   newQuestion(ctx) {
     const item = ctx.pick(ctx.items);
     if (!this.levels[ctx.state.level].piece) return rhythmQuestion(item, ctx.settings, ctx.rand);
-    const { seed, delayed } = pieceSeed(ctx, item);
+    const { seed, delayed } = pieceSeed(ctx, item, 'rhythm');
     const { compiled } = rhythmPiece(item, seed);
-    return { item, piece: true, compiled, seed, delayed, variant: `s${seed}`, mode: 'tempo', bpm: ctx.settings.rhythmBpm,
+    return { item, piece: true, compiled, seed, delayed, variant: pieceVariant('rhythm', seed), mode: 'tempo', bpm: ctx.settings.rhythmBpm,
       visualOnly: ctx.settings.rhythmMode === 'read', wildcard: true, target: 60 };
   },
   pieceIntro(item, level) {

@@ -29,6 +29,7 @@ const mutations = [
   ['extra key on beat 5', 'public/js/performance.js', 'Math.round(Math.max(0, beat) * 2) / 2', 'Math.max(0, beat)', 'extra key just before a barline'],
   ['fixed 90 ms chord window', 'public/js/performance.js', 'Math.max(40, Math.min(CHORD_MS,', 'Math.max(CHORD_MS, Math.min(CHORD_MS,', 'fast alternating sixteenths'],
   ['placement without a pass', 'public/js/progress.js', 'Math.min(recommendLevel(state, levels), firstPiece)', 'firstPiece', 'placement that passes nothing'],
+  ['replaying a seed from an older generator', 'public/js/musical.js', 'variantSeed(kind, r.variant) !== null', '/^s\\d+/.test(r.variant)', 'older generator revision'],
 ];
 const results = [];
 for (const [name, relative, original, replacement, selector] of mutations) {

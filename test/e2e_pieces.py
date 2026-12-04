@@ -150,6 +150,10 @@ def run(url, headed=False):
         assert len(bad) == 1, statuses
         assert any('compás' in x for x in r['problems']), r
         assert r['action'], r
+        # Passed with one located error: the suggested bar has its button, but Enter/pedal still moves on.
+        passed = r['title'].startswith('✓')
+        assert any(b.startswith('Practicar compás') and ('Enter' in b) != passed for b in r['buttons']), r
+        assert not passed or any(b.startswith('Siguiente') and 'Enter' in b for b in r['buttons']), r
         page.screenshot(path=OUT / 'p8-reading-one-error.png')
         print('reading tempo, one wrong pitch:', r['kpis'], r['problems'][:2])
         # A whole wrong bar: the take fails and offers to practise that bar.
