@@ -30,6 +30,8 @@ const mutations = [
   ['fixed 90 ms chord window', 'public/js/performance.js', 'Math.max(40, Math.min(CHORD_MS,', 'Math.max(CHORD_MS, Math.min(CHORD_MS,', 'fast alternating sixteenths'],
   ['placement without a pass', 'public/js/progress.js', 'Math.min(recommendLevel(state, levels), firstPiece)', 'firstPiece', 'placement that passes nothing'],
   ['replaying a seed from an older generator', 'public/js/musical.js', 'variantSeed(kind, r.variant) !== null', '/^s\\d+/.test(r.variant)', 'older generator revision'],
+  // Same onsets and pitches, different written durations: only a fingerprint of the whole score notices.
+  ['generator change without a revision bump', 'public/js/pieces.js', "'q q h', 'h h', 'w', 'q q h', 'h. rq'", "'q q h', 'h h', 'w', 'q q h', 'w'", 'only changes together with its revision'],
 ];
 const results = [];
 for (const [name, relative, original, replacement, selector] of mutations) {
@@ -38,7 +40,7 @@ for (const [name, relative, original, replacement, selector] of mutations) {
     for (const folder of ['public', 'lib']) fs.cpSync(path.join(root, folder), path.join(dir, folder),
       { recursive: true, filter: (source) => !source.includes(`${path.sep}samples`) && !source.includes(`${path.sep}ir`) });
     fs.mkdirSync(path.join(dir, 'test'));
-    for (const file of ['learning.test.mjs', 'adversarial.test.mjs', 'musical.test.mjs', 'piece-session.test.mjs', 'score.test.mjs']) fs.copyFileSync(path.join(root, 'test', file), path.join(dir, 'test', file));
+    for (const file of ['learning.test.mjs', 'adversarial.test.mjs', 'musical.test.mjs', 'piece-session.test.mjs', 'score.test.mjs', 'pieces.test.mjs']) fs.copyFileSync(path.join(root, 'test', file), path.join(dir, 'test', file));
     fs.copyFileSync(path.join(root, 'package.json'), path.join(dir, 'package.json'));
     const file = path.join(dir, relative);
     const source = fs.readFileSync(file, 'utf8');
