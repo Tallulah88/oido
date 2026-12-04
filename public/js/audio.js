@@ -94,7 +94,8 @@ export class SampleEngine {
   /** Load all samples; notes in `priority` first. onProgress(loaded,total). */
   async load(priority = [], onProgress = () => {}) {
     const res = await fetch(this.base + 'manifest.json');
-    if (res.status === 404) {
+    const info = res.ok ? await res.json() : null;
+    if (res.status === 404 || info?.missing) {
       // Fresh public checkout: the Pianoteq-rendered library is not redistributed.
       this.synthetic = true;
       this.manifest = { low: 21, high: 108 };
@@ -103,7 +104,7 @@ export class SampleEngine {
       return;
     }
     if (!res.ok) throw new Error(`No se pudo leer el índice de muestras (HTTP ${res.status})`);
-    const m = await res.json();
+    const m = info;
     this.manifest = m;
     const all = [];
     for (let n = m.low; n <= m.high; n++) all.push(n);
@@ -253,9 +254,23 @@ export class PianoteqEngine {
     return this.info;
   }
   get ready() { return this.state === 'ready'; }
-  async activate() {
-    this.info = await this.request(this.base + '/activate', undefined, 60000);
+  /** preset: {name, bank} or null for the default; undefined keeps the server's current wish. */
+  async activate(preset) {
+    this.info = await this.request(this.base + '/activate', preset === undefined ? undefined : { preset }, 60000);
     this.state = this.info.state;
+  }
+  /** The licensed catalogue of the running standalone application (only licensed presets are offered). */
+  async presets() {
+    const r = await fetch(this.base + '/presets', { signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+  /** Load a preset; the reply reports the effective one (verified by name and bank, or the recovered previous/default). */
+  async setPreset(preset) {
+    this.info = await this.request(this.base + '/preset', preset, 30000);
+    this.state = this.info.state;
+    return this.info;
   }
   async deactivate() {
     if (this.state === 'off') return;

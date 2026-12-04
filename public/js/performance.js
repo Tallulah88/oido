@@ -1,0 +1,202 @@
+// Score-following for multi-bar reading and rhythm. Times are note-on milliseconds from the performer's MIDI stream.
+// Only relative timing is graded: a constant output/input latency shifts every onset equally and cancels out.
+
+export const CHORD_MS = 90;
+
+/** Group simultaneous key presses (a chord is never perfectly together on a real keyboard). */
+export function groupOnsets(notes, gap = CHORD_MS) {
+  const sorted = [...notes].sort((a, b) => a.t - b.t);
+  const groups = [];
+  for (const n of sorted) {
+    const g = groups.at(-1);
+    if (g && n.t - g.first <= gap && !g.notes.includes(n.midi)) { g.notes.push(n.midi); g.times.push(n.t); }
+    else groups.push({ first: n.t, notes: [n.midi], times: [n.t] });
+  }
+  return groups.map((g, j) => ({ j, t: g.times.reduce((a, b) => a + b, 0) / g.times.length, notes: g.notes.sort((a, b) => a - b) }));
+}
+
+const setDiff = (a, b) => a.filter((x) => !b.includes(x));
+function pitchCost(expected, played, wildcard) {
+  if (wildcard) return 0;
+  const missing = setDiff(expected, played).length, extra = setDiff(played, expected).length;
+  return (missing + extra) / (expected.length + played.length); // a wrong single note costs 1, less than missing + extra (2)
+}
+
+/** Timing cost of playing beat interval db as dt ms at the assumed tempo. A long gap is a stop, not a misplaced note. */
+function timeCost(dev, tol) {
+  if (dev >= 1) return 0.35;
+  const a = Math.abs(dev);
+  if (a <= tol) return 0;
+  // Grows past 1 for deviations near a whole beat, so an extra attack plus a missing one (cost 2) is preferred over
+  // shifting every following attack by a beat: an isolated error must not become a chain of timing errors.
+  return Math.min(1.5, ((a - tol) / 0.5) * 0.9);
+}
+
+const WINDOW = 10;
+function align(E, P, spb, tol, wildcard) {
+  const n = E.length, m = P.length, INF = 1e9;
+  const dp = Array.from({ length: n }, () => new Float64Array(m).fill(INF));
+  const from = Array.from({ length: n }, () => new Int32Array(m).fill(-1));
+  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
+    const pc = pitchCost(E[i].notes, P[j].notes, wildcard);
+    let best = i + j + pc, arg = -1; // everything before (i, j) is missing/extra
+    for (let i2 = Math.max(0, i - WINDOW); i2 < i; i2++) for (let j2 = Math.max(0, j - WINDOW); j2 < j; j2++) {
+      if (dp[i2][j2] >= INF) continue;
+      const dev = (P[j].t - P[j2].t) / spb - (E[i].beat - E[i2].beat);
+      const c = dp[i2][j2] + (i - i2 - 1) + (j - j2 - 1) + pc + timeCost(dev, tol);
+      if (c < best) { best = c; arg = i2 * m + j2; }
+    }
+    dp[i][j] = best; from[i][j] = arg;
+  }
+  let best = n + m, end = -1;
+  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
+    const c = dp[i][j] + (n - 1 - i) + (m - 1 - j);
+    if (c < best) { best = c; end = i * m + j; }
+  }
+  const pairs = [];
+  for (let k = end; k >= 0; k = from[Math.floor(k / m)][k % m]) pairs.unshift([Math.floor(k / m), k % m]);
+  return { cost: best, pairs };
+}
+
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : NaN; };
+
+export function toleranceBeats(perf, spb) {
+  const iois = perf.slice(1).map((e, i) => e.beat - perf[i].beat).filter((d) => d > 0);
+  const minIoi = iois.length ? Math.min(...iois) : 1;
+  return Math.max(Math.min(0.2, 0.45 * minIoi), 45 / spb);
+}
+
+/**
+ * Compare a continuous performance with the expected attacks.
+ * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats for locating extras.
+ */
+export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12] } = {}) {
+  const E = perf.map((e) => ({ ...e, notes: wildcard ? [0] : e.notes }));
+  const P = groupOnsets(played).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
+  const n = E.length, target = 60000 / bpm;
+  if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange);
+  let bestRun = null;
+  for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
+    const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard);
+    if (!bestRun || run.cost < bestRun.cost - 1e-9) bestRun = { ...run, spb };
+  }
+  // Refine the tempo from what was matched, then realign once with it.
+  const spb = estimateSpb(E, P, bestRun.pairs) ?? bestRun.spb;
+  const final = align(E, P, spb, toleranceBeats(E, spb), wildcard);
+  const pairs = final.cost <= bestRun.cost + 1e-9 ? final.pairs : bestRun.pairs;
+  return finish(E, P, pairs, estimateSpb(E, P, pairs) ?? spb, bpm, barBeats, wildcard, tempoRange);
+}
+
+function estimateSpb(E, P, pairs) {
+  const ratios = [];
+  for (let k = 1; k < pairs.length; k++) {
+    const [i0, j0] = pairs[k - 1], [i1, j1] = pairs[k];
+    const db = E[i1].beat - E[i0].beat, dt = P[j1].t - P[j0].t;
+    if (db > 0 && dt > 0) ratios.push(dt / db);
+  }
+  if (!ratios.length) return null;
+  // The median ignores a pause that is much longer than the written interval.
+  return median(ratios);
+}
+
+function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange) {
+  const n = E.length, tol = toleranceBeats(E, spb);
+  const matchOf = new Map(pairs);
+  const usedP = new Set(pairs.map(([, j]) => j));
+  const events = E.map((e, i) => ({ i, bar: e.bar, inBar: e.inBar, beat: e.beat, expected: e.notes, status: 'missed', played: [], dev: null }));
+  // Segments restart after a stop so one pause does not make everything after it "late".
+  const segs = [];
+  let stops = 0, hesitations = 0, gaps = 0;
+  for (let k = 0; k < pairs.length; k++) {
+    const [i, j] = pairs[k];
+    if (k) {
+      const [i0, j0] = pairs[k - 1];
+      const dev = (P[j].t - P[j0].t) / spb - (E[i].beat - E[i0].beat);
+      gaps++;
+      if (dev >= 1) { stops++; segs.push([]); }
+      else if (dev >= 0.5) hesitations++;
+    }
+    if (!segs.length) segs.push([]);
+    segs.at(-1).push([i, j]);
+  }
+  for (const seg of segs) {
+    const offset = median(seg.map(([i, j]) => P[j].t - E[i].beat * spb));
+    for (const [i, j] of seg) events[i].dev = (P[j].t - offset - E[i].beat * spb) / spb;
+  }
+  let pitchOk = 0, timeOk = 0;
+  for (const [i, j] of pairs) {
+    const ev = events[i], exp = E[i].notes, got = P[j].raw;
+    ev.played = got;
+    const pitchGood = wildcard || (setDiff(exp, got).length === 0 && setDiff(got, exp).length === 0);
+    const partial = !pitchGood && !wildcard && setDiff(exp, got).length < exp.length;
+    const onTime = Math.abs(ev.dev) <= tol;
+    if (pitchGood) pitchOk++;
+    if (onTime) timeOk++;
+    ev.status = !pitchGood ? (partial ? 'partial' : 'wrong') : onTime ? 'ok' : ev.dev > 0 ? 'late' : 'early';
+  }
+  // A rolled chord that fell into two groups: the leftover group only completes the previous chord.
+  const extras = [];
+  for (const g of P) {
+    if (usedP.has(g.j)) continue;
+    const prev = pairs.filter(([, j]) => j < g.j).at(-1);
+    if (!wildcard && prev) {
+      const ev = events[prev[0]], gp = P[prev[1]];
+      if (g.t - gp.t < 220 && g.raw.every((x) => ev.expected.includes(x) && !ev.played.includes(x))) {
+        ev.played = [...ev.played, ...g.raw].sort((a, b) => a - b);
+        if (setDiff(ev.expected, ev.played).length === 0) {
+          pitchOk++;
+          ev.status = Math.abs(ev.dev) <= tol ? 'ok' : ev.dev > 0 ? 'late' : 'early';
+        }
+        continue;
+      }
+    }
+    extras.push(locateExtra(g, E, P, pairs, spb, barBeats));
+  }
+  const tempoRatio = pairs.length >= 3 ? (60000 / spb) / bpm : null;
+  const tempoOk = tempoRatio !== null && tempoRatio >= tempoRange[0] && tempoRatio <= tempoRange[1];
+  const denomP = n + (wildcard ? 0 : extras.length);
+  const pitchScore = wildcard ? null : (denomP ? pitchOk / denomP : 0);
+  const rhythmScore = n ? timeOk / (n + (wildcard ? extras.length : 0)) : 0;
+  const continuity = gaps ? Math.max(0, 1 - (stops + 0.5 * hesitations) / gaps) : (pairs.length ? 1 : 0);
+  const missed = events.filter((e) => e.status === 'missed').length;
+  const pass = (wildcard || pitchScore >= 0.9) && rhythmScore >= 0.85 && stops === 0 && tempoOk && missed <= Math.floor(n * 0.1);
+  const byBar = new Map();
+  for (const e of events) if (e.status !== 'ok') byBar.set(e.bar, (byBar.get(e.bar) ?? 0) + 1);
+  for (const x of extras) if (x.bar !== null) byBar.set(x.bar, (byBar.get(x.bar) ?? 0) + 1);
+  const worstBar = [...byBar.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? null;
+  return { events, extras, pitchScore, rhythmScore, continuity, stops, hesitations, tempoRatio, tempoOk, pass, worstBar, missed,
+    bpmPlayed: pairs.length >= 3 ? 60000 / spb : null, tolerance: tol };
+}
+
+function locateExtra(g, E, P, pairs, spb, barBeats) {
+  // Position from the nearest matched neighbour, so the report says "extra key in bar 3, beat 2".
+  let ref = null;
+  for (const [i, j] of pairs) if (!ref || Math.abs(P[j].t - g.t) < Math.abs(P[ref[1]].t - g.t)) ref = [i, j];
+  if (!ref) return { t: g.t, notes: g.raw, bar: null, beat: null };
+  const beat = E[ref[0]].beat + (g.t - P[ref[1]].t) / spb;
+  const clamped = Math.max(0, beat);
+  return { t: g.t, notes: g.raw, bar: Math.floor(clamped / barBeats), beat: Math.round((clamped % barBeats) * 2) / 2 + 1 };
+}
+
+/**
+ * Free-tempo study: the cursor waits on each attack. Wrong keys flag the event once (first-try accuracy) and are
+ * otherwise ignored; a chord counts when every note has been pressed since the cursor arrived.
+ */
+export class StudyFollower {
+  constructor(perf) { this.perf = perf; this.i = 0; this.got = new Set(); this.errors = perf.map(() => 0); }
+  get done() { return this.i >= this.perf.length; }
+  get current() { return this.perf[this.i]; }
+  press(midi) {
+    if (this.done) return { type: 'done' };
+    const e = this.perf[this.i];
+    if (!e.notes.includes(midi)) { this.errors[this.i]++; return { type: 'wrong', i: this.i, errors: this.errors[this.i] }; }
+    this.got.add(midi);
+    if (e.notes.every((x) => this.got.has(x))) {
+      const i = this.i; this.i++; this.got = new Set();
+      return { type: this.done ? 'done' : 'advance', i, clean: this.errors[i] === 0 };
+    }
+    return { type: 'partial', i: this.i };
+  }
+  get firstTry() { return this.errors.filter((x) => x === 0).length / Math.max(1, this.perf.length); }
+  barsWithErrors() { return [...new Set(this.perf.filter((e, i) => this.errors[i] > 0).map((e) => e.bar))]; }
+}

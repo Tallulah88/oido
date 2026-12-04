@@ -332,6 +332,13 @@ medición física de ida/vuelta, no declarar esta integración perfecta ni forza
 WASAPI exclusivo fijo. La elección actual conserva compartido 128 y el
 standalone ASIO seco: no se atribuye a los benchmarks una superioridad perceptiva.
 
+**Presets (fase 8).** El selector de timbres de Oído no actúa sobre este host. Cambia el preset solo
+en el Pianoteq standalone privado, mediante `getListOfPresets`, `loadPreset` y una lectura posterior
+con `getInfo` (`lib\pianoteq-presets.mjs`; validación con `node tools\preset-check.mjs`). Aquí se mantiene
+el estado Warm verificado: cargar un archivo de preset en el VST no cambió el sonido (ver arriba), y
+no hay una instancia independiente que confirme el estado efectivo de otro timbre con renderizados
+comparables. Para extenderlo, haría falta comparar el render del VST con el del standalone con el mismo
+preset y guardar un estado completo verificado por cada timbre.
 ## Fuentes consultadas
 
 - [Pedalboard: instrumentos MIDI, timestamps y `reset=False`](https://spotify.github.io/pedalboard/reference/pedalboard.html).

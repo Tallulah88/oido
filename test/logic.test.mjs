@@ -52,17 +52,20 @@ test('readiness requires accurate unassisted answers on every item, not an arbit
   assert.equal(masteryStatus(s, items).mastered, false); // not enough answers yet
   recordAnswer(s, { item: 7, ok: true, rtMs: 1500 });
   assert.equal(masteryStatus(s, items).mastered, true);
+  // Changing level keeps the evidence; every answer is scoped to its level, so the new level starts its own window.
   setLevel(s, 1);
-  assert.equal(s.recent.length, 0);
-  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 6000 });
-  assert.equal(masteryStatus(s, items).mastered, true); // Speed is reported, no longer a gate for progression.
-  setLevel(s, 1);
-  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 1000, assisted: true });
-  assert.equal(masteryStatus(s, items).mastered, false); // Replays do not establish independent recognition.
-  setLevel(s, 1);
-  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: i % 2 === 0 || i % 6 === 1, rtMs: 1000 });
-  assert.equal(masteryStatus(s, items).mastered, false); // item 7 only 1/3 correct
-});
+  assert.equal(s.recent.length, 20);
+  assert.equal(s.masteredLevels.length, 0); // choosing a level never marks anything as mastered
+  const L1 = 'x|level:1', L2 = 'x|level:2', L3 = 'x|level:3';
+  assert.equal(masteryStatus(s, items, L1).mastered, false);
+  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 6000, scope: L1 });
+  assert.equal(masteryStatus(s, items, L1).mastered, true); // Speed is reported, no longer a gate for progression.
+  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: true, rtMs: 1000, assisted: true, scope: L2 });
+  assert.equal(masteryStatus(s, items, L2).mastered, false); // Replays do not establish independent recognition.
+  for (let i = 0; i < 30; i++) recordAnswer(s, { item: items[i % 2], ok: i % 2 === 0 || i % 6 === 1, rtMs: 1000, scope: L3 });
+  assert.equal(masteryStatus(s, items, L3).mastered, false); // item 7 only 1/3 correct
+  assert.equal(masteryStatus(s, items, L1).mastered, true); // returning to level 1 finds its evidence   intact
+  });
 
 test('functional questions keep a fixed key and change it in random mode', () => {
   const settings = { keyMode: 'random', keyChangeEvery: 3, fixedKey: 'C', range: 'narrow' };

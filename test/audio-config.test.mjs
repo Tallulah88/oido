@@ -29,7 +29,7 @@ test('phase 6 outputs become named profiles with their devices, corrections, mon
   // the old 0.2 cap (with a 0.25 sample ceiling that clipped ff) becomes -9 dB with a full-scale safety net only
   assert.deepEqual([piano.id, piano.exclusive, piano.correction, piano.gainDb, piano.monitor], ['piano', true, 'ir/room.wav', LEGACY_CAP_DB, false]);
   for (const gone of ['audio', 'output', 'monitor', 'monitorPiano', 'volume']) assert.equal(gone in s, false, gone);
-  assert.equal(normalizeProgress({ version: 4, settings: v4 }).version, 5);
+  assert.equal(normalizeProgress({ version: 4, settings: v4 }).version, 6);
   // a lower piano gain keeps its level; an untouched piano output is not invented
   assert.equal(migrateAudio({ output: 'piano', audio: { piano: { gain: 0.1 } } }).profiles[1].gainDb, -20);
   assert.equal(migrateAudio({ output: 'pc', audio: { pc: {}, piano: {} } }).profiles.length, 1);

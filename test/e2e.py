@@ -10,9 +10,11 @@ import tempfile
 import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+import fixtures
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'test' / 'out'
+UPLOAD_IR = ROOT / 'public' / 'ir' / 'clp825.wav'
 OUT.mkdir(exist_ok=True)
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -99,7 +101,7 @@ def run(url, headed=False):
         assert page.evaluate('window.cardsBeforeAudio')
         print('Input discovery:', page.inner_text('#pill-midi'), '| audio:', page.inner_text('#pill-sound'))
         page.screenshot(path=OUT / 'home.png')
-        assert page.locator('[data-start]').count() == 7
+        assert page.locator('[data-start]').count() == 8
         page.evaluate('oido.store.data.settings.rhythmBpm = 160')
         page.evaluate('document.querySelector("#home").scrollTop = 200')
         assert page.evaluate('document.querySelector("#home").scrollTop') > 0
@@ -314,6 +316,7 @@ def run(url, headed=False):
         assert page.evaluate('oido.store.data.exercises.rhythm.trials.at(-1).timing.issue') == 'none'
         page.evaluate('() => {oido.sound.play=window.originalRhythmPlay;}')
         page.click('[data-go="stats"]')
+        page.select_option('#stats-filter', 'rhythm')
         assert 'Dificultades en ataques sin ayuda:' in page.inner_text('#stats-body')
         assert 'cantidad ×0 · tempo ×0 · subdivisión ×0' in page.inner_text('#stats-body')
         assert 'lectura · 160 pulsos/min' in page.inner_text('#stats-body')
@@ -558,7 +561,7 @@ def run(url, headed=False):
         assert page.evaluate('window.oido.sound.samples.gainDb') == -6.5
         assert page.inner_text('#gain-value') == '−6,5 dB', page.inner_text('#gain-value')
         page.screenshot(path=OUT / 'settings-profiles.png')
-        ir = ROOT / 'public' / 'ir' / 'clp825.wav'
+        ir = UPLOAD_IR
         page.set_input_files('#file-ir', files=[{'name': 'E2E room.wav', 'mimeType': 'audio/wav', 'buffer': ir.read_bytes()}])
         page.wait_for_function('() => window.oido.sound.samples.correction.startsWith("user-ir/")')
         page.on('dialog', lambda d: d.accept())
@@ -742,14 +745,28 @@ def run(url, headed=False):
             op = route.request.url.split('/api/pianoteq/')[1].split('?')[0]
             standalone_ops.append(op)
             if op == 'activate':
-                standalone_state['state'] = 'ready'
+                standalone_state.update(state='ready', preset='Shigeru Kawai SK-EX Warm', presetBank='', presetInstrument='Grand Shigeru Kawai SK-EX', verified=True, device='Test ASIO', bufferMs=1.5)
             elif op == 'close':
                 standalone_state['state'] = 'off'
+            elif op == 'presets':
+                return route.fulfill(json={'presets': [
+                    {'name': 'Shigeru Kawai SK-EX Warm', 'bank': '', 'instrument': 'Grand Shigeru Kawai SK-EX', 'licensed': True},
+                    {'name': 'Erard Close Mic', 'bank': '', 'instrument': 'Erard (1922)', 'licensed': True}], 'unlicensed': 3})
+            elif op == 'preset':
+                body = route.request.post_data_json
+                standalone_state.update(preset=body['name'], presetBank=body['bank'], presetInstrument='Erard (1922)', verified=True)
+                return route.fulfill(json=standalone_state)
             route.fulfill(json=standalone_state if op in ('status', 'activate') else {'ok': True})
         page.route('**/api/pianoteq/**', standalone_api)
         page.select_option('#sel-engine', 'standalone')
         page.wait_for_function('() => !oido.sound.switching && oido.sound.current === oido.sound.pianoteq')
         assert page.is_disabled('#rng-gain') and page.is_disabled('#sel-ir')
+        # Timbre: licensed catalogue only, effective preset verified, choice remembered; the live engine stays on Warm.
+        page.wait_for_function('() => !document.querySelector("#sel-preset").disabled && document.querySelectorAll("#sel-preset option").length == 2')
+        assert 'Efectivo:' in page.inner_text('#preset-info') and 'Test ASIO' in page.inner_text('#preset-info')
+        page.select_option('#sel-preset', label='Erard Close Mic')
+        page.wait_for_function('() => oido.store.data.settings.pianoteqPreset?.name === "Erard Close Mic"')
+        assert 'Erard (1922)' in page.inner_text('#preset-info')
         assert page.evaluate('oido.store.data.settings.profiles[1].correction') == 'ir/clp825.wav'
         page.select_option('#sel-engine', 'samples')
         page.wait_for_function('() => !oido.sound.switching && oido.sound.current === oido.sound.samples')
@@ -867,12 +884,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--url', help='Existing isolated test server, not the daily-use server')
+    parser.add_argument('--synthetic-assets', action='store_true', help='Synthetic IRs and no samples (automatic on a public clone)')
     options = parser.parse_args()
     if options.url:
         run(options.url, options.headed)
     else:
         with tempfile.TemporaryDirectory(prefix='oido-e2e-') as data:
-            server = subprocess.Popen(['node', str(ROOT / 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', data], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+            extra = []
+            if options.synthetic_assets or not fixtures.private_assets_present():
+                UPLOAD_IR = fixtures.make_assets(Path(data) / 'assets')
+                extra = ['--assets-dir', str(Path(data) / 'assets')]
+                print('synthetic assets: generated IRs, no Pianoteq samples (built-in synthetic piano)')
+            server = subprocess.Popen(['node', str(ROOT / 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', data, *extra], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
             try:
                 url = None
                 for _ in range(20):

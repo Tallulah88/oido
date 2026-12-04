@@ -10,6 +10,17 @@
 .music-glyph { font-family: OidoMusic; }
 .notation { width: min(650px, 100%); background: #f5eedf; color: #1b2029; border-radius: 12px; padding: .35rem; }
 .score { display: block; width: 100%; max-height: 188px; }
+.score.piece { max-height: none; fill: currentColor; }
+.score.piece text { fill: currentColor; }
+.score .ev-ok { color: var(--ok); }
+.score .ev-wrong, .score .ev-extra { color: var(--bad); }
+.score .ev-missed { color: var(--bad); opacity: .55; }
+.score .ev-timing, .score .ev-partial { color: var(--accent); }
+.score .ev-cursor { color: var(--target); }
+.score .bar-mark { fill: none; stroke: none; }
+.score .bar-focus { fill: #f5a54a1f; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.score .bar-done { fill: #4cc38a14; }
+.score .extra-mark { fill: var(--bad); }
 .lesson-keyboard { height: 105px; margin: 1rem 0; }
 .card-option { display: flex; justify-content: space-between; align-items: center; gap: .6rem; }
 #p-item-panel { width: min(760px, 100%); text-align: center; }
@@ -169,3 +180,54 @@ input[type=number] { width: 5rem; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 #latency-verdict { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+/* phase 8: hero actions, per-exercise setup, piece report and apply choices */
+.hero-actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-bottom: 1rem; }
+.big-action { font-size: 1.15rem; padding: .8em 1.4em; }
+.practice-plan p { margin: .2rem 0; }
+.practice-plan { display: block; }
+.card-setup { display: flex; flex-direction: column; gap: .45rem; }
+.card-setup .card-option { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); }
+.card-setup select { width: 100%; min-width: 0; }
+button.primary kbd { color: #1b1205; border-color: #1b120566; }
+.report { width: min(900px, 100%); background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.2rem; display: flex; flex-direction: column; gap: .7rem; box-sizing: border-box; }
+.report h3 { margin: 0; font-size: 1.25rem; }
+.report p { margin: 0; }
+.report-kpis { display: flex; flex-wrap: wrap; gap: .6rem; }
+.report-kpis .kpi { flex: 1 1 9rem; padding: .5rem .8rem; }
+.report-kpis .kpi b { font-size: 1.4rem; }
+.problems { margin: 0; padding-left: 1.2rem; line-height: 1.55; font-size: 1.05rem; }
+.next-action { padding: .6rem .8rem !important; border-left: 3px solid var(--accent); background: #2b2316; line-height: 1.45; }
+.report-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.choices { width: min(900px, 100%); display: flex; flex-direction: column; gap: .8rem; }
+.choices > p { font-size: 1.15rem; text-align: center; margin: 0; }
+.choice-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem; }
+.choice { position: relative; background: #f5eedf; color: #1b2029; border: 3px solid transparent; padding: .3rem; }
+.choice:hover { background: #fff8ea; }
+.choice:disabled { opacity: .45; border-color: var(--bad); cursor: not-allowed; }
+.choice .choice-n { position: absolute; top: .3rem; left: .5rem; font-weight: 700; }
+.choice .notation { display: block; width: 100%; padding: 0; background: none; }
+.choice svg { width: 100%; height: auto; display: block; }
+.piece-example { width: 100%; box-sizing: border-box; margin: .6rem 0; }
+.piece-example svg { width: 100%; height: auto; }
+#p-score.piece { width: min(1100px, 100%); box-sizing: border-box; }
+#p-score.piece svg { width: 100%; height: auto; }
+@media (max-width: 640px) {
+  .big-action { width: 100%; }
+  .card-setup .card-option { grid-template-columns: 1fr; }
+}
+.musical-practice .score.piece, .overlay-card .score.piece { max-height: min(44vh, 360px); }
+
+/* Progreso */
+.stats-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.stats-head label { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
+.stats-head select { min-width: 14rem; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent, #2f6fdb); text-decoration: underline; cursor: pointer; font: inherit; min-height: 0; }
+button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+.stats-summary td, .stats-summary th { white-space: nowrap; }
+@media (max-width: 700px) { .stats-summary td, .stats-summary th { white-space: normal; } }
+/* Pianoteq timbre */
+.preset-row { display: grid; gap: .35rem; }
+.preset-row[hidden] { display: none; }
+.preset-row select { max-width: min(28rem, 60vw); }
+.preset-row p { margin: 0; }

@@ -7,7 +7,7 @@ export const DELAYED_GAP = 20 * 60 * 60 * 1000;
 export const CONTEXT_LIMIT = 32;
 
 export function emptyExerciseState() {
-  return { level: 0, maxLevel: 0, items: {}, contexts: {}, confusions: {}, recent: [], trials: [], total: 0, correct: 0 };
+  return { level: 0, maxLevel: 0, masteredLevels: [], placement: null, items: {}, contexts: {}, confusions: {}, recent: [], trials: [], total: 0, correct: 0 };
 }
 
 export function learningContext(state, scope, now = Date.now()) {
@@ -85,7 +85,7 @@ export function restoreContexts(state, accepts = () => true) {
 
 /** Record a first-attempt answer; historical totals never select a different context's practice. */
 export function recordAnswer(state, { item, answer, ok, rtMs, assisted = false, now = Date.now(),
-  scope = '', variant = '', kind = 'practice', source = 'unknown', errorPosition = null, level = state.level, timing = null }) {
+  scope = '', variant = '', kind = 'practice', source = 'unknown', errorPosition = null, level = state.level, timing = null, score = null }) {
   const args = { ok, rtMs, assisted, now, scope, variant };
   updateItem(itemStats(state, item), args);
   if (scope) updateItem(itemStats(state, item, scope, now), args);
@@ -98,7 +98,7 @@ export function recordAnswer(state, { item, answer, ok, rtMs, assisted = false, 
   const recentLimit = Math.min(200, Math.max(120, 5 * Object.keys(state.items).length));
   if (state.recent.length > recentLimit) state.recent.shift();
   (state.trials ??= []).push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant),
-    kind: assisted ? 'practice' : kind, at: now, source, errorPosition, level, ...(timing ? { timing } : {}) });
+    kind: assisted ? 'practice' : kind, at: now, source, errorPosition, level, ...(timing ? { timing } : {}), ...(score ? { score } : {}) });
   state.trials = state.trials.slice(-500);
   recordExposure(state, item, scope, now);
   state.total++; if (ok) state.correct++;
@@ -142,17 +142,19 @@ export function pickItem(state, items, rand = Math.random, lastItems = [], now =
  * window = max(20, 5·k) answers, ≥90 % correct, each item seen ≥3 times with ≥80 % correct.
  * Assisted answers are excluded. Response speed is reported separately, not used as a motor-skill gate.
  */
-export function masteryStatus(state, items, scope) {
-  const win = Math.max(20, 5 * items.length);
-  const rec = state.recent.filter((r) => items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope)).slice(-win);
+export function masteryStatus(state, items, scope, rule = MASTERY) {
+  const r0 = { ...MASTERY, ...rule };
+  const win = r0.window ?? Math.max(20, 5 * items.length);
+  const minPer = Math.min(r0.minPerItem, Math.floor(win / Math.max(1, items.length)));
+  const rec = (state.trials?.length ? state.trials : state.recent).filter((r) => items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope)).slice(-win);
   const acc = rec.length ? rec.reduce((a, r) => a + r.ok, 0) / rec.length : 0;
   const per = Object.fromEntries(items.map((it) => [it, rec.filter((r) => r.item === it)]));
-  const itemsOk = items.every((it) => per[it].length >= MASTERY.minPerItem &&
-    per[it].filter((r) => r.ok).length / per[it].length >= MASTERY.perItem);
+  const itemsOk = items.every((it) => per[it].length >= minPer &&
+    per[it].filter((r) => r.ok).length / per[it].length >= r0.perItem);
   const rts = rec.filter((r) => r.ok && r.rt != null).map((r) => r.rt);
   const med = median(rts);
-  const mastered = rec.length >= win && acc >= MASTERY.accuracy && itemsOk;
-  return { mastered, accuracy: acc, answered: rec.length, needed: win, medianMs: med, progress: Math.min(1, rec.length / win) * Math.min(1, acc / MASTERY.accuracy) };
+  const mastered = rec.length >= win && acc >= r0.accuracy && itemsOk;
+  return { mastered, accuracy: acc, answered: rec.length, needed: win, medianMs: med, progress: Math.min(1, rec.length / win) * Math.min(1, acc / r0.accuracy) };
 }
 
 export function evidenceSummary(state, scope) {
@@ -163,10 +165,57 @@ export function evidenceSummary(state, scope) {
     transfer: summarize(independent.filter((r) => r.kind === 'transfer')) };
 }
 
+/** One number per scored piece: the mean of the separate scores at tempo, the first-try share in study. */
+export const pieceValue = (s) => (s.mode === 'study' || s.mode === 'placement'
+  ? s.firstTry ?? null
+  : [s.pitch, s.rhythm, s.continuity].every(Number.isFinite) ? (s.pitch + s.rhythm + s.continuity) / 3 : null);
+
+/**
+ * Learning comparison for one piece level, without help, from the kept trials:
+ * - initial: the first practice day of the level (new pieces);
+ * - delayed: the same piece seeds played again on a later day (spaced re-test of practised material);
+ * - transfer: new pieces of the same level on any later day (unseen material of comparable difficulty).
+ * Separated by mode, because tempo and study scores are not comparable.
+ */
+export function pieceLearning(state, level, mode) {
+  const rec = (state.trials ?? []).filter((t) => t.score && !t.assisted && t.level === level && t.score.mode !== 'placement'
+    && (mode === undefined || (mode === 'study') === (t.score.mode === 'study')));
+  if (!rec.length) return null;
+  const firstDay = todayKey(new Date(rec[0].at));
+  const sum = (list) => {
+    const v = list.map((t) => pieceValue(t.score)).filter((x) => x !== null);
+    return { n: list.length, pass: list.filter((t) => t.ok).length, mean: v.length ? v.reduce((a, b) => a + b, 0) / v.length : null,
+      days: new Set(list.map((t) => todayKey(new Date(t.at)))).size };
+  };
+  const later = rec.filter((t) => todayKey(new Date(t.at)) !== firstDay);
+  return { initial: sum(rec.filter((t) => todayKey(new Date(t.at)) === firstDay)), delayed: sum(later.filter((t) => t.score.delayed)),
+    transfer: sum(later.filter((t) => !t.score.delayed)), firstDay };
+}
+
+/**
+ * Choose the practised level. Evidence is kept: every answer carries its level in its scope, so coming back to a level
+ * continues its own window. Choosing a higher level never marks the skipped ones as mastered (only markMastered does).
+ */
 export function setLevel(state, level) {
   state.level = level;
   state.maxLevel = Math.max(state.maxLevel, level);
-  state.recent = [];
+}
+
+export function markMastered(state, level) {
+  const set = new Set(state.masteredLevels ?? []); set.add(level);
+  state.masteredLevels = [...set].sort((a, b) => a - b);
+}
+
+/**
+ * The level to suggest: the first one not mastered, or the placement result when it is higher. Never a level above
+ * the placement or the mastered path, so a recommendation is always backed by evidence.
+ */
+export function recommendLevel(state, levels) {
+  const mastered = new Set(state.masteredLevels ?? []);
+  let next = 0;
+  while (next < levels - 1 && mastered.has(next)) next++;
+  const placed = Number.isInteger(state.placement?.level) ? state.placement.level : -1;
+  return Math.min(levels - 1, Math.max(next, placed));
 }
 
 export function todayKey(d = new Date()) {

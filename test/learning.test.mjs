@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { rng, pc } from '../public/js/theory.js';
 import { EXERCISES, functional, intervals, melodies } from '../public/js/exercises.js';
 import { normalizeProgress } from '../public/js/model.js';
-import { emptyExerciseState, recordAnswer, recordExposure, trialKind, evidenceSummary, masteryStatus, pickItem, DELAYED_GAP } from '../public/js/progress.js';
-import { practicePlan, practiceScope, practiceAdvice } from '../public/js/practice.js';
+import { emptyExerciseState, recordAnswer, recordExposure, trialKind, evidenceSummary, masteryStatus, pickItem, DELAYED_GAP, pieceLearning, pieceValue } from '../public/js/progress.js';
+import { practicePlan, practiceScope, masteryScope, practiceAdvice } from '../public/js/practice.js';
 
 test('delayed evidence requires a known variant and an actual exposure-free gap; help and abandoned questions cannot create retention', () => {
   const s = emptyExerciseState(), now = 1_800_000_000_000, scope = 'intervals|ascending', variant = '60';
@@ -137,4 +137,31 @@ test('wide tonal questions distinguish registers and harmonic unison preserves a
   assert.equal(intervals.evaluate(q, q.anchor).ok, true);
   assert.equal(intervals.evaluate(q, q.anchor + 12).ok, false);
   assert.match(q.prompt, /unísono/);
+});
+
+test('piece learning separates first day, delayed re-tests of known pieces and new pieces later, per mode and without help', () => {
+  const day = 86_400_000, t0 = 1_800_000_000_000;
+  const trial = (at, mode, value, extra = {}) => ({ at, level: 5, ok: value >= 0.85, assisted: false,
+    score: mode === 'study' ? { mode, firstTry: value } : { mode, pitch: value, rhythm: value, continuity: value }, ...extra });
+  const s = { trials: [trial(t0, 'tempo', 0.6), trial(t0 + 1000, 'tempo', 0.8), trial(t0 + 2000, 'study', 0.5),
+    trial(t0 + 2 * day, 'tempo', 0.9, { score: { mode: 'tempo', pitch: 0.9, rhythm: 0.9, continuity: 0.9, delayed: true } }),
+    trial(t0 + 2 * day + 1, 'tempo', 0.7), trial(t0 + 3 * day, 'tempo', 1, { assisted: true }),
+    trial(t0 + 3 * day, 'tempo', 1, { level: 6 }), { at: t0, level: 5, ok: true, score: { mode: 'placement', firstTry: 1 } }] };
+  const r = pieceLearning(s, 5, 'tempo');
+  assert.equal(r.initial.n, 2); assert.ok(Math.abs(r.initial.mean - 0.7) < 1e-9);
+  assert.equal(r.delayed.n, 1); assert.equal(r.delayed.mean, 0.9);
+  assert.equal(r.transfer.n, 1); assert.equal(r.transfer.pass, 0);
+  assert.equal(pieceLearning(s, 5, 'study').initial.mean, 0.5);
+  assert.equal(pieceLearning(s, 4, 'tempo'), null);
+  assert.equal(pieceValue({ mode: 'tempo', pitch: 1 }), null);
+});
+test('study reads of pieces have their own scope and cannot master a reading level; only tempo reads count', () => {
+  const lvl = EXERCISES.reading.levels.findIndex((l) => l.piece);
+  const study = { readingClef: 'both', readingMode: 'study' }, tempo = { readingClef: 'both', readingMode: 'tempo' };
+  assert.notEqual(practiceScope('reading', study, lvl), practiceScope('reading', tempo, lvl));
+  assert.equal(masteryScope('reading', study, lvl), practiceScope('reading', tempo, lvl));
+  assert.equal(practiceScope('reading', study, 0), practiceScope('reading', tempo, 0), 'note levels have no study mode');
+  const s = emptyExerciseState(), items = EXERCISES.reading.levels[lvl].items, rule = EXERCISES.reading.masteryRule?.(lvl);
+  for (let i = 0; i < 12; i++) recordAnswer(s, { item: items[i % items.length], ok: true, now: 1_800_000_000_000 + i, scope: practiceScope('reading', study, lvl), variant: String(i) });
+  assert.equal(masteryStatus(s, items, masteryScope('reading', study, lvl), rule).mastered, false);
 });

@@ -1,27 +1,73 @@
 import { naturalMidi, staffPosition } from './notation.js';
 import { noteName } from './theory.js';
+import { readingPiece, rhythmPiece, LEVEL_SPECS } from './pieces.js';
+import { keyName } from './score.js';
+import { PIECE_RULE, PHRASE_RULE } from './piece-session.js';
+import { DELAYED_GAP } from './progress.js';
 
 const TREBLE = [28, 32, 35, 29, 30, 31, 33, 34, 36, 37, 38, 39, 40, 41, 42];
 const BASS = [28, 24, 21, 27, 26, 25, 23, 22, 20, 19, 18, 17, 16, 15, 14];
-const clefOf = (item) => item < 15 ? 'treble' : 'bass';
+const clefOf = (item) => item === 100 ? 'treble' : item === 101 ? 'bass' : item === 102 ? 'grand' : item < 15 ? 'treble' : 'bass';
 const indexOf = (item) => (item < 15 ? TREBLE : BASS)[item % 15];
 const readingNote = (item) => naturalMidi(indexOf(item));
 const ids = (n) => [...Array.from({ length: n }, (_, i) => i), ...Array.from({ length: n }, (_, i) => i + 15)];
 const event = (t, note, dur, vel = 0.75) => ({ t, notes: [note], dur, vel });
+const PIECE_LABELS = { 100: 'Fragmento · clave de sol', 101: 'Fragmento · clave de fa', 102: 'Dos manos' };
+
+/**
+ * Seed for a new piece. Once per session, a piece played without help at least DELAYED_GAP ago (and only once) comes
+ * back unchanged: the same material on another day is the retention check; every other piece is new (transfer).
+ */
+export function pieceSeed(ctx, item) {
+  const now = ctx.now ?? Date.now();
+  if (ctx.session && !ctx.session.delayedUsed && ctx.scope) {
+    const trials = (ctx.state.trials ?? []).filter((r) => r.item === item && r.scope === ctx.scope && /^s\d+$/.test(r.variant));
+    const byVariant = new Map();
+    for (const r of trials) byVariant.set(r.variant, [...(byVariant.get(r.variant) ?? []), r]);
+    const due = [...byVariant.entries()].filter(([, rs]) => rs.length === 1 && !rs[0].assisted && now - rs[0].at >= DELAYED_GAP)
+      .sort((a, b) => a[1][0].at - b[1][0].at)[0];
+    if (due) { ctx.session.delayedUsed = true; return { seed: Number(due[0].slice(1)), delayed: true }; }
+  }
+  return { seed: 1 + Math.floor(ctx.rand() * 2 ** 31), delayed: false };
+}
+
+const pieceIntro = {
+  4: 'Fragmentos de cuatro compases en Do, Sol o Fa mayor, en una clave. Antes de tocar, mira 10 segundos: la armadura, el compás, dónde empieza y si hay saltos. Después toca sin detenerte: una nota equivocada se marca sola y no arrastra al resto.',
+  5: 'Ahora hay tonalidades menores y con más alteraciones, puntillos, silencios y alguna ligadura. Recuerda que la alteración vale todo el compás. En la lectura a tempo se puntúan por separado alturas, ritmo y continuidad.',
+  6: 'Doble pentagrama: la mano derecha lee la melodía en clave de sol y la izquierda notas largas o intervalos en clave de fa. Lee primero el bajo de cada compás: sostiene la armonía. Si cuesta, practica a tempo libre o por manos.',
+  7: 'Fragmentos de ocho compases a dos manos, con la izquierda en movimiento. Mira la forma (qué compases se parecen) antes de empezar y mantén el pulso aunque falles.',
+};
 
 export const reading = {
   id: 'reading', title: 'Partitura y piano', inputMode: 'sequence', visualOnly: true,
-  subtitle: 'Aprende referencias en claves de sol y fa, lee por pasos y saltos y toca frases nuevas. Sin oír la respuesta antes.',
-  levels: [{ items: ids(3) }, { items: ids(11) }, { items: ids(15) }, { items: ids(15) }],
-  itemLabel(item, sys = 'es') { return `${item < 15 ? 'Sol' : 'Fa'} · ${noteName(readingNote(item), sys, true)}`; },
-  levelLabel(level) { return ['Tres referencias por clave', 'Líneas y espacios', 'Líneas adicionales', 'Frases de tres notas'][level]; },
+  subtitle: 'De las notas de referencia a fragmentos de varios compases con armaduras y dos manos. Estudio a tempo libre o lectura continua a tempo.',
+  levels: [{ items: ids(3) }, { items: ids(11) }, { items: ids(15) }, { items: ids(15) },
+    { items: [100, 101], piece: true }, { items: [100, 101], piece: true }, { items: [102], piece: true }, { items: [102], piece: true }],
+  itemLabel(item, sys = 'es') { return PIECE_LABELS[item] ?? `${item < 15 ? 'Sol' : 'Fa'} · ${noteName(readingNote(item), sys, true)}`; },
+  levelLabel(level) {
+    return ['Tres referencias por clave', 'Líneas y espacios', 'Líneas adicionales', 'Frases de tres notas', 'Fragmentos de cuatro compases',
+      'Tonalidades, alteraciones y puntillos', 'Doble pentagrama', 'Ocho compases a dos manos'][level];
+  },
+  levelDetail(level) {
+    const spec = LEVEL_SPECS[level];
+    if (!spec) return level < 3 ? 'Notas sueltas: busca la tecla sin prisa.' : 'Tres notas por pasos y saltos.';
+    return `${spec.bars} compases · ${spec.keys.map(keyName).slice(0, 4).join(', ')}${spec.keys.length > 4 ? '…' : ''} · ${spec.hands === 2 ? 'dos manos' : 'una mano'}`;
+  },
+  masteryRule(level) { return this.levels[level].piece ? PIECE_RULE : undefined; },
   itemsFor(settings, level) {
-    return this.levels[level].items.filter((it) => settings.readingClef === 'mixed' || clefOf(it) === settings.readingClef);
+    return this.levels[level].items.filter((it) => it === 102 || settings.readingClef === 'mixed' || clefOf(it) === settings.readingClef);
   },
   newQuestion(ctx) {
     const item = ctx.pick(ctx.items), index = indexOf(item), clef = clefOf(item);
+    const level = ctx.state.level;
+    if (this.levels[level].piece) {
+      const { seed, delayed } = pieceSeed(ctx, item);
+      const { compiled } = readingPiece(level, item, seed);
+      return { item, piece: true, compiled, seed, delayed, variant: `s${seed}`, mode: ctx.settings.readingMode,
+        bpm: ctx.settings.readingBpm, visualOnly: true, wildcard: false, clef };
+    }
     let indices = [index];
-    if (ctx.state.level === 3) {
+    if (level === 3) {
       const patterns = [[0, 1, 2], [0, -1, -2], [0, 2, 1], [0, -2, -1], [0, 0, 1], [0, 1, -1]];
       const lo = clef === 'treble' ? 28 : 14, hi = clef === 'treble' ? 42 : 28;
       const valid = patterns.filter((p) => p.every((d) => index + d >= lo && index + d <= hi));
@@ -30,7 +76,11 @@ export const reading = {
     const targets = indices.map(naturalMidi);
     return { item, clef, targets, target: targets[0], visualOnly: true, variant: targets.join(',') };
   },
-  lessonQuestion(item) { return { item, clef: clefOf(item), targets: [readingNote(item)], target: readingNote(item) }; },
+  pieceIntro(item, level) {
+    const { compiled } = readingPiece(level, item, 7);
+    return { text: pieceIntro[level], compiled };
+  },
+  lessonQuestion(item) { return item >= 100 ? null : { item, clef: clefOf(item), targets: [readingNote(item)], target: readingNote(item) }; },
   lessonText(q, sys) {
     const anchor = q.clef === 'treble' ? 67 : 53;
     return `${noteName(q.target, sys, true)}: ${staffPosition(q.target, q.clef)}. La clave señala ${noteName(anchor, sys, true)} en la ${q.clef === 'treble' ? 'segunda' : 'cuarta'} línea. Un paso entre línea y espacio es una nota natural; un salto entre líneas o espacios salta una nota. Busca la tecla y tócala: no necesitas mantener una posición fija de la mano.`;
@@ -53,7 +103,8 @@ export const reading = {
   hasContext: false,
 };
 
-const RHYTHM_NAMES = ['Pulso regular', 'Notas de dos pulsos', 'Dos corcheas', 'Dos pares de corcheas', 'Huecos entre ataques', 'Negra con puntillo'];
+const RHYTHM_NAMES = ['Pulso regular', 'Notas de dos pulsos', 'Dos corcheas', 'Dos pares de corcheas', 'Huecos entre ataques', 'Negra con puntillo',
+  'Frase con silencios', 'Silencios de corchea', 'Síncopas y ligaduras', 'Semicorcheas', 'Frase de cuatro compases'];
 const cellsFrom = (durations, rests = []) => {
   let at = 0;
   return durations.map((dur, i) => { const cell = { at, dur, rest: rests.includes(i) }; at += dur; return cell; });
@@ -95,11 +146,29 @@ export function evaluateRhythm(q, times) {
 export const rhythm = {
   id: 'rhythm', title: 'Pulso y ritmo', inputMode: 'rhythm', listenWhole: true,
   subtitle: 'Escucha o lee un compás y reprodúcelo en cualquier tecla. Aprende pulso, subdivisiones y puntillos con comentarios precisos.',
-  levels: [{ items: [0] }, { items: [0, 1, 2] }, { items: [0, 1, 2, 3, 4] }, { items: [0, 1, 2, 3, 4, 5] }],
+  levels: [{ items: [0] }, { items: [0, 1, 2] }, { items: [0, 1, 2, 3, 4] }, { items: [0, 1, 2, 3, 4, 5] },
+    { items: [6, 7], piece: true }, { items: [6, 7, 8], piece: true }, { items: [7, 8, 9], piece: true }, { items: [8, 9, 10], piece: true }],
   itemLabel: (item) => RHYTHM_NAMES[item] ?? 'Ritmo',
-  levelLabel: (level) => ['Pulso de cuatro tiempos', 'Blancas y corcheas', 'Subdivisiones y huecos', 'Puntillos'][level],
-  newQuestion(ctx) { return rhythmQuestion(ctx.pick(ctx.items), ctx.settings, ctx.rand); },
-  lessonQuestion(item, settings) { return rhythmQuestion(item, settings, () => 0.1); },
+  levelLabel: (level) => ['Pulso de cuatro tiempos', 'Blancas y corcheas', 'Subdivisiones y huecos', 'Puntillos',
+    'Frases con silencios', 'Síncopas y ligaduras', 'Semicorcheas', 'Frases de cuatro compases'][level],
+  levelDetail: (level) => level < 4 ? 'Un compás de 4/4.' : `${level === 7 ? 'Cuatro' : 'Dos'} compases · se puntúan ataques, colocación y tempo por separado`,
+  masteryRule(level) { return this.levels[level].piece ? PHRASE_RULE : undefined; },
+  newQuestion(ctx) {
+    const item = ctx.pick(ctx.items);
+    if (!this.levels[ctx.state.level].piece) return rhythmQuestion(item, ctx.settings, ctx.rand);
+    const { seed, delayed } = pieceSeed(ctx, item);
+    const { compiled } = rhythmPiece(item, seed);
+    return { item, piece: true, compiled, seed, delayed, variant: `s${seed}`, mode: 'tempo', bpm: ctx.settings.rhythmBpm,
+      visualOnly: ctx.settings.rhythmMode === 'read', wildcard: true, target: 60 };
+  },
+  pieceIntro(item, level) {
+    return { compiled: rhythmPiece(item, 3).compiled, text: [
+      'Frases de dos compases con silencios: el silencio también se cuenta. Di «1 y 2 y» en voz baja y no toques en los huecos.',
+      'Síncopas y ligaduras: la nota ligada no se vuelve a tocar; su duración ocupa el pulso siguiente. Cuenta la subdivisión para colocar el ataque desplazado.',
+      'Semicorcheas: cada pulso se divide en cuatro («1 e y a»). Empieza más lento si hace falta; el tempo se elige en la ficha.',
+      'Frases de cuatro compases con todo lo anterior. Mantén el pulso de principio a fin: si te pierdes, entra en el siguiente compás.'][level - 4] };
+  },
+  lessonQuestion(item, settings) { return item >= 6 ? null : rhythmQuestion(item, settings, () => 0.1); },
   lessonText() { return 'Cuenta «1, 2, 3, 4» y divide cada pulso en «número-y» para las corcheas. Una blanca dura dos pulsos y la negra con puntillo uno y medio. Tras cuatro pulsos de entrada, escucha el modelo y prueba en cualquier tecla. Se comprueban ataques, no duración de la tecla ni pedal. La presentación no puntúa.'; },
   questionScript(q, { model = false } = {}) {
     const beat = q.beatMs / 1000;

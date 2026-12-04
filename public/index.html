@@ -18,7 +18,7 @@
     <select id="out-profile" class="out-profile hidden" aria-label="Perfil de salida de audio" title="Perfil de salida de audio (se configuran en Ajustes)"></select>
     <nav>
       <button id="btn-panic" title="Silenciar todas las notas" aria-label="Silenciar todas las notas">■</button>
-      <button data-go="stats" title="Estadísticas" aria-label="Estadísticas">📈</button>
+      <button data-go="stats" title="Progreso" aria-label="Progreso">📈</button>
       <button data-go="settings" title="Ajustes" aria-label="Ajustes">⚙️</button>
     </nav>
   </header>
@@ -31,6 +31,7 @@
       <div class="hero">
         <h1>Oído, lectura y piano</h1>
         <p class="muted" id="today-line"></p>
+        <div class="hero-actions" id="hero-actions"></div>
       </div>
       <div id="practice-plan" class="practice-plan"></div>
       <p id="home-plan-note" class="status-notice hidden" role="status"></p>
@@ -54,6 +55,8 @@
         <div id="p-prompt" class="prompt" role="status">Escucha…</div>
         <div id="p-feedback" class="feedback" aria-live="polite"></div>
         <div id="p-score" class="notation hidden"></div>
+        <div id="p-choices" class="choices hidden"></div>
+        <section id="p-report" class="report hidden" aria-live="polite" aria-label="Corrección"></section>
         <div id="p-sequence" class="sequence-progress hidden" role="status"></div>
         <details id="p-item-panel" open><summary>Progreso por elemento</summary><div id="p-items" class="items"></div></details>
         <div class="level-progress" title="Progreso hacia el siguiente nivel">
@@ -92,6 +95,7 @@
             <div class="mode-live" id="audio-profile">
               <label>Nombre <input type="text" data-prof="name" id="txt-profile-name" maxlength="40" required></label>
               <label>Motor <select data-prof="engine" id="sel-engine"></select></label>
+              <div class="preset-row" id="preset-row"><label>Timbre de Pianoteq <select id="sel-preset" aria-describedby="preset-info"></select></label><p class="muted small" id="preset-info" role="status"></p></div>
               <div class="audio-only">
                 <label>Controlador y salida
                   <span><select data-prof="route" id="sel-route"></select>
@@ -135,15 +139,7 @@
           <fieldset><legend>Visualización</legend>
             <label>Nombres de las notas <select name="notation"><option value="es">Do Re Mi</option><option value="en">C D E</option></select></label>
           </fieldset>
-          <fieldset><legend>Lectura y ritmo</legend>
-            <label>Clave de lectura <select name="readingClef"><option value="treble">Sol</option><option value="bass">Fa</option><option value="mixed">Ambas, alternadas</option></select></label>
-            <label>Modelo rítmico <select name="rhythmMode"><option value="ear">Escuchar e imitar</option><option value="read">Leer y tocar sin oír el modelo</option></select></label>
-            <label>Pulsos por minuto <input type="number" name="rhythmBpm" min="40" max="160"></label>
-            <p class="muted small">El ritmo se mide desde tu primer ataque, no desde un reloj de audio sin calibrar. Se separan tempo y subdivisión; no se califican duración de tecla ni pedal. Empieza despacio. Las referencias, explicaciones y repeticiones no son pruebas de retención.</p>
-          </fieldset>
         </form>
-        <h3>Niveles</h3>
-        <div id="level-pickers"></div>
         <h3>Datos</h3>
         <p class="muted small">El progreso se guarda automáticamente en <code>oido\data\progress.json</code> (con copias diarias en <code>data\backups</code>).</p>
         <button id="btn-export">Exportar progreso</button>

@@ -104,7 +104,7 @@ test('an offline quota error does not claim safety and a damaged cache can be re
 test('a future schema is refused without renaming, normalizing away or overwriting its progress', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-future-'));
   try {
-    const text = '{"version":6,"newSkill":{"valuable":"untouched"}}';
+    const text = '{"version":7,"newSkill":{"valuable":"untouched"}}';
     fs.writeFileSync(path.join(dir, 'progress.json'), text);
     assert.throws(() => new ProgressFiles(dir), /versión más nueva/);
     assert.equal(fs.readFileSync(path.join(dir, 'progress.json'), 'utf8'), text);

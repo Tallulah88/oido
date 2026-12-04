@@ -66,7 +66,7 @@ function longTermProgress() {
       const q = ex.newQuestion({ settings: c.settings, state, items, pick: () => item, rand, session: { n: turn, lastItems: [] } });
       recordAnswer(state, { item: q.item, answer: q.item, ok: true, rtMs: 1600, scope,
         variant: String(q.variant ?? q.tonic ?? q.anchor ?? q.root ?? q.target), now: now + turn * 1000,
-        ...(id === 'rhythm' ? { timing: { count: q.onsets.length, expected: q.onsets.length, tempoRatio: 1, maxBeatError: 0.03, issue: 'none' } } : {}) });
+        ...(id === 'rhythm' && q.onsets ? { timing: { count: q.onsets.length, expected: q.onsets.length, tempoRatio: 1, maxBeatError: 0.03, issue: 'none' } } : {}) });
     }
   }
   for (let i = 0; i < 6000; i++) data.daily[new Date(now - i * 86400000).toISOString().slice(0, 10)] = { n: 18, ok: 16 };
@@ -127,6 +127,10 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     stage = 'audio validation';
     const invalid = await fetch(url + '/api/pianoteq/midi', { method: 'POST', body: '{"bytes":[240,1,2]}' });
     assert.equal(invalid.status, 400);
+    assert.equal((await fetch(url + '/api/pianoteq/presets')).status, 409, 'no catalogue without a running standalone Pianoteq');
+    for (const bad of ['{}', '{"name":""}', '{"name":"x","bank":7}']) assert.equal((await fetch(url + '/api/pianoteq/preset', { method: 'POST', body: bad })).status, 400, bad);
+    const wish = await (await fetch(url + '/api/pianoteq/preset', { method: 'POST', body: '{"name":"Erard Close Mic","bank":""}' })).json();
+    assert.equal(wish.requested?.name, 'Erard Close Mic'); assert.notEqual(wish.state, 'ready');
     const script = await fetch(url + '/api/pianoteq/play', { method: 'POST', body: '{"events":[{"t":0,"notes":[60],"dur":-1}]}' });
     assert.equal(script.status, 400);
     assert.equal((await (await fetch(url + '/api/live/status')).json()).available, false);
@@ -225,4 +229,29 @@ test('private Pianoteq preferences disable native MIDI but preserve licence, pre
     assert.match(prepared, /midi-setup listen-all="0"/);
     assert.ok(!prepared.includes('Clavinova-1'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a public clone without rendered samples or room IRs starts cleanly; --assets-dir serves only samples/ and ir/', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-assets-')), assets = path.join(dir, 'assets');
+  fs.mkdirSync(path.join(assets, 'ir'), { recursive: true });
+  const proc = spawn(process.execPath, [path.join(root, 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', dir, '--assets-dir', assets], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const url = await new Promise((resolve, reject) => {
+      let text = '';
+      const timeout = setTimeout(() => reject(new Error('Server startup timed out')), 10000);
+      proc.stdout.on('data', (s) => { text += s; const m = text.match(/Oído at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(timeout); resolve(`http://127.0.0.1:${m[1]}`); } });
+    });
+    const manifest = await fetch(url + '/samples/skex-warm/manifest.json');
+    assert.equal(manifest.status, 200);
+    assert.deepEqual(await manifest.json(), { missing: true });
+    assert.equal((await fetch(url + '/samples/skex-warm/60.ogg')).status, 404);
+    assert.equal((await fetch(url + '/samples/../server.mjs')).status, 404);
+    assert.deepEqual(await (await fetch(url + '/api/ir')).json(), []);
+    assert.equal((await fetch(url + '/index.html')).status, 200, 'the app itself still comes from public/');
+    assert.notEqual((await (await fetch(url + '/api/pianoteq/status')).json()).state, 'ready');
+  } finally {
+    proc.kill();
+    await new Promise((r) => proc.once('exit', r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

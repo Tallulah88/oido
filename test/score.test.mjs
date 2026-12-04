@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter } from '../public/js/score.js';
+import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
+
+// Expected values below are written by hand from the notation, not produced by the compiler or the scorer.
+const ODE = { key: 'C', time: [4, 4], staves: [{ clef: 'treble', voice: 'E4q E4q F4q G4q | G4q F4q E4q D4q | C4q C4q D4q E4q | E4q. D4e D4h' }] };
+const ODE_BEATS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13.5, 14];
+const ODE_MIDI = [64, 64, 65, 67, 67, 65, 64, 62, 60, 60, 62, 64, 64, 62, 62];
+
+test('pitch spelling, key signatures and token syntax', () => {
+  assert.deepEqual([parsePitch('C4').midi, parsePitch('F#4').midi, parsePitch('Bb3').midi, parsePitch('A0').midi], [60, 66, 58, 21]);
+  assert.equal(parsePitch('Cb4').midi, 59); // spelled as C flat, sounds B3
+  assert.throws(() => parsePitch('G9'));
+  assert.equal(parseToken('Bb3h.').dur, 3);
+  assert.equal(parseToken('rs').rest, true);
+  assert.throws(() => parseToken('C4x'));
+  assert.throws(() => parseToken('[C4 C4]q'));
+  assert.equal(keyAlter(3, 'G'), 1); assert.equal(keyAlter(3, 'D'), 0);
+  assert.equal(keyAlter(-2, 'E'), -1); assert.equal(keyAlter(-2, 'A'), 0);
+});
+
+test('a piece compiles to the attacks a pianist actually plays', () => {
+  const c = compilePiece(ODE);
+  assert.deepEqual(c.perf.map((e) => e.beat), ODE_BEATS);
+  assert.deepEqual(c.perf.map((e) => e.notes[0]), ODE_MIDI);
+  assert.deepEqual(c.perf.map((e) => e.bar), [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3]);
+  assert.throws(() => compilePiece({ key: 'C', staves: [{ clef: 'treble', voice: 'C4q D4q E4q' }] }), /dura 3/);
+  // A tie sustains: the second C is not a new attack.
+  const tied = compilePiece({ key: 'C', time: [3, 4], staves: [{ clef: 'treble', voice: 'C4h D4q~ | D4q E4h' }] });
+  assert.deepEqual(tied.perf.map((e) => [e.beat, e.notes[0]]), [[0, 60], [2, 62], [4, 64]]);
+  assert.throws(() => compilePiece({ key: 'C', time: [2, 4], staves: [{ clef: 'treble', voice: 'C4q~ D4q' }] }), /Ligadura/);
+});
+
+test('grand staff merges simultaneous hands and keeps hands separable', () => {
+  const piece = { key: 'G', time: [3, 4], staves: [
+    { clef: 'treble', voice: 'B4q A4q G4q | F#4h. ' },
+    { clef: 'bass', voice: '[G2 D3]h. | [D3 C4]h.' }] };
+  const c = compilePiece(piece);
+  assert.deepEqual(c.perf.map((e) => [e.beat, e.notes]), [[0, [43, 50, 71]], [1, [69]], [2, [67]], [3, [50, 60, 66]]]);
+  assert.deepEqual(c.perf[0].hands.sort(), ['left', 'right']);
+  const lh = compilePiece(handPiece(piece, 'left'));
+  assert.deepEqual(lh.perf.map((e) => e.notes), [[43, 50], [50, 60]]);
+  assert.equal(pieceScript(c, 60).filter((e) => e.t === 0).length, 3);
+});
+
+test('engraving prints only the accidentals the reader needs and every attack can be marked', () => {
+  // G major: F# is in the key signature; the natural must be printed, and the sharp again after it in the same bar.
+  const c = compilePiece({ key: 'G', staves: [{ clef: 'treble', voice: 'F#4q F4q F4q F#4q | F#4q Bb4q B4q Bb4q' }] });
+  const svg = pieceSVG(c);
+  assert.deepEqual(c.staves[0].events[0].notes.map((n) => n.show), [null]);
+  assert.deepEqual(c.staves[0].events.map((e) => e.notes[0].show), [null, 0, null, 1, null, -1, 0, -1]);
+  assert.equal((svg.match(/class="score-event/g) ?? []).length, 8);
+  assert.equal((svg.match(/\uE262/g) ?? []).length, 1 + 1); // key signature + the restored sharp
+  assert.match(svg, /role="img" aria-label="Sol mayor, compás 4\/4, 2 compases/);
+  const marked = pieceSVG(c, { statuses: { 1: 'wrong' }, barMarks: { 1: 'focus' } });
+  assert.match(marked, /class="score-event ev-wrong" data-ev="1"/);
+  assert.match(marked, /bar-mark bar-focus/);
+  // Eighths in one beat share a beam; a quarter has no flag.
+  const beams = pieceSVG(compilePiece({ key: 'C', time: [2, 4], staves: [{ clef: 'treble', voice: 'C5e D5e E5q' }] }));
+  assert.equal((beams.match(/class="beam"/g) ?? []).length, 1);
+  assert.doesNotMatch(beams, /\uE240|\uE241/);
+});
+
+// Performances at 60 bpm (1000 ms per beat) with a constant 150 ms delay, as a USB/audio chain could add.
+const LAT = 150;
+const play = (beats, midis, warp = (b) => b * 1000) => beats.map((b, i) => ({ t: warp(b) + LAT, midi: midis[i] }));
+const statuses = (r) => r.events.map((e) => e.status);
+
+test('a clean performance passes regardless of constant latency', () => {
+  const c = compilePiece(ODE);
+  const r = scorePerformance(c.perf, play(ODE_BEATS, ODE_MIDI), { bpm: 60 });
+  assert.ok(r.pass);
+  assert.equal(r.pitchScore, 1); assert.equal(r.rhythmScore, 1); assert.equal(r.continuity, 1);
+  assert.ok(Math.abs(r.tempoRatio - 1) < 0.01);
+});
+
+test('one wrong note is reported once and does not drag the rest of the bar', () => {
+  const c = compilePiece(ODE), midis = [...ODE_MIDI];
+  midis[5] = 64; // E instead of F in bar 2
+  const r = scorePerformance(c.perf, play(ODE_BEATS, midis), { bpm: 60 });
+  assert.deepEqual(statuses(r).map((s, i) => s === 'ok' ? '.' : `${i}:${s}`).filter((s) => s !== '.'), ['5:wrong']);
+  assert.equal(r.worstBar, 1);
+  assert.equal(r.rhythmScore, 1);
+});
+
+test('a missing attack and an extra attack are located without a cascade', () => {
+  const c = compilePiece(ODE);
+  const beats = ODE_BEATS.filter((_, i) => i !== 9), midis = ODE_MIDI.filter((_, i) => i !== 9);
+  const missing = scorePerformance(c.perf, play(beats, midis), { bpm: 60 });
+  assert.deepEqual(statuses(missing).map((s, i) => s === 'ok' ? null : `${i}:${s}`).filter(Boolean), ['9:missed']);
+  const extra = scorePerformance(c.perf, play([...ODE_BEATS, 6.5], [...ODE_MIDI, 63]), { bpm: 60 });
+  assert.ok(statuses(extra).every((s) => s === 'ok'));
+  assert.equal(extra.extras.length, 1);
+  assert.deepEqual([extra.extras[0].bar, extra.extras[0].beat], [1, 3.5]);
+  assert.ok(extra.pitchScore < 1);
+});
+
+test('a stop is a continuity problem, not a chain of late notes', () => {
+  const c = compilePiece(ODE);
+  const r = scorePerformance(c.perf, play(ODE_BEATS, ODE_MIDI, (b) => (b >= 8 ? b + 2.5 : b) * 1000), { bpm: 60 });
+  assert.equal(r.stops, 1);
+  assert.ok(statuses(r).every((s) => s === 'ok'));
+  assert.ok(r.continuity < 1);
+  assert.equal(r.pass, false);
+  const hesitation = scorePerformance(c.perf, play(ODE_BEATS, ODE_MIDI, (b) => (b >= 8 ? b + 0.7 : b) * 1000), { bpm: 60 });
+  assert.equal(hesitation.stops, 0);
+  assert.equal(hesitation.hesitations, 1);
+});
+
+test('tempo, a misplaced attack and rolled chords are told apart', () => {
+  const c = compilePiece(ODE);
+  const slow = scorePerformance(c.perf, play(ODE_BEATS, ODE_MIDI, (b) => b * 1333), { bpm: 60 });
+  assert.ok(statuses(slow).every((s) => s === 'ok'));
+  assert.equal(slow.tempoOk, false);
+  assert.ok(Math.abs(slow.tempoRatio - 0.75) < 0.02);
+  const late = scorePerformance(c.perf, play(ODE_BEATS.map((b, i) => (i === 6 ? b + 0.4 : b)), ODE_MIDI), { bpm: 60 });
+  assert.deepEqual(statuses(late).map((s, i) => s === 'ok' ? null : `${i}:${s}`).filter(Boolean), ['6:late']);
+  const chords = compilePiece({ key: 'C', staves: [{ clef: 'treble', voice: '[C4 E4 G4]q [D4 F4 A4]q [E4 G4 C5]h' }] });
+  const rolled = [[0, 60], [40, 64], [150, 67], [1000, 62], [1010, 65], [1020, 69], [2000, 64], [2005, 67], [2010, 72]].map(([t, midi]) => ({ t, midi }));
+  const rr = scorePerformance(chords.perf, rolled, { bpm: 60 });
+  assert.deepEqual(statuses(rr), ['ok', 'ok', 'ok']);
+  assert.equal(rr.extras.length, 0);
+  const partial = scorePerformance(chords.perf, rolled.filter((n) => n.midi !== 65), { bpm: 60 });
+  assert.equal(partial.events[1].status, 'partial');
+});
+
+test('rhythm reading ignores pitch and reports missing, extra and early attacks', () => {
+  const rhythm = compilePiece({ key: 'C', staves: [{ clef: 'rhythm', voice: 'C5q C5e C5e rq C5q | C5h. C5q' }] });
+  const expected = [0, 1, 1.5, 3, 4, 7];
+  assert.deepEqual(rhythm.perf.map((e) => e.beat), expected);
+  const any = (beats) => beats.map((b) => ({ t: b * 750 + 90, midi: 72 + (b * 2) % 5 }));
+  const ok = scorePerformance(rhythm.perf, any(expected), { bpm: 80, wildcard: true });
+  assert.ok(ok.pass);
+  assert.equal(ok.pitchScore, null);
+  const filled = scorePerformance(rhythm.perf, any([0, 1, 1.5, 2, 3, 4, 7]), { bpm: 80, wildcard: true }); // played on the rest
+  assert.equal(filled.extras.length, 1);
+  assert.deepEqual([filled.extras[0].bar, filled.extras[0].beat], [0, 3]);
+  assert.ok(filled.events.every((e) => e.status === 'ok'));
+  const short = scorePerformance(rhythm.perf, any([0, 1, 1.5, 3, 4, 6]), { bpm: 80, wildcard: true }); // dotted half cut short
+  assert.equal(short.events[5].status, 'early');
+  assert.equal(short.pass, false);
+});
+
+test('chord grouping and the free-tempo study follower', () => {
+  assert.deepEqual(groupOnsets([{ t: 0, midi: 60 }, { t: 50, midi: 64 }, { t: 400, midi: 62 }]).map((g) => g.notes), [[60, 64], [62]]);
+  const c = compilePiece({ key: 'C', staves: [{ clef: 'treble', voice: 'C4q [E4 G4]q F4h' }] });
+  const f = new StudyFollower(c.perf);
+  assert.equal(f.press(60).type, 'advance');
+  assert.equal(f.press(65).type, 'wrong');
+  assert.equal(f.press(64).type, 'partial');
+  assert.equal(f.press(67).type, 'advance');
+  assert.equal(f.press(65).type, 'done');
+  assert.deepEqual(f.errors, [0, 1, 0]);
+  assert.deepEqual(f.barsWithErrors(), [0]);
+  assert.ok(Math.abs(f.firstTry - 2 / 3) < 1e-9);
+});

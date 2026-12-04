@@ -2,7 +2,7 @@
 
 > *Ear training, staff reading and rhythm practice answered on a real MIDI piano. Local web app for Windows (Node.js + Edge/Chrome Web MIDI), Spanish UI, MIT license.*
 
-Oído reproduce un sonido —una nota en contexto tonal, un intervalo, un acorde, una melodía o un ritmo— o muestra una partitura, y tú respondes **tocando tu piano digital** conectado por USB/MIDI. Evalúa la respuesta, explica el error, enseña lo que aún no dominas y programa repasos según tu progreso. Siete modalidades, práctica diaria guiada, estadísticas por contexto y control desde los pedales.
+Oído reproduce un sonido —una nota en contexto tonal, un intervalo, un acorde, una melodía o un ritmo— o muestra una partitura, y tú respondes **tocando tu piano digital** conectado por USB/MIDI. Evalúa la respuesta, explica el error, enseña lo que aún no dominas y programa repasos según tu progreso. Ocho modalidades, práctica diaria guiada, estadísticas por contexto y control desde los pedales.
 
 Se desarrolló para un equipo concreto (Yamaha Clavinova CLP-825, Pianoteq 9 con el Shigeru Kawai SK-EX y unos auriculares Sennheiser HD 650 con un DAC TOPPING), pero funciona con cualquier teclado MIDI y sin Pianoteq.
 
@@ -43,9 +43,14 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 | **Intervalos al piano** | Reproduce la segunda nota (la más aguda si suenan juntas), **en su octava exacta**. En un unísono, toca la referencia. Repetir vuelve a tocar las dos notas. |
 | **Acordes e inversiones** | De tríadas mayores/menores a disminuidas/aumentadas y séptimas mayor, menor, dominante y semidisminuida. Aprende cada componente antes del acorde completo. Mantén sus **tres o cuatro clases de nota** un instante: duplicar una octava no añade otra clase. «Con inversiones» varía lo escuchado; exigir el bajo exacto es opcional. |
 | **Memoria de melodías** | Escucha toda una frase de 3–5 notas antes de responder. Reproduce las alturas en orden y en la misma octava; la primera nota sirve de referencia. Las frases, tonalidades y direcciones cambian. Se identifica la primera nota equivocada; **el ritmo no se puntúa**. |
-| **Partitura y piano** | Referencias, líneas/espacios, líneas adicionales y frases originales de tres notas. Claves de sol, fa o ambas alternadas; octava y orden exactos, ritmo libre. **La pregunta no reproduce la respuesta**, tampoco después del primer error. Una pista sonora explícita cuenta como ayuda. |
-| **Pulso y ritmo** | Escucha e imita o lee un compás de 4/4 sin oír el modelo. Negras, blancas, corcheas, huecos y puntillos; tempo configurable de 40–160/min. Tras los cuatro pulsos de entrada, empieza cuando quieras y completa el compás. Se evalúan los ataques, **no las duraciones, el pedal ni la sincronización acústica**. |
+| **Partitura y piano** | Ocho niveles: referencias, líneas/espacios, líneas adicionales y frases de tres notas; después **fragmentos originales de cuatro compases**, tonalidades con armadura, alteraciones y puntillos, **doble pentagrama** con ambas manos y ocho compases a dos manos. En las piezas eliges **estudio** (tempo libre, cada nota espera a la correcta) o **lectura a tempo** (claqueta de entrada, sin detenerse, corrección al final con **alturas, ritmo y continuidad por separado** y cada error localizado por compás y pulso). **La pregunta no reproduce la respuesta**; escuchar el modelo cuenta como ayuda. |
+| **Pulso y ritmo** | Del compás de 4/4 a **frases de varios compases** con subdivisiones, silencios, síncopas, ligaduras y semicorcheas. Imitar de oído o leer sin oír el modelo; tempo de 40–160/min. La corrección distingue tempo, ataques omitidos o añadidos y colocación, y propone una acción («repite el compás 2 contando “1 y 2 y”»). Se evalúan los ataques, **no las duraciones, el pedal ni la sincronización acústica**. |
+| **Aplicación musical** | Recorrido corto con piezas originales: oír un patrón, reconocerlo entre partituras parecidas, tocarlo despacio por manos y después integrarlo en una frase nueva a dos manos. Si te atascas, te propone la siguiente acción concreta. |
 | **Nota absoluta** | Práctica opcional de memoria de notas sin referencia explícita. No equivale a demostrar ni garantiza adquirir oído absoluto. |
+
+**Elegir nivel.** Cada ficha de Inicio tiene su selector de nivel, con el recomendado marcado, y junto a él la modalidad y el tempo de ese ejercicio. Quien ya lee puede elegir directamente «Doble pentagrama» y empezar; cambiar el nivel de un ejercicio no altera los demás ni da por dominados los niveles omitidos. Volver a un nivel ya practicado conserva su evidencia. La **prueba de nivel** opcional (lectura y ritmo) toca una pieza por nivel avanzado a tempo libre y se detiene en la primera que no salga limpia; no puntúa ni modifica estadísticas, solo recomienda. **Retomar** vuelve al último ejercicio con su nivel y modalidad. Las introducciones siguen disponibles en «Aprender / recordar».
+
+En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nivel de piezas solo se supera con lecturas a tempo: cada lectura cuenta como superada con alturas ≥90 %, ritmo ≥85 %, sin detenciones y tempo ±12 %, y el nivel exige que lo sean al menos el 75 % de las últimas 8 piezas. Casi todas las piezas son nuevas; una por sesión repite otro día una ya tocada para medir la retención. La justificación de umbrales, repasos y alternancia, con los estudios en que se apoya y lo que queda por comprobar, está en [`docs/RESEARCH.md`](docs/RESEARCH.md); la validación de esta versión, en [`docs/PHASE8.md`](docs/PHASE8.md).
 
 **Aprender / recordar** ofrece explicaciones, modelo sonoro y, en lectura, ritmo y acordes, práctica interactiva sin puntuación. Puedes probar desde el piano o el teclado de la explicación y continuar cuando lo comprendas. En lectura se enseñan referencias y distancias, no una posición fija de la mano.
 
@@ -87,6 +92,8 @@ El sonido se organiza en **perfiles de salida** con el nombre que tú elijas («
 - **Controlador y dispositivo:** ASIO, WASAPI compartido o WASAPI exclusivo, con el nombre exacto del dispositivo.
 - **Búfer**, **frecuencia de muestreo**, **corrección acústica** (IR opcional), **ganancia en dB** y si se **monitoriza** lo que tocas.
 
+**Timbre de Pianoteq.** Con un perfil del motor *Pianoteq como aplicación*, Ajustes → Sonido muestra el catálogo real de la instalación (preset y banco) y solo ofrece los timbres con licencia; el efectivo se lee de Pianoteq después de cambiarlo y la elección se recuerda. Si el preset ya no existe, se recupera el anterior. El valor inicial es **Shigeru Kawai SK-EX Warm** original. El directo (VST) mantiene siempre su estado Warm verificado: no se pudo confirmar de forma fiable otro timbre en esa ruta, así que no se ofrece.
+
 La entrada MIDI es independiente: se elige aparte y puede ser otro aparato distinto de la salida. Con dos perfiles o más aparece un selector rápido en la cabecera; con uno solo, no estorba. Cambiar de perfil no reproduce un acorde de prueba automáticamente: para escucharlo usa **Comprobar sonido**. Un perfil nuevo empieza a −12 dB como precaución; el volumen físico sigue dependiendo de tu equipo.
 
 **Detectar** prueba en silencio el controlador/dispositivo ya seleccionado (los modos compartido/exclusivo cuando corresponde), sin borrarlo ni buscar otro por la marca o la entrada MIDI. Sin selección, parte de la salida WASAPI predeterminada; ASIO se elige explícitamente. Los nombres deben coincidir exactamente y ser únicos. No hay dispositivos fijos: sirve cualquier interfaz, DAC, altavoz o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada, underruns, pico de salida y muestras recortadas). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
@@ -125,7 +132,9 @@ Las escrituras comprueban una versión basada en el contenido del archivo. Una v
 
 No borres el perfil dedicado de Edge mientras haya cambios pendientes. Las copias locales y diarias no sustituyen una copia de seguridad del disco.
 
-Para probar una versión anterior, usa otro checkout y otro directorio de datos, con una copia compatible. **No abras el progreso formato 4 con código antiguo ni restaures una copia anterior encima del avance actual.** Esta fase no cambia el formato.
+Para probar una versión anterior, usa otro checkout y otro directorio de datos, con una copia compatible. **No abras el progreso formato 6 con código anterior a esta versión ni restaures una copia antigua encima del avance actual.** El formato 6 añade los resultados de las piezas, los niveles dominados como evidencia, la prueba de nivel y las preferencias de lectura y timbre; el formato 5 se actualiza conservando el original en `backups`, y el código antiguo rechaza el formato nuevo en vez de borrar datos.
+
+**Progreso** abre con un resumen breve (totales, últimas semanas y una fila por ejercicio practicado con nivel, niveles dominados y acierto sin ayuda) y un selector para ver un ejercicio. El detalle de un nivel de piezas separa alturas, ritmo y continuidad y compara el primer día, el repaso diferido y las piezas nuevas posteriores.
 
 ## Diagnóstico y límites de lo comprobado
 
@@ -148,7 +157,16 @@ npm test
 python test\e2e.py
 ```
 
-`npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright`, ya instalado; `--url` solo debe apuntar a un servidor de pruebas aislado. En un clon limpio `npm test` funciona sin archivos privados; el E2E y `test\live-integration.py` necesitan además las muestras de `public\samples` y la IR `public\ir\clp825.wav` (privadas, ver más abajo).
+`npm start` no tiene autoapagado; usa el acceso directo para el uso diario. `npm test` ejecuta regresiones musicales, persistencia, HTTP, estrés y perfiles sencillos de alumnos simulados. El E2E usa Edge real, pero respuestas/pedales/desconexiones simulados y un servidor con archivos temporales; **no toca tu progreso**. Sus capturas están en `test\out`. Python necesita `playwright` (`pip install playwright numpy` y `playwright install msedge` en un equipo nuevo); `--url` solo debe apuntar a un servidor de pruebas aislado. En un clon limpio `npm test` y las dos baterías de Edge funcionan sin archivos privados: si faltan las muestras o la IR, usan el piano sintético y una IR sintética generada en una carpeta temporal (`--synthetic-assets` lo fuerza). Solo `test\live-integration.py` necesita Pianoteq y los recursos privados.
+
+```powershell
+# Piezas, niveles, prueba de nivel, aplicación musical, Progreso, accesibilidad y memoria.
+python test\e2e_pieces.py
+# Catálogo, licencia, cambio rápido y recuperación de presets con Pianoteq real (instancia privada).
+node tools\preset-check.mjs
+# Comparación reproducible inicial / diferida / pieza inédita a partir de un progress.json.
+node tools\learning-report.mjs data\progress.json
+```
 
 ```powershell
 # Introduce defectos deliberados en copias temporales y comprueba que las regresiones los detectan.
@@ -179,7 +197,7 @@ Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env`
 
 La prueba de render requiere `mido`, `numpy` y `soundfile`, ya instalados. Para regenerar las 88 muestras, cierra Oído y ejecuta `python tools\render_samples.py`. Se usa una copia privada de preferencias en modo solo lectura; se valida toda la biblioteca antes de sustituirla y se conserva la anterior como `.backup-…`. Los WAV y preferencias temporales se eliminan.
 
-La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios; `musical.js` contiene lectura/ritmo y `notation.js` el grabado limitado. La fuente musical local Bravura está distribuida sin modificaciones bajo SIL OFL, junto a su licencia en `public\fonts`; no se descarga al practicar.
+La lógica musical, el modelo de datos, la persistencia y la programación MIDI están separados de la interfaz. `public\js\exercises.js` define la interfaz para nuevos ejercicios; `musical.js` contiene lectura/ritmo de una pregunta, `pieces.js` genera las piezas originales, `score.js` y `notation.js` las graban, `performance.js` alinea y puntúa una interpretación, `piece-session.js` conduce estudio/tempo y `apply.js` el recorrido de aplicación. La fuente musical local Bravura está distribuida sin modificaciones bajo SIL OFL, junto a su licencia en `public\fonts`; no se descarga al practicar.
 
 ## Licencia
 

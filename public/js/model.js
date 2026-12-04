@@ -9,12 +9,22 @@ export const DEFAULTS = {
   profiles: [normalizeProfile({})], profile: 'main', // named audio output profiles and the active one
   strictLatency: true, midiIn: '',
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
-  readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80,
+  readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80, readingMode: 'study', readingBpm: 60,
+  pianoteqPreset: null, // {name, bank} chosen in Sonido for the standalone engine; null = the default SK-EX Warm
   latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
 };
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v, max = 1e8) => Number.isInteger(v) && v >= 0 ? Math.min(v, max) : 0;
 const bounded = (v, lo, hi, fallback) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
+const ratio = (v) => Number.isFinite(v) ? Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000 : null;
+/** Per-piece result: the three separate measures, the tempo actually played and what kind of check it was. */
+function normalizeScore(v) {
+  return { pitch: ratio(v.pitch), rhythm: ratio(v.rhythm), continuity: ratio(v.continuity), firstTry: ratio(v.firstTry),
+    tempo: Number.isFinite(v.tempo) ? Math.round(bounded(v.tempo, 0, 400, 0)) : null, bpm: Math.round(bounded(v.bpm, 0, 400, 0)),
+    mode: ['study', 'tempo', 'placement'].includes(v.mode) ? v.mode : 'tempo', pass: !!v.pass, delayed: !!v.delayed,
+    stops: count(v.stops, 999), extras: count(v.extras, 999), missed: count(v.missed, 999), attacks: count(v.attacks, 999),
+    worstBar: Number.isInteger(v.worstBar) && v.worstBar >= 0 && v.worstBar < 64 ? v.worstBar : null };
+}
 
 /** Speaker gain a v6 file at its old 0.2 cap moves to: the old 0.25 sample ceiling clipped ff playing (see PHASE7). */
 export const LEGACY_CAP_DB = -9;
@@ -58,7 +68,7 @@ export function migrateAudio(settings) {
 /** Repair invalid fields, not a damaged JSON file. Recovery of the original file is the server's responsibility. */
 export function normalizeProgress(raw) {
   if (!object(raw)) throw new Error('El progreso no es un objeto JSON');
-  if (Number.isFinite(raw.version) && raw.version > 5) {
+  if (Number.isFinite(raw.version) && raw.version > 6) {
     const error = new Error('Este progreso pertenece a una versión más nueva de Oído. No se modificará; usa esa versión.');
     error.code = 'UNSUPPORTED_VERSION'; error.status = 409; throw error;
   }
@@ -67,7 +77,7 @@ export function normalizeProgress(raw) {
   const enums = {
     notation: ['es', 'en'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
-    readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'],
+    readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'], readingMode: ['study', 'tempo'],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
@@ -78,6 +88,9 @@ export function normalizeProgress(raw) {
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
   s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));
+  s.readingBpm = Math.round(bounded(s.readingBpm, 40, 120, DEFAULTS.readingBpm));
+  s.pianoteqPreset = object(s.pianoteqPreset) && typeof s.pianoteqPreset.name === 'string' && s.pianoteqPreset.name && s.pianoteqPreset.name.length <= 200
+    ? { name: s.pianoteqPreset.name, bank: typeof s.pianoteqPreset.bank === 'string' ? s.pianoteqPreset.bank.slice(0, 200) : '' } : null;
   s.latencyChecks = (Array.isArray(s.latencyChecks) ? s.latencyChecks : []).filter((c) => object(c) &&
     ['immediate', 'slight', 'annoying'].includes(c.verdict) && typeof c.at === 'string').slice(-10).map((c) => ({
     at: c.at.slice(0, 40), verdict: c.verdict, output: typeof c.output === 'string' ? c.output.slice(0, 40) : '',
@@ -91,8 +104,8 @@ export function normalizeProgress(raw) {
     st.level = Math.round(bounded(old.level, 0, ex.levels.length - 1, 0));
     st.maxLevel = Math.round(bounded(old.maxLevel, st.level, ex.levels.length - 1, st.level));
     st.total = count(old.total); st.correct = Math.min(st.total, count(old.correct));
-    st.introduced = Array.isArray(old.introduced) ? [...new Set(old.introduced.filter((it) => ex.levels.at(-1).items.includes(it)))] : [];
-    const repairItems = (items) => Object.fromEntries(ex.levels.at(-1).items.filter((it) => object(items?.[it])).map((it) => {
+    st.introduced = Array.isArray(old.introduced) ? [...new Set(old.introduced.filter((it) => ex.allItems.includes(it)))] : [];
+    const repairItems = (items) => Object.fromEntries(ex.allItems.filter((it) => object(items?.[it])).map((it) => {
       const v = items[it];
       return [it, {
         n: count(v.n), ok: Math.min(count(v.n), count(v.ok)),
@@ -115,10 +128,10 @@ export function normalizeProgress(raw) {
     };
     st.confusions = Object.fromEntries(Object.entries(object(old.confusions) ? old.confusions : {})
       .filter(([k, v]) => /^-?\d+>-?\d+$/.test(k) && Number.isInteger(v) && v > 0).slice(0, 512));
-    st.recent = Array.isArray(old.recent) ? old.recent.filter((r) => object(r) && ex.levels.at(-1).items.includes(r.item) && [0, 1].includes(r.ok))
-      .slice(-Math.min(200, Math.max(120, 5 * ex.levels.at(-1).items.length))).map((r) => ({ item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 ? r.rt : null, assisted: !!r.assisted,
+    st.recent = Array.isArray(old.recent) ? old.recent.filter((r) => object(r) && ex.allItems.includes(r.item) && [0, 1].includes(r.ok))
+      .slice(-Math.min(200, Math.max(120, 5 * ex.allItems.length))).map((r) => ({ item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 ? r.rt : null, assisted: !!r.assisted,
         scope: scoped(r.scope, st.level), variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '' })) : [];
-    st.trials = Array.isArray(old.trials) ? old.trials.filter((r) => object(r) && ex.levels.at(-1).items.includes(r.item) &&
+    st.trials = Array.isArray(old.trials) ? old.trials.filter((r) => object(r) && ex.allItems.includes(r.item) &&
       [0, 1].includes(r.ok) && Number.isFinite(r.at) && r.at > 0).slice(-500).map((r) => ({
         item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 && r.rt < 600000 ? r.rt : null, assisted: !!r.assisted,
         scope: scoped(r.scope, r.level), variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '',
@@ -134,13 +147,24 @@ export function normalizeProgress(raw) {
           tempoRatio: bounded(r.timing.tempoRatio, 0, 10, 0), maxBeatError: bounded(r.timing.maxBeatError, 0, 100, 0),
           issue: ['count', 'tempo', 'spacing', 'invalid', 'none'].includes(r.timing.issue) ? r.timing.issue : 'invalid',
         } } : {}),
+        ...(object(r.score) ? { score: normalizeScore(r.score) } : {}),
       })) : [];
+    // Mastered levels are evidence, never a choice: up to v5 a level only advanced by itself after mastery, which the
+    // session log records as endLevel > level; a level chosen by hand (maxLevel alone) is not marked as mastered.
+    const mastered = Array.isArray(old.masteredLevels) ? old.masteredLevels
+      : (Array.isArray(raw.sessions) ? raw.sessions : []).filter((v) => object(v) && v.ex === id && Number.isInteger(v.level) && Number.isInteger(v.endLevel))
+        .flatMap((v) => Array.from({ length: Math.max(0, Math.min(8, v.endLevel - v.level)) }, (_, i) => v.level + i));
+    st.masteredLevels = [...new Set(mastered.filter((l) => Number.isInteger(l) && l >= 0 && l < ex.levels.length))].sort((a, b) => a - b);
+    st.placement = object(old.placement) && Number.isInteger(old.placement.level) && old.placement.level >= 0 && old.placement.level < ex.levels.length
+      ? { level: old.placement.level, at: count(old.placement.at, 1e14),
+        results: (Array.isArray(old.placement.results) ? old.placement.results : []).filter(object).slice(0, 10)
+          .map((x) => ({ level: count(x.level, ex.levels.length - 1), pass: !!x.pass, value: bounded(x.value, 0, 1, 0) })) } : null;
     if (object(old.contexts)) {
       st.contexts = Object.fromEntries(Object.entries(old.contexts)
         .filter(([scope, ctx]) => scope.startsWith(`${id}|`) && scope.length <= 200 && object(ctx))
         .sort(([, a], [, b]) => count(b.lastAt, 1e14) - count(a.lastAt, 1e14)).slice(0, CONTEXT_LIMIT)
         .map(([scope, ctx]) => [scope, { items: repairItems(ctx.items),
-          introduced: Array.isArray(ctx.introduced) ? [...new Set(ctx.introduced.filter((it) => ex.levels.at(-1).items.includes(it)))] : [],
+          introduced: Array.isArray(ctx.introduced) ? [...new Set(ctx.introduced.filter((it) => ex.allItems.includes(it)))] : [],
           lastAt: count(ctx.lastAt, 1e14) }]));
     } else restoreContexts(st, (scope) => scope.startsWith(`${id}|`) && /\|level:\d+$/.test(scope));
     exercises[id] = st;
@@ -153,5 +177,5 @@ export function normalizeProgress(raw) {
       level: count(v.level, EXERCISES[v.ex].levels.length - 1), endLevel: count(v.endLevel ?? v.level, EXERCISES[v.ex].levels.length - 1),
       independentN: Math.min(count(v.n), count(v.independentN)), independentOk: Math.min(count(v.n), count(v.independentN), count(v.independentOk)),
       scope: typeof v.scope === 'string' ? v.scope.slice(0, 200) : '', mode: ['review', 'transfer'].includes(v.mode) ? v.mode : 'practice' })) : [];
-  return { version: 5, settings, exercises, daily, sessions };
+  return { version: 6, settings, exercises, daily, sessions };
 }

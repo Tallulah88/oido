@@ -8,11 +8,17 @@ export function practiceScope(id, settings, level = 0) {
     : id === 'intervals' ? [s.intervalMode]
     : id === 'chords' ? [s.inversions, !!s.exactInversion]
     : id === 'melodies' ? [level]
-    : id === 'reading' ? [s.readingClef]
+    : id === 'reading' ? [s.readingClef, ...(EXERCISES.reading.levels[level]?.piece && s.readingMode === 'study' ? ['study'] : [])]
     : id === 'rhythm' ? [s.rhythmMode, s.rhythmBpm]
     : [s.range, s.exactOctave, s.wash];
   return [id, ...detail, `level:${level}`].join('|');
 }
+
+/**
+ * The scope whose window decides mastery. Study reads of pieces (free tempo, with retries) have their own scope: they
+ * prepare the level, but only continuous reading at tempo can master it.
+ */
+export const masteryScope = (id, settings, level = 0) => practiceScope(id, id === 'reading' ? { ...settings, readingMode: 'tempo' } : settings, level);
 
 export const practiceItems = (ex, settings, level) => ex.itemsFor?.(settings, level) ?? ex.levels[level].items;
 

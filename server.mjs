@@ -1,5 +1,5 @@
 // Oído — local server: static files, progress persistence and a live Pianoteq bridge.
-// Usage: node server.mjs [--port 8765] [--auto-exit] [--no-pianoteq]
+// Usage: node server.mjs [--port 8765] [--auto-exit] [--no-pianoteq] [--data-dir DIR] [--assets-dir DIR (tests)]
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { schedule, validateEvents, filterMusicalMidi, panic } from './public/js/
 import { normalizeProfile, candidates, dbToGain, GAIN_DB } from './public/js/audio-profile.js';
 import { validateIr } from './lib/wav.mjs';
 import { LiveHost, liveEvents } from './lib/live-host.mjs';
+import { applyPreset, presetCatalog, validPreset } from './lib/pianoteq-presets.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -19,14 +20,22 @@ const DATA = path.resolve(opt('--data-dir', path.join(ROOT, 'data')));
 const PORT = Number(opt('--port', 8765));
 const AUTO_EXIT = args.includes('--auto-exit');
 const PT_PORT = Number(opt('--pianoteq-port', 8766));
+// Tests on a public clone point samples/ and ir/ at synthetic fixtures; daily use always serves public/.
+const ASSETS = opt('--assets-dir') ? path.resolve(opt('--assets-dir')) : null;
+const IR_DIR = path.join(ASSETS ?? PUBLIC, 'ir');
 const PT_PRESET = process.env.OIDO_PIANOTEQ_PRESET || 'Shigeru Kawai SK-EX Warm';
+const PT_DEFAULT = Object.freeze({ name: PT_PRESET, bank: '' });
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
 fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
 
 // ───────────────────────────── Pianoteq bridge ─────────────────────────────
 const agent = new http.Agent({ keepAlive: true, maxSockets: 4 });
-const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set(), starting: null, dropped: {} };
+const pt = { state: 'off', reason: '', proc: null, ownProcess: false, timers: new Set(), notesOn: new Set(), starting: null, dropped: {},
+  want: PT_DEFAULT, effective: null, presetNote: '', catalog: null };
+const ptStatus = () => ({ state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs,
+  preset: pt.effective?.name ?? PT_PRESET, presetBank: pt.effective?.bank ?? '', presetInstrument: pt.effective?.instrument ?? '',
+  presetNote: pt.presetNote, requested: pt.want, verified: !!pt.effective });
 let midiQueue = Promise.resolve();
 let closing = false;
 const live = new LiveHost(ROOT, args.includes('--no-pianoteq'));
@@ -129,7 +138,7 @@ async function launchPianoteq() {
     if (pt.proc !== proc) return;
     pt.proc = null;
     for (const t of pt.timers) clearTimeout(t);
-    pt.timers.clear(); pt.notesOn.clear();
+    pt.timers.clear(); pt.notesOn.clear(); pt.effective = null; pt.catalog = null;
     if (!closing) { pt.state = 'unavailable'; pt.reason = 'Pianoteq se ha cerrado; usando muestras hasta recuperarlo'; }
   });
   for (let i = 0; i < 60; i++) {
@@ -150,11 +159,14 @@ async function checkAudio() {
   log('Pianoteq ready', dev.device_type, dev.audio_output_device_name, `${dev.buffer_size}@${dev.sample_rate}`);
 }
 
+/** Load the wanted preset (verified by getInfo); on failure the previous verified one, then the default Warm. */
 async function ensurePreset() {
-  const info = (await rpc('getInfo'))[0];
-  if (info.current_preset?.name !== PT_PRESET || info.modified) await rpc('loadPreset', [PT_PRESET, '', 'full']);
-  const verified = (await rpc('getInfo'))[0];
-  if (verified.current_preset?.name !== PT_PRESET || verified.modified) throw new Error('No se pudo verificar el preset SK-EX Warm original');
+  if (!pt.catalog) pt.catalog = await presetCatalog(rpc).catch(() => null);
+  const previous = pt.effective;
+  pt.effective = null;
+  const { effective, note } = await applyPreset(rpc, pt.want, previous, pt.catalog ?? [], PT_DEFAULT);
+  pt.effective = effective; pt.presetNote = note;
+  if (note) log('Preset:', note);
 }
 
 async function stopAll(all = false) {
@@ -231,7 +243,7 @@ const USER_IR = path.join(DATA, 'ir');
 fs.mkdirSync(USER_IR, { recursive: true });
 const BUILTIN_IR = { 'clp825-bass-boost.wav': 'CLP-825 · REW bass boost (la de Cantabile)', 'clp825.wav': 'CLP-825 · REW plana' };
 const listIr = () => [
-  ...Object.entries(BUILTIN_IR).filter(([f]) => fs.existsSync(path.join(PUBLIC, 'ir', f))).map(([f, name]) => ({ url: `ir/${f}`, name, builtin: true })),
+  ...Object.entries(BUILTIN_IR).filter(([f]) => fs.existsSync(path.join(IR_DIR, f))).map(([f, name]) => ({ url: `ir/${f}`, name, builtin: true })),
   ...fs.readdirSync(USER_IR).filter((f) => /\.wav$/i.test(f)).sort().map((f) => ({ url: `user-ir/${encodeURIComponent(f)}`, name: f.replace(/\.wav$/i, ''), builtin: false })),
 ];
 const irName = (s) => path.basename(String(s ?? '')).replace(/[^\w .()+-]/g, '_').replace(/\.wav$/i, '').slice(0, 80) + '.wav';
@@ -243,7 +255,7 @@ function correctionPath(correction) {
   let name;
   try { name = decodeURIComponent(encoded); } catch { invalid('Nombre de corrección inválido'); }
   if (path.basename(name) !== name) invalid('Nombre de corrección inválido');
-  const base = folder.toLowerCase() === 'ir' ? path.join(PUBLIC, 'ir') : USER_IR;
+  const base = folder.toLowerCase() === 'ir' ? IR_DIR : USER_IR;
   try {
     const irPath = fs.realpathSync(path.join(base, name));
     if (!irPath.startsWith(fs.realpathSync(base) + path.sep)) invalid('Corrección fuera de su carpeta');
@@ -365,10 +377,40 @@ const server = http.createServer(async (req, res) => {
       pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device, droppedMidi: pt.dropped },
       live: { ...(await live.status()), requested: liveRequested },
     });
-    if (url.pathname === '/api/pianoteq/status') return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
+    if (url.pathname === '/api/pianoteq/status') return send(res, 200, ptStatus());
+    if (url.pathname === '/api/pianoteq/presets') {
+      if (pt.state !== 'ready') return send(res, 409, { error: 'Pianoteq como aplicación no está activo', ...ptStatus() });
+      try { pt.catalog ??= await presetCatalog(rpc); }
+      catch (e) { return send(res, 502, { error: `Pianoteq no devolvió el catálogo (${e.message})` }); }
+      return send(res, 200, { presets: pt.catalog.filter((p) => p.licensed).map(({ name, bank, instrument }) => ({ name, bank, instrument })),
+        unlicensed: pt.catalog.filter((p) => !p.licensed).length, ...ptStatus() });
+    }
+    if (url.pathname === '/api/pianoteq/preset' && req.method === 'POST') {
+      const want = validPreset(await readJson(req, 4096));
+      if (!want) return send(res, 400, { error: 'Preset inválido' });
+      await routeChange(async () => {
+        pt.want = want;
+        if (pt.state !== 'ready' || !pt.proc) return;
+        await stopAll(true);
+        try { await ensurePreset(); } catch (e) { pt.state = 'unavailable'; pt.reason = e.message; }
+      });
+      return send(res, 200, ptStatus());
+    }
     if (url.pathname === '/api/pianoteq/activate' && req.method === 'POST') {
-      await routeChange(async () => { routeTarget = 'standalone'; await live.close(); if (pt.state !== 'ready') await startPianoteq(); });
-      return send(res, 200, { state: pt.state, reason: pt.reason, device: pt.device, bufferMs: pt.bufferMs, preset: PT_PRESET });
+      const body = await readBody(req, 4096);
+      let want;
+      if (body.trim()) { try { want = JSON.parse(body).preset; } catch { return send(res, 400, { error: 'Petición inválida' }); } }
+      if (want !== undefined && want !== null && !validPreset(want)) return send(res, 400, { error: 'Preset inválido' });
+      await routeChange(async () => {
+        if (want !== undefined) pt.want = validPreset(want) ?? PT_DEFAULT;
+        routeTarget = 'standalone'; await live.close();
+        if (pt.state !== 'ready') await startPianoteq();
+        else if (pt.proc && (pt.effective?.name !== pt.want.name || pt.effective?.bank !== pt.want.bank)) {
+          await stopAll(true);
+          try { await ensurePreset(); } catch (e) { pt.state = 'unavailable'; pt.reason = e.message; }
+        }
+      });
+      return send(res, 200, ptStatus());
     }
     if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'standalone' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
     if (url.pathname === '/api/pianoteq/close' && req.method === 'POST') {
@@ -455,9 +497,11 @@ const server = http.createServer(async (req, res) => {
     // static (public/, plus user-added speaker corrections from data/ir)
     let p = decodeURIComponent(url.pathname);
     if (p === '/') p = '/index.html';
-    const base = p.startsWith('/user-ir/') ? USER_IR : PUBLIC;
+    const base = p.startsWith('/user-ir/') ? USER_IR : ASSETS && /^\/(samples|ir)\//.test(p) ? ASSETS : PUBLIC;
     if (base === USER_IR) p = p.slice('/user-ir'.length);
     const file = path.normalize(path.join(base, p));
+    // A public clone has no rendered library: say so plainly instead of logging a 404 in every browser console.
+    if (/^\/samples\/[\w-]+\/manifest\.json$/.test(p) && file.startsWith(base + path.sep) && !fs.existsSync(file)) return send(res, 200, { missing: true });
     if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
     const ext = path.extname(file).toLowerCase();
     res.writeHead(200, { 'Content-Type': TYPES[ext] ?? 'application/octet-stream', 'Cache-Control': ext === '.ogg' ? 'max-age=86400' : 'no-cache' });
