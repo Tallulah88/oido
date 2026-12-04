@@ -128,6 +128,8 @@ const sound = {
   },
   succeeded() { this.failure = ''; this.failures = 0; this.retryAt = 0; clearTimeout(this.retryTimer); },
   retryNow() { this.retryAt = 0; clearTimeout(this.retryTimer); },
+  /** New hardware is new evidence: a failure right after it waits seconds, not the long-outage 30 s step. */
+  hardwareChanged() { this.failures = Math.min(this.failures, 1); this.retryNow(); },
   /** Never swaps the engine in the middle of a question: an active session picks it up before its next question. */
   retryDue() {
     if (trainer.active || this.switching) { this.routeDirty = true; return; }
@@ -1982,15 +1984,21 @@ $('#btn-load-server').onclick = async () => {
 };
 
 // ───────────────────────── boot ─────────────────────────
-let recovering = false;
+let recovering = false, recoverAgain = false;
+/** A request that arrives during a recovery (e.g. the audio endpoint appearing while a failed attempt was in flight) runs right after it. */
 async function recoverSound() {
-  if (recovering || !store.data) return;
+  if (!store.data) return;
+  if (recovering) { recoverAgain = true; return; }
   recovering = true;
   try {
-    if (trainer.active && trainer.phase !== 'overlay' && trainer.phase !== 'paused') trainer.pause();
-    await sound.choose(); updatePills();
-  } catch (e) { notice('#sound-notice', `No hay sonido disponible: ${e.message}`); }
-  finally { recovering = false; }
+    do {
+      if (recoverAgain) { recoverAgain = false; sound.retryNow(); }
+      try {
+        if (trainer.active && trainer.phase !== 'overlay' && trainer.phase !== 'paused') trainer.pause();
+        await sound.choose(); updatePills();
+      } catch (e) { notice('#sound-notice', `No hay sonido disponible: ${e.message}`); }
+    } while (recoverAgain);
+  } finally { recovering = false; }
 }
 async function boot() {
   await store.load();
@@ -2033,7 +2041,7 @@ async function boot() {
     if (sound.upgradeDue()) await recoverSound();
   };
   navigator.mediaDevices.addEventListener?.('devicechange', () => setTimeout(() => {
-    sound.retryNow();
+    sound.hardwareChanged();
     if (trainer.active) sound.routeDirty = true; else recoverSound();
   }, 500));
   let routeKey = '';
@@ -2043,7 +2051,7 @@ async function boot() {
     if (key === routeKey) return;
     routeKey = key;
     if (midi.status !== 'connected' && active().engine !== 'midi') return;
-    sound.retryNow();
+    sound.hardwareChanged();
     if (trainer.active) sound.routeDirty = true; else if (!sound.busy) recoverSound();
   });
   setInterval(recheck, 5000);

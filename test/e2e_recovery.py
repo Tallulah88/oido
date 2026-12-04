@@ -1,0 +1,133 @@
+"""Power-cycle recovery of the live engine in real Edge (mock live protocol, no Pianoteq, no sound).
+The piano switches off (its USB audio output and MIDI port disappear), stays off long enough for the
+automatic retries to back off, and switches on again: MIDI appears first, its audio endpoint a moment later.
+python test/e2e_recovery.py [--headed]
+"""
+import argparse
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import fixtures
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.stdout.reconfigure(encoding='utf-8')
+DEVICE = 'Line (Test piano)'
+MISSING = 'Chosen output missing/ambiguous; no default-device fallback'
+
+
+def run(url, headed=False, audio_delay=1.0, slow_ms=0, host_lag=0.0):
+    errors = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
+        ctx = browser.new_context(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page = ctx.new_page()
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
+        piano = {'audio': True}
+        devices = [{'api': 'wasapi', 'name': 'Speakers (Test DAC)', 'isDefault': True}, {'api': 'wasapi', 'name': DEVICE}]
+        live = {'state': 'off', 'available': True, 'info': None, 'devices': devices, 'midiPorts': []}
+        configured = []
+
+        def live_api(route):
+            op = route.request.url.split('/api/live/')[1].split('?')[0]
+            if op == 'configure':
+                prof = route.request.post_data_json['profile']
+                configured.append((time.perf_counter(), piano['audio']))
+                if not piano['audio'] and prof['device'] == DEVICE:
+                    live.update(state='off', info=None)
+                    return route.fulfill(status=500, json={'error': MISSING})
+                live.update(state='ready', configurationId=f'stream-{len(configured)}', info={'active': True,
+                  'effective': {'api': prof['api'], 'exclusive': prof['exclusive'], 'device': prof['device'], 'rate': prof['rate'],
+                                'block': prof['block'], 'reportedOutputLatencyMs': 10.0, 'correction': bool(prof['correction'])},
+                  'midiInput': {'native': False, 'open': [], 'missing': [], 'dropped': {}}})
+            elif op == 'close':
+                live.update(state='off', info=None)
+            elif op == 'gain':
+                return route.fulfill(json={'applied': True})
+            route.fulfill(json=live if op in ('status', 'configure') else {'ok': True})
+
+        page.route('**/api/live/**', live_api)
+        if slow_ms:  # a host takes a while to give up on a missing endpoint
+            page.add_init_script(f'''(() => {{ const f = window.fetch; window.fetch = async (u, o) => {{ const r = await f(u, o); if (String(u).includes('/api/live/configure') && !r.ok) await new Promise((ok) => setTimeout(ok, {slow_ms})); return r; }}; }})()''')
+        page.goto(url)
+        page.wait_for_function('() => window.oido && document.querySelector("#cards .card") && window.oido.midi.status !== "init"')
+        page.evaluate('''() => { const m=oido.midi; for (const port of m.inputs) port.onmidimessage=null; if(m.access) m.access.onstatechange=null; }''')
+        page.evaluate('async () => { await oido.sound.direct.refresh(); oido.show("settings"); }')
+        page.select_option('#sel-engine', 'live')
+        page.wait_for_function('() => !oido.sound.switching')
+        page.select_option('#sel-route', f'wasapi::{DEVICE}')
+        page.wait_for_function('(d) => !oido.sound.switching && oido.sound.current === oido.sound.direct && oido.sound.direct.info.info?.effective?.device === d', arg=DEVICE)
+        page.click('[data-go="home"]')
+
+        # Switched off: the stream dies, the endpoint and the MIDI port are gone.
+        piano['audio'] = False
+        live.update(state='ready', info={**live['info'], 'active': False})
+        page.evaluate('() => { oido.midi.inputs = []; oido.midi._set("nodevice"); }')
+        page.wait_for_function('() => oido.sound.current !== oido.sound.direct && oido.sound.failures >= 1', timeout=15000)
+        # A long time off: the automatic retries have backed off to their 30 s step.
+        page.wait_for_function('() => !oido.sound.switching')
+        page.evaluate('() => { oido.sound.failures = 6; oido.sound.fail("salida interrumpida"); }')
+        assert page.evaluate('oido.sound.retryAt - Date.now()') > 25000
+        routed_before = page.evaluate('oido.sound.direct.info.info?.effective?.device ?? null')
+
+        # Switched on: MIDI first, the audio endpoint a moment later (Windows enumerates them separately).
+        on = time.perf_counter()
+        page.evaluate('''() => { oido.midi.inputs = [{ id: 'test-piano', name: 'Test piano MIDI', onmidimessage: null }]; oido.midi._set("connected"); }''')
+        page.wait_for_timeout(audio_delay * 1000)
+        if not host_lag:
+            piano['audio'] = True
+        page.evaluate('() => navigator.mediaDevices.dispatchEvent(new Event("devicechange"))')
+        if host_lag:  # Edge lists the endpoint before the host can open it
+            page.wait_for_timeout(host_lag * 1000)
+            piano['audio'] = True
+        try:
+            page.wait_for_function('(d) => oido.sound.current === oido.sound.direct && oido.sound.direct.info.info?.effective?.device === d', arg=DEVICE, timeout=45000)
+            back = time.perf_counter() - on
+        except Exception:
+            back = None
+        attempts = [(round(t - on, 2), ok) for t, ok in configured if t >= on]
+        state = page.evaluate('() => ({ failures: oido.sound.failures, retryIn: Math.round((oido.sound.retryAt - Date.now())/1000), problem: oido.sound.problem })')
+        browser.close()
+    return {'secondsToLiveAfterPowerOn': back and round(back, 2), 'audioDelay': audio_delay, 'slowFailMs': slow_ms, 'hostLag': host_lag, 'attemptsAfterOn': attempts,
+            'routedWhileOff': routed_before, 'state': state, 'errors': errors}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--headed', action='store_true')
+    options = parser.parse_args()
+    results = []
+    for delay in ((0.0, 0), (1.0, 0), (3.0, 0), (1.0, 1500), (1.0, 3000), (1.0, 0, 1.5)):
+      with tempfile.TemporaryDirectory(prefix='oido-recovery-') as data:
+        extra = []
+        if not fixtures.private_assets_present():
+            fixtures.make_assets(Path(data) / 'assets')
+            extra = ['--assets-dir', str(Path(data) / 'assets')]
+        server = subprocess.Popen(['node', str(ROOT / 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', data, *extra],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+        try:
+            url = None
+            for _ in range(20):
+                line = server.stdout.readline()
+                if 'Oído at ' in line:
+                    url = line.strip().split('Oído at ')[1]
+                    break
+            if not url:
+                raise RuntimeError('Isolated server did not start')
+            results.append(run(url, options.headed, *delay))
+        finally:
+            server.terminate()
+            server.wait(10)
+    for r in results:
+        print(r)
+    for r in results:
+        assert r['secondsToLiveAfterPowerOn'] is not None and r['secondsToLiveAfterPowerOn'] <= max(r['audioDelay'] + 0.5, r['slowFailMs'] / 1000) + (r['hostLag'] and 5) + 2, r
+        assert not r['errors'], r['errors']
+    print('RECOVERY E2E OK: after a long power-off, the live engine returns within seconds of the piano\'s audio output (mock protocol)')
+
+
+if __name__ == '__main__':
+    main()

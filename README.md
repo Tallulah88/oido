@@ -50,7 +50,7 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 
 **Elegir nivel.** Cada ficha de Inicio tiene su selector de nivel, con el recomendado marcado, y junto a él la modalidad y el tempo de ese ejercicio. Quien ya lee puede elegir directamente «Doble pentagrama» y empezar; cambiar el nivel de un ejercicio no altera los demás ni da por dominados los niveles omitidos. Volver a un nivel ya practicado conserva su evidencia. La **prueba de nivel** opcional (lectura y ritmo) toca una pieza por nivel avanzado a tempo libre y se detiene en la primera que no salga limpia; no puntúa ni modifica estadísticas, solo recomienda. **Retomar** vuelve al último ejercicio con su nivel y modalidad. Las introducciones siguen disponibles en «Aprender / recordar».
 
-En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nivel de piezas solo se supera con lecturas a tempo: cada lectura cuenta como superada con alturas ≥90 %, ritmo ≥85 %, sin detenciones y tempo ±12 %, y el nivel exige que lo sean al menos el 75 % de las últimas 8 piezas. Casi todas las piezas son nuevas; una por sesión repite otro día una ya tocada para medir la retención. La justificación de umbrales, repasos y alternancia, con los estudios en que se apoya y lo que queda por comprobar, está en [`docs/RESEARCH.md`](docs/RESEARCH.md); la validación de esta versión, en [`docs/PHASE8.md`](docs/PHASE8.md), y su revisión crítica, en [`docs/PHASE9.md`](docs/PHASE9.md) y [`docs/PHASE10.md`](docs/PHASE10.md).
+En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nivel de piezas solo se supera con lecturas a tempo: cada lectura cuenta como superada con alturas ≥90 %, ritmo ≥85 %, sin detenciones y tempo ±12 %, y el nivel exige que lo sean al menos el 75 % de las últimas 8 piezas. Casi todas las piezas son nuevas; una por sesión repite otro día una ya tocada para medir la retención. La justificación de umbrales, repasos y alternancia, con los estudios en que se apoya y lo que queda por comprobar, está en [`docs/RESEARCH.md`](docs/RESEARCH.md); la validación de esta versión, en [`docs/PHASE8.md`](docs/PHASE8.md), y su revisión crítica, en [`docs/PHASE9.md`](docs/PHASE9.md) y [`docs/PHASE10.md`](docs/PHASE10.md). La recuperación del sonido al encender el piano se describe en [`docs/PHASE11.md`](docs/PHASE11.md).
 
 **Aprender / recordar** ofrece explicaciones, modelo sonoro y, en lectura, ritmo y acordes, práctica interactiva sin puntuación. Puedes probar desde el piano o el teclado de la explicación y continuar cuando lo comprendas. En lectura se enseñan referencias y distancias, no una posición fija de la mano.
 
@@ -162,6 +162,8 @@ python test\e2e.py
 ```powershell
 # Piezas, niveles, prueba de nivel, aplicación musical, Progreso, accesibilidad y memoria.
 python test\e2e_pieces.py
+# Recuperación del motor en vivo al apagar y encender el piano (protocolo simulado, sin sonido).
+python test\e2e_recovery.py
 # Catálogo, licencia, cambio rápido y recuperación de presets con Pianoteq real (instancia privada).
 node tools\preset-check.mjs
 # Comparación reproducible inicial / diferida / pieza inédita a partir de un progress.json.
