@@ -1,9 +1,9 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
-import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, todayKey, streak } from './progress.js';
+import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
 import { pieceSVG, pieceScript, keyName } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
-import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, STUDY_PASS } from './piece-session.js';
+import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
 import { dueItems, practiceScope, masteryScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
 import { scoreSVG } from './notation.js';
@@ -1065,15 +1065,10 @@ const trainer = {
   armSilence() {
     const t = this.take; clearTimeout(this.silenceTimer);
     if (!t?.played.length) return;
-    const beat = 60000 / t.bpm, perf = t.compiled.perf;
-    let onsets = 0, prev = -Infinity;
-    for (const p of t.played) { if (p.t - prev > 90) onsets++; prev = p.t; }
-    const span = (perf.at(-1).beat - perf[0].beat) * beat;
-    const complete = onsets >= perf.length && t.played.at(-1).t - t.played[0].t >= 0.85 * span;
-    const tok = this.token;
+    const perf = t.compiled.perf, tok = this.token;
     this.silenceTimer = setTimeout(() => {
       if (tok === this.token && this.take === t && this.phase === 'answering') this.finishTake();
-    }, complete ? 1.5 * beat : Math.max(5 * beat, 4000));
+    }, silenceWait(perf, t.played, t.bpm));
   },
 
   finishTake() {
@@ -1280,13 +1275,13 @@ const trainer = {
       this.renderHead();
       return;
     }
-    const passed = pl.results.filter((r) => r.ok).map((r) => r.level);
-    const reco = pl.level;
+    const first = Math.max(0, ex.levels.findIndex((l) => l.piece));
+    const { level: reco, passed } = placementRecommendation(this.es, ex.levels.length, first, pl.results);
     if (passed.length) this.es.placement = { level: reco, at: Date.now(), passed };
     store.save(true);
     this.phase = 'overlay';
     overlay(`<h2>Prueba de nivel terminada</h2>
-      <p>${passed.length ? `Lectura limpia en ${passed.map((l) => `nivel ${l + 1}`).join(', ')}.` : 'La primera pieza todavía no sale limpia: conviene empezar por la progresión.'}</p>
+      <p>${passed.length ? `Lectura limpia en ${passed.map((l) => `nivel ${l + 1}`).join(', ')}.` : reco < first ? 'La primera pieza todavía no sale limpia: conviene seguir la progresión desde donde la dejaste.' : 'La primera pieza todavía no sale limpia: practícala a tempo libre antes de subir.'}</p>
       <p>Recomendación: <b>nivel ${reco + 1} · ${escapeHtml(ex.levelLabel(reco, sys))}</b>.</p>
       <p class="small muted">Ningún nivel queda marcado como dominado por esta prueba; puedes cambiar de nivel en cualquier momento desde la ficha del ejercicio.</p>
       <p><button class="primary" id="ov-go">Empezar en el nivel ${reco + 1} <kbd>Enter</kbd></button> <button id="ov-end">Volver al inicio</button></p>`);

@@ -68,3 +68,14 @@ for (const item of [6, 7, 8, 9, 10]) {
     }
   });
 }
+
+test('treble melodies sit on the staff in every key: none at level 5–6 needs a ledger line, level 7 at most one', () => {
+  // Treble staff: E4 (64) to F5 (77); D4 (62) and G5 (79) hang outside without a ledger line; one ledger: B3/C4, A5/B5.
+  for (const [level, item, lo, hi] of [[5, 100, 62, 80], [6, 102, 62, 80], [7, 102, 59, 83]]) {
+    for (let seed = 1; seed <= 200; seed++) {
+      const { piece, compiled } = readingPiece(level, item, seed);
+      const notes = compiled.staves[0].events.filter((e) => !e.rest).flatMap((e) => e.notes.map((n) => n.midi));
+      assert.ok(Math.min(...notes) >= lo && Math.max(...notes) <= hi, `L${level} ${piece.key} seed ${seed}: ${Math.min(...notes)}–${Math.max(...notes)}`);
+    }
+  }
+});

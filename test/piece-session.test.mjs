@@ -1,11 +1,11 @@
 // Hand-written scores and performances, independent of the generator: what a teacher would expect to be told.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePiece } from '../public/js/score.js';
+import { compilePiece, pieceSVG } from '../public/js/score.js';
 import { scorePerformance } from '../public/js/performance.js';
-import { pieceFeedback, statusMap, barExtract, pieceQuestionScript, countIn } from '../public/js/piece-session.js';
+import { pieceFeedback, statusMap, barExtract, pieceQuestionScript, countIn, expectedNames, silenceWait } from '../public/js/piece-session.js';
 import { pieceSeed } from '../public/js/musical.js';
-import { recordAnswer, emptyExerciseState, masteryStatus, setLevel, recommendLevel, markMastered } from '../public/js/progress.js';
+import { recordAnswer, emptyExerciseState, masteryStatus, setLevel, recommendLevel, markMastered, placementRecommendation } from '../public/js/progress.js';
 import { PIECE_RULE } from '../public/js/piece-session.js';
 
 // G major, 4/4: G A B G | A F# G (half) — F# is written without an accidental (key signature).
@@ -102,4 +102,49 @@ test('piece mastery: 8 recent pieces with ≥75 % passed; skipped levels are nev
   assert.equal(recommendLevel(s, 8), 5);
   for (const l of [0, 1, 2, 3, 4, 5]) markMastered(s, l);
   assert.equal(recommendLevel(s, 8), 6);
+});
+
+// Phase 9 regressions: found by reviewing phase 8. Hand-written scores; each case failed before its fix.
+const twoHands = compilePiece({ key: 'C', time: [4, 4], staves: [
+  { clef: 'treble', hand: 'right', voice: 'E4q F4q G4h | A4q G4q F4q E4q | D4h C4h' },
+  { clef: 'bass', hand: 'left', voice: 'C3h G2h | F2h C3h | G2h C3h' }] });
+
+test('a bar extract after the first keeps its cross-references: written names and engraving marks work', () => {
+  const b = barExtract(twoHands, 1);
+  assert.deepEqual(b.perf.map((e) => e.beat), [0, 1, 2, 3]);
+  for (const p of b.perf) for (const [s, k] of p.refs) assert.equal(b.staves[s].events[k].perf, p.i);
+  assert.deepEqual(expectedNames(b, b.perf[0]), ['Fa2', 'La4']);
+  // Last attack omitted: reported with its written names, not a crash.
+  const r = scorePerformance(b.perf, [[0, [41, 69]], [1, [67]], [2, [48, 65]]].flatMap(([bt, ms]) => ms.map((midi) => ({ t: 500 + bt * beat, midi }))), { bpm, barBeats: 4 });
+  const fb = pieceFeedback(r, { compiled: b, bpm, wildcard: false });
+  assert.deepEqual(fb.problems.map((p) => p.text), ['compás 1, pulso 4: falta Mi4']);
+  const svg = pieceSVG(b, { statuses: statusMap(r) });
+  assert.equal((svg.match(/ev-ok/g) ?? []).length, 5); // three right-hand notes and two left-hand notes marked ok
+  assert.match(svg, /ev-missed/);
+});
+
+test('a bar extract cuts a tie that leaves it, so the excerpt can be engraved', () => {
+  const tied = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: 'C4q D4q E4h~ | E4q F4q G4h' }] });
+  const b = barExtract(tied, 0);
+  assert.ok(!b.staves[0].events.at(-1).notes[0].tieOut);
+  assert.doesNotThrow(() => pieceSVG(b, {}));
+  assert.deepEqual(barExtract(tied, 1).perf.map((e) => e.beat), [1, 2]); // the tied-in E is held, not attacked
+});
+
+test('a take is not closed before the final note even if an extra key inflated the count', () => {
+  const p = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: 'C4q D4q E4q F4q | G4q F4q E4q D4q | E4q F4q G4q A4q | G4h C4h' }] });
+  const played = [0, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((b, i) => ({ t: b * beat, midi: 60 + i }));
+  assert.ok(silenceWait(p.perf, played, bpm) > 2 * beat); // the last C is due two beats after the G
+  const done = [...played, { t: 14 * beat, midi: 60 }];
+  assert.equal(silenceWait(p.perf, done, bpm), 1.5 * beat);
+  assert.ok(silenceWait(p.perf, played.slice(0, 5), bpm) >= 4000); // far from complete: a stop is not the end
+});
+
+test('placement that passes nothing recommends the progression, not the first piece level', () => {
+  const st = emptyExerciseState();
+  assert.equal(placementRecommendation(st, 9, 4, [{ level: 4, ok: false }]).level, 0);
+  markMastered(st, 0); markMastered(st, 1);
+  assert.equal(placementRecommendation(st, 9, 4, [{ level: 4, ok: false }]).level, 2);
+  assert.deepEqual(placementRecommendation(st, 9, 4, [{ level: 4, ok: true }, { level: 5, ok: false }]), { level: 5, passed: [4] });
+  assert.equal(placementRecommendation(st, 9, 4, [4, 5, 6, 7, 8].map((level) => ({ level, ok: true }))).level, 8);
 });

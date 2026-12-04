@@ -155,3 +155,27 @@ test('chord grouping and the free-tempo study follower', () => {
   assert.deepEqual(f.barsWithErrors(), [0]);
   assert.ok(Math.abs(f.firstTry - 2 / 3) < 1e-9);
 });
+
+test('a rolled chord completed late but with a wrong key in it is not graded correct', () => {
+  const c = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: '[C4 E4 G4]h [D4 F4 A4]h' }] });
+  const r = scorePerformance(c.perf, [[0, 60], [20, 64], [25, 66], [150, 67], [2000, 62], [2010, 65], [2020, 69]].map(([t, midi]) => ({ t, midi })), { bpm: 60 });
+  assert.equal(r.events[0].status, 'partial');
+  assert.equal(r.events[1].status, 'ok');
+  assert.ok(r.pitchScore < 1);
+});
+
+test('an extra key just before a barline is located on beat 1 of the next bar, never on beat 5', () => {
+  const c = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: 'C4q D4q E4q F4q | G4q A4q B4q C5q' }] });
+  const played = [0, 1, 2, 3, 4, 5, 6, 7].map((b, i) => ({ t: b * 1000, midi: c.perf[i].notes[0] }));
+  const r = scorePerformance(c.perf, [...played, { t: 3800, midi: 50 }], { bpm: 60, barBeats: 4 });
+  assert.deepEqual(r.extras.map(({ bar, beat }) => ({ bar, beat })), [{ bar: 1, beat: 1 }]);
+});
+
+test('fast alternating sixteenths on two keys are separate attacks, not chords', () => {
+  const c = compilePiece({ key: 'C', time: [2, 4], staves: [{ clef: 'rhythm', hand: 'any', voice: 'C4s C4s C4s C4s C4s C4s C4s C4s' }] });
+  const s = 60000 / 160 / 4; // 94 ms at 160 bpm
+  const played = c.perf.map((e, i) => ({ t: 300 + i * s + [-6, 4, -2, 7, -5, 3, 0, -4][i], midi: i % 2 ? 62 : 60 }));
+  const r = scorePerformance(c.perf, played, { bpm: 160, barBeats: 2, wildcard: true });
+  assert.equal(r.missed, 0);
+  assert.ok(r.pass);
+});

@@ -223,12 +223,15 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 let lastSeen = Date.now();
 
 async function readBody(req, limit = 2e6) {
+  // An oversized body is still read (and discarded) up to a hard cap: leaving the loop destroys the socket mid-upload,
+  // and the client then sees a connection reset instead of the 413 explaining why nothing was saved.
   const chunks = []; let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > limit) { const error = new Error('Petición demasiado grande'); error.status = 413; throw error; }
-    chunks.push(chunk);
+    if (size > limit * 8) break;
+    if (size <= limit) chunks.push(chunk);
   }
+  if (size > limit) { const error = new Error('Petición demasiado grande'); error.status = 413; throw error; }
   return Buffer.concat(chunks).toString('utf8');
 }
 async function readJson(req, limit) {

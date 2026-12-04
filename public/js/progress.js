@@ -218,6 +218,17 @@ export function recommendLevel(state, levels) {
   return Math.min(levels - 1, Math.max(next, placed));
 }
 
+/**
+ * Where a placement test sends the learner. It starts at the first piece level and stops at the first read that is
+ * not clean: that level is the recommendation. When not even the first piece passes, the test says nothing above the
+ * learner's own progression, so the recommendation is that progression, capped at the first piece level.
+ */
+export function placementRecommendation(state, levels, firstPiece, results) {
+  const passed = results.filter((r) => r.ok).map((r) => r.level);
+  if (passed.length) return { level: Math.min(levels - 1, results.at(-1).level), passed };
+  return { level: Math.min(recommendLevel(state, levels), firstPiece), passed };
+}
+
 export function todayKey(d = new Date()) {
   const z = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;

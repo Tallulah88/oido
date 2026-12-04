@@ -75,6 +75,25 @@ function tonicOctave(key, clef) {
   return clef === 'treble' ? 4 : late ? 2 : 3;
 }
 
+/**
+ * Treble melodies span up to eleven scale degrees. Anchored on the tonic, a C-major tune reached G3 (three ledger lines
+ * and the left hand's register) and a B♭ tune C6. Slide the same span, in whole degrees, so it sits on the staff:
+ * fewest ledger lines at either end, then the smallest shift; never above E4 in two-hand pieces so the hands do not
+ * cross. A tonic stays inside the range so the phrase can start and close on it.
+ */
+export function centredRange(key, [lo, hi], { hands = 1 } = {}) {
+  const t = LETTERS.indexOf(key[0]); // diatonic position of the tonic in octave 4 (C4 = 0, E4 bottom line = 2, F5 top = 10; D4 and G5 hang outside without a ledger line)
+  let best = null;
+  for (let s = -4; s <= 4; s++) {
+    const a = t + lo + s, b = t + hi + s;
+    if (![-7, 0, 7].some((x) => x >= lo + s && x <= hi + s)) continue;
+    const below = Math.max(0, Math.floor((2 - a) / 2)), above = Math.max(0, Math.floor((b - 10) / 2));
+    const cost = Math.max(below, above) * 10 + below + above + (hands > 1 && a < 2 ? 5 : 0) + Math.abs(s) * 0.1;
+    if (!best || cost < best.cost) best = { cost, range: [lo + s, hi + s] };
+  }
+  return best.range;
+}
+
 function melody(rand, { key, beats, plan, range, kinds, chromatic = 0, ties = 0, spell }) {
   const [lo, hi] = range, minor = key.endsWith('m');
   const bars = [];
@@ -95,7 +114,7 @@ function melody(rand, { key, beats, plan, range, kinds, chromatic = 0, ties = 0,
       const tones = chordTones(root);
       if (tie && prev !== null && tones.includes(mod7(prev))) d = prev;
       else if (force !== null) { d = force; force = null; }
-      else if (prev === null) d = choose(rand, [0, 2, 4].filter((x) => x >= lo && x <= hi));
+      else if (prev === null) d = choose(rand, [0, 2, 4, 7, -3].filter((x) => x >= lo && x <= hi).slice(0, 3));
       else if (lastNote) d = [0, 7, -7].filter((x) => x >= lo && x <= hi).sort((a, b) => Math.abs(a - prev) - Math.abs(b - prev))[0];
       else {
         const cands = [];
@@ -169,12 +188,14 @@ export function readingPiece(level, item, seed) {
     const key = choose(rand, spec.keys), beats = choose(rand, spec.times);
     const plan = choose(rand, PLANS[spec.bars]);
     const staves = [];
+    // Level 4 stays in the five-finger position on the tonic (middle C in C major is the point of that level).
+    const treble = spec.range[1] - spec.range[0] >= 7 ? centredRange(key, spec.range, { hands: spec.hands }) : spec.range;
     if (spec.hands === 1) {
       const clef = item === 101 ? 'bass' : 'treble';
       staves.push({ clef, hand: clef === 'bass' ? 'left' : 'right',
-        voice: melody(rand, { ...spec, key, beats, plan, spell: speller(key, tonicOctave(key, clef)) }) });
+        voice: melody(rand, { ...spec, ...(clef === 'treble' ? { range: treble } : {}), key, beats, plan, spell: speller(key, tonicOctave(key, clef)) }) });
     } else {
-      staves.push({ clef: 'treble', hand: 'right', voice: melody(rand, { ...spec, key, beats, plan, spell: speller(key, 4) }) });
+      staves.push({ clef: 'treble', hand: 'right', voice: melody(rand, { ...spec, range: treble, key, beats, plan, spell: speller(key, 4) }) });
       staves.push({ clef: 'bass', hand: 'left', voice: leftHand(rand, { key, beats, plan, style: spec.lh, spell: speller(key, tonicOctave(key, 'bass')) }) });
     }
     const piece = { key, time: [beats, 4], staves, seed };

@@ -32,7 +32,7 @@ def wait_phase(page, want, timeout=30):
 
 def take(page):
     return page.evaluate('''() => { const t=oido.trainer.take; return t && {mode:t.mode,bpm:t.bpm,purpose:t.purpose,
-      perf:t.compiled.perf.map(p=>({beat:p.beat,notes:p.notes})), bars:t.compiled.bars} }''')
+      perf:t.compiled.perf.map(p=>({beat:p.beat,bar:p.bar,notes:p.notes})), bars:t.compiled.bars} }''')
 
 
 def press(page, notes, hold=60):
@@ -52,7 +52,8 @@ def play_tempo(page, t, wrong_at=None, skip_at=None):
         time.sleep(max(0, started + (p['beat'] - first) * beat - time.perf_counter()))
         if i == skip_at:
             continue
-        notes = [n + 1 for n in p['notes']] if i == wrong_at else p['notes']
+        wrong = i in wrong_at if isinstance(wrong_at, (list, tuple, set, range)) else i == wrong_at
+        notes = [n + 1 for n in p['notes']] if wrong else p['notes']
         press(page, notes, 40)
 
 
@@ -151,15 +152,29 @@ def run(url, headed=False):
         assert r['action'], r
         page.screenshot(path=OUT / 'p8-reading-one-error.png')
         print('reading tempo, one wrong pitch:', r['kpis'], r['problems'][:2])
-        # Practise the located bar (not scored), then return.
+        # A whole wrong bar: the take fails and offers to practise that bar.
+        page.click('#p-report button:has-text("Repetir")')
+        wait_phase(page, 'answering')
+        t = take(page)
+        bar2 = [i for i, p in enumerate(t['perf']) if p['bar'] == 1]
+        play_tempo(page, t, wrong_at=bar2)
+        r = report(page)
         n_before = page.evaluate('oido.trainer.session.n')
-        practise = [b for b in r['buttons'] if b.startswith('Practicar compás')]
+        practise = [b.replace(' Enter', '').strip() for b in r['buttons'] if b.startswith('Practicar compás')]
+        assert practise == ['Practicar compás 2'], r
         if practise:
-            page.click(f'#p-report button:has-text("{practise[0]}")')
+            page.click('#p-report button:has-text("Practicar compás 2")')
             wait_phase(page, 'answering')
-            assert take(page)['purpose'] == 'bar'
-            play_tempo(page, take(page))
-            report(page)
+            bt = take(page)
+            assert bt['purpose'] == 'bar'
+            # Played with its last attack omitted: the report must name the written notes and the original bar number,
+            # and the engraving must show the marks (phase 8 crashed here for any bar after the first).
+            play_tempo(page, bt, skip_at=len(bt['perf']) - 1)
+            br = report(page)
+            bar_no = int(practise[0].split()[-1])
+            assert any(f'compás {bar_no}' in x and 'falta' in x for x in br['problems']), (practise, br)
+            assert page.locator('#p-score .ev-ok').count() > 0 and page.locator('#p-score .ev-missed').count() > 0
+            print('bar practice', practise[0], '->', br['problems'][:1])
             assert page.evaluate('oido.trainer.session.n') == n_before, 'bar practice is not scored'
         # Skipped attack: counted as missed, located, not cascading.
         page.click('#p-report button:has-text("Siguiente")')

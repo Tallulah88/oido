@@ -34,13 +34,42 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
 
 /** One bar (or a few) as a stand-alone exercise, rebased to start at beat 0: the correction loop's material. */
 export function barExtract(compiled, from, to = from) {
-  const bb = compiled.barBeats;
-  const perf = compiled.perf.filter((e) => e.bar >= from && e.bar <= to)
-    .map((e, i) => ({ ...e, i, bar: e.bar - from, beat: e.beat - from * bb }));
-  const staves = compiled.staves.map((st) => ({ ...st, events: st.events.filter((e) => e.bar >= from && e.bar <= to)
-    .map((e) => ({ ...e, bar: e.bar - from, beat: e.beat - from * bb })) }));
-  for (const st of staves) st.events.forEach((e, i) => { e.index = i; });
+  const bb = compiled.barBeats, inRange = (e) => e.bar >= from && e.bar <= to;
+  // Every cross-reference (perf → staff event, staff event → perf) is renumbered, not only the positions.
+  const evMap = compiled.staves.map(() => new Map());
+  const staves = compiled.staves.map((st, s) => ({ ...st, events: st.events.filter(inRange)
+    .map((e, k) => { evMap[s].set(e.index ?? st.events.indexOf(e), k); return { ...e, index: k, bar: e.bar - from, beat: e.beat - from * bb }; }) }));
+  const perfMap = new Map();
+  const perf = compiled.perf.filter(inRange).map((e, i) => {
+    perfMap.set(e.i, i);
+    return { ...e, i, bar: e.bar - from, beat: e.beat - from * bb,
+      ...(e.refs ? { refs: e.refs.map(([s, k]) => [s, evMap[s].get(k)]).filter(([, k]) => k !== undefined) } : {}) };
+  });
+  for (const st of staves) for (const e of st.events) {
+    if (e.perf === undefined) continue;
+    if (perfMap.has(e.perf)) e.perf = perfMap.get(e.perf); else delete e.perf;
+  }
+  // A tie that leaves the extract has nothing to land on: the excerpt ends with the note's written length.
+  for (const st of staves) {
+    const last = st.events.at(-1);
+    if (last?.notes.some((n) => n.tieOut)) st.events[st.events.length - 1] = { ...last, notes: last.notes.map((n) => ({ ...n, tieOut: false })) };
+  }
   return { ...compiled, bars: to - from + 1, totalBeats: (to - from + 1) * bb, perf, staves, fromBar: from };
+}
+
+/**
+ * How long to wait after the last key before a take at tempo is closed (ms). Before the performance looks complete:
+ * a long grace (a stop is not the end). Afterwards: 1.5 beats, but never before the next written attack that is still
+ * due at the estimated position, because extra keys or a split chord inflate the onset count early.
+ */
+export function silenceWait(perf, played, bpm) {
+  const beat = 60000 / bpm;
+  let onsets = 0, prev = -Infinity;
+  for (const p of played) { if (p.t - prev > 90) onsets++; prev = p.t; }
+  const span = (perf.at(-1).beat - perf[0].beat) * beat, elapsed = played.at(-1).t - played[0].t;
+  if (!(onsets >= perf.length && elapsed >= 0.85 * span)) return Math.max(5 * beat, 4000);
+  const pos = perf[0].beat + elapsed / beat, due = perf.find((p) => p.beat > pos + 0.25);
+  return Math.max(1.5 * beat, due ? (due.beat - pos + 1) * beat : 0);
 }
 
 /** Status per expected attack for the engraver (ok · wrong · partial · missed · timing). */

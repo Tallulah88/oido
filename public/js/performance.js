@@ -72,8 +72,12 @@ export function toleranceBeats(perf, spb) {
  */
 export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12] } = {}) {
   const E = perf.map((e) => ({ ...e, notes: wildcard ? [0] : e.notes }));
-  const P = groupOnsets(played).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
   const n = E.length, target = 60000 / bpm;
+  // Keys closer than this are one chord. At fast tempos written sixteenths come closer than 90 ms, so the window
+  // shrinks to under half the shortest written interval (never below 40 ms, a tight human chord spread).
+  const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
+  const gap = Math.max(40, Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]));
+  const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
   if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange);
   let bestRun = null;
   for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
@@ -143,10 +147,12 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange) {
       const ev = events[prev[0]], gp = P[prev[1]];
       if (g.t - gp.t < 220 && g.raw.every((x) => ev.expected.includes(x) && !ev.played.includes(x))) {
         ev.played = [...ev.played, ...g.raw].sort((a, b) => a - b);
-        if (setDiff(ev.expected, ev.played).length === 0) {
+        const missing = setDiff(ev.expected, ev.played).length, extra = setDiff(ev.played, ev.expected).length;
+        // Completed but with a wrong key still in it: the chord is not right, only no longer incomplete.
+        if (!missing && !extra) {
           pitchOk++;
           ev.status = Math.abs(ev.dev) <= tol ? 'ok' : ev.dev > 0 ? 'late' : 'early';
-        }
+        } else ev.status = missing < ev.expected.length ? 'partial' : 'wrong';
         continue;
       }
     }
@@ -174,8 +180,8 @@ function locateExtra(g, E, P, pairs, spb, barBeats) {
   for (const [i, j] of pairs) if (!ref || Math.abs(P[j].t - g.t) < Math.abs(P[ref[1]].t - g.t)) ref = [i, j];
   if (!ref) return { t: g.t, notes: g.raw, bar: null, beat: null };
   const beat = E[ref[0]].beat + (g.t - P[ref[1]].t) / spb;
-  const clamped = Math.max(0, beat);
-  return { t: g.t, notes: g.raw, bar: Math.floor(clamped / barBeats), beat: Math.round((clamped % barBeats) * 2) / 2 + 1 };
+  const clamped = Math.max(0, Math.round(Math.max(0, beat) * 2) / 2);
+  return { t: g.t, notes: g.raw, bar: Math.floor(clamped / barBeats + 1e-9), beat: clamped - Math.floor(clamped / barBeats + 1e-9) * barBeats + 1 };
 }
 
 /**
