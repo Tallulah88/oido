@@ -70,7 +70,7 @@ main { flex: 1; position: relative; overflow: hidden; }
 .practice-plan h2 { margin: 0; font-size: 1.25rem; }
 .practice-plan p { margin: .4rem 0; line-height: 1.45; }
 .practice-plan button { flex-shrink: 0; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.2rem; max-width: 1100px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 1.2rem; max-width: 1100px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.3rem 1.4rem; display: flex; flex-direction: column; gap: .7rem; }
 .card h2 { margin: 0; font-size: 1.3rem; }
 .card .tag { font-size: .75rem; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
@@ -160,20 +160,22 @@ svg.kb { width: 100%; height: 100%; }
 .session-history th { color: var(--muted); font-weight: 400; }
 .session-scope { display: block; color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; max-width: 290px; }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
-.settings fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 0 0 1rem; padding: .8rem 1.1rem 1rem; display: grid; gap: .7rem; }
+.settings fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 12px; margin: 0 0 1rem; padding: .8rem 1.1rem 1rem; display: grid; gap: .7rem; }
 .settings legend { color: var(--accent); padding: 0 .4rem; }
-.settings label { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.settings label, .setting-row { display: flex; align-items: center; justify-content: space-between; gap: .6rem 1rem; min-width: 0; }
+.setting-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.settings select, .settings input[type=text], .settings input[type=range] { min-width: 0; max-width: 100%; }
+.mode-live, .audio-only, .preset-row { grid-template-columns: minmax(0, 1fr); }
 .settings label.check { justify-content: flex-start; }
-select, input[type=number] { font: inherit; color: var(--text); background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: .35em .5em; }
+select, input[type=number], .settings input[type=text] { font: inherit; color: var(--text); background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: .35em .5em; }
 input[type=number] { width: 5rem; }
 .level-row { display: flex; align-items: center; gap: 1rem; margin-bottom: .6rem; }
 .level-row select { min-width: 260px; }
 @media (max-width: 900px) {
   .topbar { flex-wrap: wrap; gap: .6rem; }
   .pills { flex-wrap: wrap; }
-  .settings label, .level-row { flex-wrap: wrap; }
+  .settings label, .setting-row, .level-row { flex-wrap: wrap; }
   .practice-plan { flex-wrap: wrap; }
-  .settings select { max-width: 100%; }
   .stage { min-height: 400px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -213,21 +215,70 @@ button.primary kbd { color: #1b1205; border-color: #1b120566; }
 #p-score.piece { width: min(1100px, 100%); box-sizing: border-box; }
 #p-score.piece svg { width: 100%; height: auto; }
 @media (max-width: 640px) {
+  .screen { padding: 1.1rem .9rem; }
+  .topbar {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'brand navigation' 'status status'; padding-inline: .9rem;
+  }
+  .brand { grid-area: brand; justify-self: start; }
+  .topbar nav { grid-area: navigation; }
+  .pills { grid-area: status; min-width: 0; }
+  .pill, .out-profile { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .big-action { width: 100%; }
   .card-setup .card-option { grid-template-columns: 1fr; }
+  .settings fieldset { padding-inline: .8rem; }
+  .settings .setting-row > label { flex-basis: 100%; }
+  .practice-head { flex-wrap: wrap; gap: .5rem; padding-inline: .9rem; }
+  .ph-title { min-width: 0; flex: 1 1 calc(100% - 3.5rem); }
+  .ph-stats { width: 100%; }
+  .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: .35rem .65rem; }
+  .row .bar { grid-column: 1 / -1; grid-row: 2; }
 }
 .musical-practice .score.piece, .overlay-card .score.piece { max-height: min(44vh, 360px); }
 
 /* Progreso */
 .stats-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
-.stats-head label { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
-.stats-head select { min-width: 14rem; }
+.stats-head label { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-weight: 600; max-width: 100%; }
+.stats-head select { min-width: min(14rem, 100%); max-width: 100%; }
 button.link { background: none; border: 0; padding: 0; color: var(--accent, #2f6fdb); text-decoration: underline; cursor: pointer; font: inherit; min-height: 0; }
 button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
 .stats-summary td, .stats-summary th { white-space: nowrap; }
+.stats-summary .compact-label { display: none; }
 @media (max-width: 700px) { .stats-summary td, .stats-summary th { white-space: normal; } }
+@media (max-width: 530px) {
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); }
+  .session-history th, .session-history td { padding-inline: .3rem; overflow-wrap: anywhere; }
+  .stats-summary { display: block; }
+  .stats-summary thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .stats-summary tbody { display: grid; gap: .65rem; }
+  .stats-summary tbody tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem .75rem; padding: .8rem;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  }
+  .stats-summary tbody td { border: 0; padding: 0; }
+  .stats-summary td:first-child { grid-column: 1 / -1; }
+  .stats-summary .compact-label { display: block; color: var(--muted); font-size: .78rem; }
+}
 /* Pianoteq timbre */
 .preset-row { display: grid; gap: .35rem; }
 .preset-row[hidden] { display: none; }
-.preset-row select { max-width: min(28rem, 60vw); }
+.preset-row select { max-width: min(28rem, 100%); }
 .preset-row p { margin: 0; }
+
+/* Local progress backup */
+.data-actions { margin-block: .8rem; }
+#restore-dialog {
+  width: min(34rem, calc(100% - 1.5rem)); max-height: calc(100% - 1.5rem); overflow: auto;
+  padding: clamp(1rem, 4vw, 1.6rem); color: var(--text); background: var(--bg2);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 18px 70px #080b11b3;
+}
+#restore-dialog::backdrop { background: #080b11a6; }
+#restore-dialog h2 { margin: 0; font-size: 1.4rem; }
+#restore-dialog p { line-height: 1.5; }
+#restore-filename, #restore-status { overflow-wrap: anywhere; }
+#restore-error { color: var(--accent); }
+.restore-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .65rem; }
+.restore-comparison div { padding: .75rem; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.restore-comparison dt { color: var(--muted); font-size: .85rem; }
+.restore-comparison dd { margin: .25rem 0 0; line-height: 1.4; }
+#restore-dialog .actions { justify-content: flex-end; }

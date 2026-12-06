@@ -87,28 +87,28 @@
         <h2>Ajustes</h2>
         <form id="settings-form" class="settings">
           <fieldset><legend>Sonido</legend>
-            <label>Perfil de salida
-              <span><select id="sel-profile" aria-label="Perfil de salida"></select>
+            <div class="setting-row"><label for="sel-profile">Perfil de salida</label>
+              <span class="setting-controls"><select id="sel-profile"></select>
               <button type="button" id="btn-profile-new" title="Crear un perfil para otra salida (auriculares, interfaz, altavoces, instrumento…)">Nuevo</button>
               <button type="button" id="btn-profile-dup" title="Crear una copia de este perfil">Duplicar</button>
-              <button type="button" id="btn-profile-del" title="Eliminar este perfil">✕</button></span></label>
+              <button type="button" id="btn-profile-del" title="Eliminar este perfil" aria-label="Eliminar perfil">✕</button></span></div>
             <div class="mode-live" id="audio-profile">
               <label>Nombre <input type="text" data-prof="name" id="txt-profile-name" maxlength="40" required></label>
               <label>Motor <select data-prof="engine" id="sel-engine"></select></label>
               <div class="preset-row" id="preset-row"><label>Timbre de Pianoteq <select id="sel-preset" aria-describedby="preset-info"></select></label><p class="muted small" id="preset-info" role="status"></p></div>
               <div class="audio-only">
-                <label>Controlador y salida
-                  <span><select data-prof="route" id="sel-route"></select>
-                  <button type="button" id="btn-detect" title="Prueba en silencio cada controlador plausible para esta salida y elige el de menor latencia estable">Detectar</button></span></label>
+                <div class="setting-row"><label for="sel-route">Controlador y salida</label>
+                  <span class="setting-controls"><select data-prof="route" id="sel-route"></select>
+                  <button type="button" id="btn-detect" title="Prueba en silencio cada controlador plausible para esta salida y elige el de menor latencia estable">Detectar</button></span></div>
                 <label>Búfer <select data-prof="block" id="sel-block"></select></label>
                 <label>Frecuencia de muestreo <select data-prof="rate" id="sel-rate"><option value="44100">44,1 kHz</option><option value="48000">48 kHz</option></select></label>
-                <label>Corrección acústica
-                  <span><select data-prof="correction" id="sel-ir"></select>
+                <div class="setting-row"><label for="sel-ir">Corrección acústica</label>
+                  <span class="setting-controls"><select data-prof="correction" id="sel-ir"></select>
                   <button type="button" id="btn-ir-add">Añadir…</button>
-                  <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista">✕</button></span></label>
+                  <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista" aria-label="Quitar corrección">✕</button></span></div>
                 <input type="file" id="file-ir" accept=".wav,audio/wav" hidden>
-                <label>Ganancia de salida
-                  <span><input type="range" data-prof="gainDb" id="rng-gain" min="-40" max="12" step="0.5"> <output id="gain-value" for="rng-gain"></output></span></label>
+                <div class="setting-row"><label for="rng-gain">Ganancia de salida</label>
+                  <span class="setting-controls"><input type="range" data-prof="gainDb" id="rng-gain" min="-40" max="12" step="0.5"> <output id="gain-value" for="rng-gain"></output></span></div>
               </div>
               <label class="check monitor-row"><input type="checkbox" data-prof="monitor" id="chk-monitor"> <span>Oír lo que toco en el instrumento con este sonido (si el instrumento también suena, baja su volumen o pon <i>Local Control</i> en Off)</span></label>
               <p class="muted small" id="profile-info" role="status"></p>
@@ -141,10 +141,15 @@
           </fieldset>
         </form>
         <h3>Datos</h3>
-        <p class="muted small">El progreso se guarda automáticamente en <code>oido\data\progress.json</code> (con copias diarias en <code>data\backups</code>).</p>
-        <button id="btn-export">Exportar progreso</button>
-        <button id="btn-load-server">Exportar copia local y cargar el servidor</button>
-        <p class="muted small">Para resolver un conflicto: descarga primero esta copia y vuelve al archivo guardado. No se fusionan automáticamente historiales de dos ventanas.</p>
+        <p class="muted small">El progreso se guarda en <code>data\progress.json</code> y las copias diarias en <code>data\backups</code>.</p>
+        <div class="actions data-actions">
+          <button type="button" id="btn-export">Exportar progreso</button>
+          <button type="button" id="btn-restore">Restaurar una copia</button>
+          <input type="file" id="restore-file" accept=".json,application/json" hidden>
+        </div>
+        <p class="small" id="restore-status" role="status" hidden></p>
+        <button type="button" id="btn-load-server">Exportar copia local y cargar el servidor</button>
+        <p class="muted small">Si hay un conflicto de guardado, esta opción descarga el borrador de la ventana y abre el historial guardado.</p>
         <h3>Diagnóstico</h3>
         <details id="piano-check">
           <summary>Comprobar piano, pedales y sonido</summary>
@@ -168,6 +173,21 @@
       </div>
     </section>
   </main>
+
+  <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">
+    <h2 id="restore-title">Restaurar una copia</h2>
+    <p id="restore-filename" class="small muted"></p>
+    <dl class="restore-comparison">
+      <div><dt>Historial de este equipo</dt><dd id="restore-current"></dd></div>
+      <div><dt>Historial de la copia</dt><dd id="restore-incoming"></dd></div>
+    </dl>
+    <p id="restore-description">La copia sustituirá el historial actual. Oído guardará antes el historial de este equipo y conservará sus ajustes de sonido y MIDI.</p>
+    <p class="small" id="restore-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="btn-restore-cancel" autofocus>Cancelar</button>
+      <button type="button" id="btn-restore-confirm" class="primary">Restaurar historial</button>
+    </div>
+  </dialog>
 
   <script type="module" src="js/app.js"></script>
 </body>

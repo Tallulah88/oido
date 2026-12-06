@@ -876,8 +876,73 @@ def run(url, headed=False):
         page.set_viewport_size({'width': 800, 'height': 600})
         page.screenshot(path=OUT / 'compact-settings.png')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        check_progress_restore(page, ctx, url)
         browser.close()
     print('E2E OK: real Edge/sample graph; simulated answers/disconnect/pedals; protected conflict export; isolated files; no unexpected console errors')
+
+
+def check_progress_restore(page, ctx, url):
+    endpoint = url + '/api/progress'
+    original = ctx.request.get(endpoint)
+    local = original.json()
+    incoming = original.json()
+    incoming['exercises']['intervals']['total'] += 200
+    incoming['settings']['rhythmBpm'] = 105
+    incoming['settings']['midiIn'] = 'Otro piano'
+    incoming['settings']['profiles'][0].update({'name': 'Otro ordenador', 'engine': 'midi', 'gainDb': 9})
+
+    def select_file(data):
+        page.locator('#restore-file').set_input_files({'name': 'copia de Oído.json', 'mimeType': 'application/json', 'buffer': data})
+
+    select_file(b'{')
+    page.wait_for_function("() => document.querySelector('#restore-status').textContent.includes('JSON válido')")
+    select_file(b'{"name":"other"}')
+    page.wait_for_function("() => document.querySelector('#restore-status').textContent.includes('copia de progreso')")
+    assert not page.locator('#restore-dialog').is_visible()
+
+    data = b'\xef\xbb\xbf' + json.dumps(incoming, ensure_ascii=False, indent=1).encode('utf-8')
+    select_file(data)
+    page.locator('#restore-dialog').wait_for()
+    assert page.locator('#restore-current').inner_text() != page.locator('#restore-incoming').inner_text()
+    assert page.evaluate("document.activeElement.id") == 'btn-restore-cancel'
+    page.keyboard.press('Escape')
+    page.locator('#restore-dialog').wait_for(state='hidden')
+    assert ctx.request.get(endpoint).headers['etag'] == original.headers['etag']
+
+    select_file(data)
+    page.locator('#restore-dialog').wait_for()
+    local['settings']['notation'] = 'en'
+    assert ctx.request.put(endpoint, data=json.dumps(local), headers={'If-Match': original.headers['etag']}).status == 200
+    page.click('#btn-restore-confirm')
+    page.wait_for_function("() => document.querySelector('#restore-error').textContent.includes('progreso cambió')")
+    assert ctx.request.get(endpoint).json() == local
+    page.click('#btn-restore-cancel')
+
+    page.reload()
+    page.wait_for_function('() => window.oido?.store.data && window.oido.sound.current')
+    page.click('header [data-go="settings"]')
+    page.set_viewport_size({'width': 320, 'height': 700})
+    select_file(data)
+    page.locator('#restore-dialog').wait_for()
+    assert page.locator('#restore-dialog').evaluate('(el) => el.scrollWidth <= el.clientWidth')
+    page.screenshot(path=OUT / 'compact-restore.png')
+    page.click('#btn-restore-confirm')
+    page.wait_for_function("() => document.querySelector('#restore-status').textContent.includes('Historial restaurado')")
+    assert 'antes-de-restaurar-' in page.locator('#restore-status').inner_text()
+    restored = ctx.request.get(endpoint).json()
+    assert restored['exercises'] == incoming['exercises']
+    assert restored['settings']['rhythmBpm'] == 105
+    assert restored['settings']['profiles'] == local['settings']['profiles']
+    assert restored['settings']['midiIn'] == local['settings']['midiIn']
+    page.reload()
+    page.wait_for_function('() => window.oido?.store.data && window.oido.sound.current')
+    assert page.evaluate('oido.store.data.exercises.intervals.total') == incoming['exercises']['intervals']['total']
+    for screen in ['home', 'settings', 'stats']:
+        page.click(f'header [data-go="{screen}"]')
+        assert page.locator(f'#{screen}').evaluate('(el) => el.scrollWidth <= el.clientWidth'), screen
+    page.select_option('#stats-filter', 'intervals')
+    assert page.locator('#stats').evaluate('(el) => el.scrollWidth <= el.clientWidth'), 'exercise stats'
+    print('Progress restore: preview, cancellation, stale revision, local hardware preserved, reload and 320 px reflow OK')
 
 
 if __name__ == '__main__':

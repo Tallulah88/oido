@@ -1,4 +1,4 @@
-import { normalizeProgress } from './model.js';
+import { normalizeProgress, PROGRESS_LIMIT } from './model.js';
 
 export class ProgressStore {
   constructor(notify = () => {}) {
@@ -6,17 +6,18 @@ export class ProgressStore {
     this.busy = null; this.conflict = false; this.status = '';
   }
   report(message) { this.status = message; this.notify(message); }
+  hasOtherDraft(current) {
+    if (current == null || current === this.cacheSnapshot) return false;
+    try { return !!JSON.parse(current)?.dirty; }
+    catch { return false; }
+  }
   cache() {
     if (!this.data) return false;
     try {
       const current = localStorage.getItem('oido-progress');
-      if (current !== this.cacheSnapshot && current != null) {
-        let latest;
-        try { latest = JSON.parse(current); } catch { /* A damaged entry cannot protect a draft. */ }
-        if (latest?.dirty) {
-          this.draftBlocked = true;
-          return false;
-        }
+      if (this.hasOtherDraft(current)) {
+        this.draftBlocked = true;
+        return false;
       }
       const value = JSON.stringify({ data: this.data, revision: this.revision, dirty: !!(this.pending || this.inFlight), conflict: this.conflict });
       localStorage.setItem('oido-progress', value);
@@ -82,7 +83,7 @@ export class ProgressStore {
     this.timer = setTimeout(() => this.flush(), 500);
   }
   async flush() {
-    if (this.busy || this.conflict || !this.pending) return this.busy;
+    if (this.busy || this.restoring || this.conflict || !this.pending) return this.busy;
     this.busy = (async () => {
       while (this.pending && !this.conflict) {
         const body = this.pending; this.pending = null; this.inFlight = body;
@@ -127,5 +128,40 @@ export class ProgressStore {
     const notice = r.headers.get('X-Oido-Notice');
     this.report(notice ? decodeURIComponent(notice) : '');
     this.draftSaved = this.cache();
+  }
+  async restore(raw, expected) {
+    await this.busy;
+    let cached = null;
+    try { cached = localStorage.getItem('oido-progress'); } catch { /* The server also protects its own revision. */ }
+    if (this.restoring) throw new Error('Ya hay una restauración en curso.');
+    if (this.hasOtherDraft(cached)) throw new Error('Otra ventana tiene cambios pendientes. Guárdalos desde esa ventana antes de restaurar.');
+    if (this.pending || this.conflict) throw new Error('Resuelve primero los cambios pendientes en Ajustes.');
+    if (this.revision !== expected) throw new Error('El progreso cambió desde la vista previa. Vuelve a seleccionar la copia.');
+    const body = JSON.stringify(raw);
+    if (new TextEncoder().encode(body).length > PROGRESS_LIMIT) throw new Error('La copia supera el límite de 4 MB de progreso.');
+    const current = JSON.stringify(this.data);
+    this.restoring = true;
+    try {
+      const response = await fetch('/api/progress/restore', {
+        method: 'POST', body, signal: AbortSignal.timeout(10000),
+        headers: { 'Content-Type': 'application/json', 'If-Match': `"${expected}"` },
+      }).catch(() => { throw new Error('No se pudo confirmar la restauración. Vuelve a abrir Oído para comprobar qué historial quedó guardado.'); });
+      const saved = await response.json();
+      if (!response.ok) throw new Error(saved.error || `HTTP ${response.status}`);
+      if (this.pending || JSON.stringify(this.data) !== current) {
+        this.pending = JSON.stringify(this.data);
+        this.conflict = true;
+        this.draftSaved = this.cache();
+        const message = `Se restauró el historial en disco mientras esta ventana tenía cambios nuevos. ${this.pendingMessage()}`;
+        this.report(message);
+        throw new Error(message);
+      }
+      this.data = normalizeProgress(saved.data);
+      this.revision = saved.revision;
+      this.offline = false;
+      this.draftSaved = this.cache();
+      this.report('');
+      return saved.backup;
+    } finally { this.restoring = false; }
   }
 }

@@ -13,6 +13,7 @@ import { Keyboard, computerKeyToMidi } from './keyboard.js';
 import { DEFAULTS } from './model.js';
 import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, normalizeProfile, matchPort, browserOutput, describe, formatDb } from './audio-profile.js';
 import { ProgressStore } from './store.js';
+import { bindProgressRestore } from './progress-restore.js';
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1554,17 +1555,20 @@ function renderStats() {
   let html = `<div class="stats-head"><h2>Progreso</h2><label>Ver <select id="stats-filter">
     <option value="all">Resumen</option>${Object.values(EXERCISES).map((ex) => `<option value="${ex.id}" ${statsFilter === ex.id ? 'selected' : ''}>${ex.title}${d.exercises[ex.id].total ? '' : ' · sin práctica'}</option>`).join('')}</select></label></div>`;
   if (statsFilter === 'all') {
+    const metric = (label, value) => `<td role="cell"><span class="compact-label" aria-hidden="true">${label}</span>${value}</td>`;
     html += `<div class="kpis"><div class="kpi"><b>${Object.values(d.daily).reduce((a, v) => a + v.n, 0)}</b><span>respuestas en total</span></div>
       <div class="kpi"><b>${streak(d.daily)}</b><span>días de racha</span></div>
       <div class="kpi"><b>${Object.keys(d.daily).length}</b><span>días de práctica</span></div></div>
       <h3>Últimas 3 semanas</h3>
       <div class="days">${days.map(([k, v]) => `<div class="${v ? '' : 'empty'}" style="height:${v ? (100 * v.n) / maxN : 2}%" title="${k}: ${v ? `${v.n} respuestas, ${pct(v.ok / v.n)}` : 'sin práctica'}"></div>`).join('')}</div>`;
-    html += practised.length ? `<table class="session-history stats-summary"><thead><tr><th>Ejercicio</th><th>Nivel</th><th>Dominados</th><th>Sin ayuda (este nivel)</th><th>Última práctica</th></tr></thead><tbody>${practised.map((ex) => {
+    html += practised.length ? `<table class="session-history stats-summary" role="table" aria-label="Progreso por ejercicio"><thead role="rowgroup"><tr role="row"><th role="columnheader">Ejercicio</th><th role="columnheader">Nivel</th><th role="columnheader">Dominados</th><th role="columnheader">Sin ayuda (este nivel)</th><th role="columnheader">Última práctica</th></tr></thead><tbody role="rowgroup">${practised.map((ex) => {
       const es = d.exercises[ex.id], ev = evidenceSummary(es, practiceScope(ex.id, S(), es.level));
       const last = [...d.sessions].reverse().find((s) => s.ex === ex.id);
-      return `<tr><td><button type="button" class="link" data-stats="${ex.id}">${ex.title}</button></td><td>${es.level + 1}/${ex.levels.length}</td>
-        <td>${(es.masteredLevels ?? []).map((l) => l + 1).join(', ') || '—'}</td><td>${ev.independent.n ? `${pct(ev.independent.ok / ev.independent.n)} · ${ev.independent.n}` : '—'}</td>
-        <td>${last ? new Date(last.date).toLocaleDateString('es-ES') : '—'}</td></tr>`;
+      return `<tr role="row"><td role="cell"><button type="button" class="link" data-stats="${ex.id}">${ex.title}</button></td>
+        ${metric('Nivel', `${es.level + 1}/${ex.levels.length}`)}
+        ${metric('Dominados', (es.masteredLevels ?? []).map((l) => l + 1).join(', ') || '—')}
+        ${metric('Sin ayuda en este nivel', ev.independent.n ? `${pct(ev.independent.ok / ev.independent.n)} · ${ev.independent.n}` : '—')}
+        ${metric('Última práctica', last ? new Date(last.date).toLocaleDateString('es-ES') : '—')}</tr>`;
     }).join('')}</tbody></table><p class="muted small">Elige un ejercicio para ver el detalle por elemento, los errores frecuentes y la comparación entre primera lectura, repaso diferido y piezas nuevas.</p>`
       : '<p class="muted">Aún no hay práctica registrada. Empieza desde Inicio; aquí aparecerá tu evolución.</p>';
     $('#stats-body').innerHTML = html;
@@ -1970,11 +1974,12 @@ $('#btn-ir-del').onclick = async () => {
 };
 function exportProgress() {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(store.data, null, 1)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(store.data)], { type: 'application/json' }));
   a.download = `oido-progreso-${todayKey()}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 $('#btn-export').onclick = exportProgress;
+bindProgressRestore(store, renderSettings);
 $('#btn-load-server').onclick = async () => {
   if (!confirm('Se descargará una copia de este progreso y después se cargará el archivo del servidor. No se fusionan los dos historiales. ¿Continuar?')) return;
   const button = $('#btn-load-server'); button.disabled = true;

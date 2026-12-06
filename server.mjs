@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ProgressFiles } from './lib/storage.mjs';
+import { PROGRESS_LIMIT } from './public/js/model.js';
 import { schedule, validateEvents, filterMusicalMidi, panic } from './public/js/midi-events.js';
 import { normalizeProfile, candidates, dbToGain, GAIN_DB } from './public/js/audio-profile.js';
 import { validateIr } from './lib/wav.mjs';
@@ -378,11 +379,17 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'PUT') {
         const expected = req.headers['if-match']?.replaceAll('"', '');
         if (expected === undefined) return send(res, 428, { error: 'Falta la revisión del progreso' });
-        const raw = await readJson(req, 4e6);
+        const raw = await readJson(req, PROGRESS_LIMIT);
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return send(res, 400, { error: 'Documento de progreso inválido' });
         const revision = progress.save(raw, expected);
         return send(res, 200, { ok: true, revision });
       }
+    }
+    if (url.pathname === '/api/progress/restore' && req.method === 'POST') {
+      const expected = req.headers['if-match']?.replaceAll('"', '');
+      if (expected === undefined) return send(res, 428, { error: 'Falta la revisión del progreso' });
+      const raw = await readJson(req, PROGRESS_LIMIT);
+      return send(res, 200, progress.restore(raw, expected));
     }
     if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 4 });
     if (url.pathname === '/api/diagnostics') return send(res, 200, {

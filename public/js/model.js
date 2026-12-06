@@ -2,6 +2,9 @@ import { EXERCISES } from './exercises.js';
 import { emptyExerciseState, restoreContexts, CONTEXT_LIMIT } from './progress.js';
 import { normalizeProfile, normalizeProfiles, gainToDb, DEFAULT_GAIN_DB } from './audio-profile.js';
 
+const PROGRESS_VERSION = 6;
+export const PROGRESS_LIMIT = 4_000_000;
+
 export const DEFAULTS = {
   notation: 'es',
   keyMode: 'fixed', fixedKey: 'C', keyChangeEvery: 8, contextMode: 'always',
@@ -68,7 +71,7 @@ export function migrateAudio(settings) {
 /** Repair invalid fields, not a damaged JSON file. Recovery of the original file is the server's responsibility. */
 export function normalizeProgress(raw) {
   if (!object(raw)) throw new Error('El progreso no es un objeto JSON');
-  if (Number.isFinite(raw.version) && raw.version > 6) {
+  if (Number.isFinite(raw.version) && raw.version > PROGRESS_VERSION) {
     const error = new Error('Este progreso pertenece a una versión más nueva de Oído. No se modificará; usa esa versión.');
     error.code = 'UNSUPPORTED_VERSION'; error.status = 409; throw error;
   }
@@ -172,10 +175,21 @@ export function normalizeProgress(raw) {
   const daily = Object.fromEntries(Object.entries(object(raw.daily) ? raw.daily : {})
     .filter(([k, v]) => /^\d{4}-\d{2}-\d{2}$/.test(k) && object(v))
     .map(([k, v]) => [k, { n: count(v.n), ok: Math.min(count(v.n), count(v.ok)) }]));
-  const sessions = Array.isArray(raw.sessions) ? raw.sessions.filter((v) => object(v) && EXERCISES[v.ex] && typeof v.date === 'string')
+  const sessions = Array.isArray(raw.sessions) ? raw.sessions.filter((v) => object(v) && typeof v.ex === 'string' && Object.hasOwn(EXERCISES, v.ex) && typeof v.date === 'string')
     .slice(-500).map((v) => ({ ex: v.ex, date: v.date, n: count(v.n), ok: Math.min(count(v.n), count(v.ok)), sec: count(v.sec),
       level: count(v.level, EXERCISES[v.ex].levels.length - 1), endLevel: count(v.endLevel ?? v.level, EXERCISES[v.ex].levels.length - 1),
       independentN: Math.min(count(v.n), count(v.independentN)), independentOk: Math.min(count(v.n), count(v.independentN), count(v.independentOk)),
       scope: typeof v.scope === 'string' ? v.scope.slice(0, 200) : '', mode: ['review', 'transfer'].includes(v.mode) ? v.mode : 'practice' })) : [];
-  return { version: 6, settings, exercises, daily, sessions };
+  return { version: PROGRESS_VERSION, settings, exercises, daily, sessions };
+}
+
+/** Restore only identifiable Oído backups. Ordinary saves and disk recovery still accept repaired fields. */
+export function normalizeProgressBackup(raw) {
+  if (!object(raw) || !object(raw.settings) || !object(raw.exercises) || !object(raw.daily) || !Array.isArray(raw.sessions) ||
+    (raw.version !== undefined && (!Number.isInteger(raw.version) || raw.version < 1)) ||
+    !Object.keys(EXERCISES).some((id) => object(raw.exercises[id]))) {
+    const error = new Error('El archivo no contiene una copia de progreso de Oído');
+    error.status = 400; throw error;
+  }
+  return normalizeProgress(raw);
 }

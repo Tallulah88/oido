@@ -11,8 +11,48 @@ import { normalizeProgress, DEFAULTS } from '../public/js/model.js';
 import { recordAnswer } from '../public/js/progress.js';
 import { practiceItems, practiceScope } from '../public/js/practice.js';
 import { rng } from '../public/js/theory.js';
+import { ProgressFiles } from '../lib/storage.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+test('restoring progress protects the reviewed revision, original file and local audio settings', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-restore-'));
+  try {
+    const files = new ProgressFiles(dir);
+    const current = normalizeProgress({ settings: { midiIn: 'Local MIDI', pedalControls: false, profiles: [{ id: 'main', engine: 'samples', gainDb: -17 }] } });
+    current.exercises.intervals.total = 7;
+    const revision = files.save(current, '0');
+    const original = fs.readFileSync(files.file);
+    const incoming = normalizeProgress({ settings: { midiIn: 'Otro MIDI', rhythmBpm: 120, profiles: [{ id: 'main', engine: 'midi' }] } });
+    incoming.exercises.intervals.total = 48;
+    incoming.exercises.intervals.level = 2;
+    incoming.version = 5;
+
+    assert.throws(() => files.restore({}, revision), { status: 400 });
+    assert.throws(() => files.restore({ ...incoming, version: 7 }, revision), { code: 'UNSUPPORTED_VERSION' });
+    assert.throws(() => files.restore(incoming, '0'), { status: 409 });
+    assert.deepEqual(fs.readFileSync(files.file), original);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')), []);
+
+    const backups = path.join(dir, 'backups');
+    fs.renameSync(backups, path.join(dir, 'backups-locked'));
+    assert.throws(() => files.restore(incoming, revision), { code: 'ENOENT' });
+    assert.deepEqual(fs.readFileSync(files.file), original, 'a failed backup must prevent replacement');
+    fs.renameSync(path.join(dir, 'backups-locked'), backups);
+
+    const result = files.restore(incoming, revision);
+    assert.deepEqual(fs.readFileSync(path.join(backups, result.backup)), original);
+    assert.throws(() => files.restore(incoming, revision), { status: 409 });
+    const reloaded = new ProgressFiles(dir);
+    assert.equal(reloaded.revision, result.revision);
+    assert.equal(reloaded.data.exercises.intervals.total, 48);
+    assert.equal(reloaded.data.exercises.intervals.level, 2);
+    assert.equal(reloaded.data.settings.rhythmBpm, 120);
+    assert.equal(reloaded.data.settings.midiIn, 'Local MIDI');
+    assert.equal(reloaded.data.settings.pedalControls, false);
+    assert.deepEqual(reloaded.data.settings.profiles, current.settings.profiles);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('auto-exit gives Edge time to send a heartbeat after a long scheduler gap, then still closes when idle', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-clock-'));

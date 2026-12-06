@@ -128,6 +128,8 @@ El progreso está en `data\progress.json`; se escribe mediante archivo temporal,
 
 Las escrituras comprueban una versión basada en el contenido del archivo. Una ventana antigua no puede pisar lo guardado por otra; se detectan también cambios externos y reinicios del servidor. Si el servidor falla, se reintenta desde el borrador local, si pudo guardarse. Si el navegador no deja escribirlo o ya hay un borrador de otra ventana, Oído lo avisa: **exporta el progreso de esa ventana antes de cerrarla**. Practica preferiblemente en una sola ventana.
 
+En **Ajustes → Datos**, **Exportar progreso** descarga un JSON que puedes llevar a otro equipo. **Restaurar una copia** admite ese JSON o un `progress.json` de Oído y muestra ambos historiales antes de confirmar. La restauración recupera el historial, los niveles y las preferencias de práctica de la copia. Conserva los perfiles de audio y los ajustes MIDI del equipo actual. El historial anterior queda en `data\backups\antes-de-restaurar-….json`.
+
 **Conflicto:** en Ajustes, **Exportar copia local y cargar el servidor** descarga tu copia antes de volver al archivo guardado. No fusiona automáticamente historiales ni sobrescribe el servidor. Si la carga falla, la copia local se mantiene. Para restauraciones manuales, cierra primero Oído y conserva ambos archivos.
 
 No borres el perfil dedicado de Edge mientras haya cambios pendientes. Las copias locales y diarias no sustituyen una copia de seguridad del disco.
@@ -211,7 +213,7 @@ El repositorio público [github.com/Tallulah88/oido](https://github.com/Tallulah
 
 | Elemento | Ubicación | Cómo recuperarlo |
 |---|---|---|
-| Progreso y copias diarias | `data\progress.json`, `data\backups` | Solo desde una copia privada propia |
+| Progreso y copias diarias | `data\progress.json`, `data\backups` | **Ajustes → Datos → Restaurar una copia** con un JSON propio |
 | IR propias y originales | `data\ir`, `public\ir` | Copia privada o nueva medición REW |
 | Muestras renderizadas | `public\samples` | Copia privada o `python tools\render_samples.py` |
 | Pianoteq, licencia e instrumento | `C:\Program Files\Modartt`, `%APPDATA%\Modartt` | Reinstalar y activar desde la cuenta de Modartt |
