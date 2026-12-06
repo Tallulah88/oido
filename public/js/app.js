@@ -11,7 +11,7 @@ import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio
 import { Midi } from './midi.js';
 import { Keyboard, computerKeyToMidi } from './keyboard.js';
 import { DEFAULTS } from './model.js';
-import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, normalizeProfile, matchPort, browserOutput, describe, formatDb } from './audio-profile.js';
+import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, normalizeProfile, matchPort, browserOutput, describe, formatDb, preferredRate } from './audio-profile.js';
 import { ProgressStore } from './store.js';
 import { bindProgressRestore } from './progress-restore.js';
 
@@ -218,6 +218,10 @@ const sound = {
     }
     await this.direct.deactivate();
     if (!valid()) return;
+    if (p.engine === 'live' && p.api === 'asio') {
+      const reason = this.direct.info.available === false ? 'el motor en vivo no está disponible' : this.failure || 'salida inactiva';
+      throw new Error(`El controlador ASIO de «${p.device}» no pudo abrir la salida (${reason}). Pulsa «Detectar» en Ajustes para probar las frecuencias del dispositivo.`);
+    }
     if (p.engine === 'standalone') {
       await this.pianoteq.refresh();
       await this.pianoteq.activate(S().pianoteqPreset).catch(() => {});
@@ -311,7 +315,11 @@ function updatePills() {
     else txt = `Muestras${s.correction ? ' · corregido' : ''}`;
     title = `${profile.name}: muestras en el navegador → ${sound.browserDevice(profile)?.label || 'salida predeterminada'}. Corrección: ${s.correction ? irLabel(s.correction) : 'ninguna'}. Ganancia: ${formatDb(profile.gainDb)}.`;
   } else if (sound.current === sound.instrument) { txt = 'Sonido del instrumento (MIDI)'; title = `${profile.name}: las notas suenan con el propio instrumento MIDI.`; }
-  if (sound.problem) { cls = sound.degraded && S().strictLatency ? 'bad' : 'warn'; title = `${sound.problem}`; }
+  if (sound.problem) {
+    if (!sound.current && !sound.switching && !sound.busy) txt = 'Sonido no disponible';
+    cls = !sound.current || (sound.degraded && S().strictLatency) ? 'bad' : 'warn';
+    title = sound.problem;
+  }
   notice('#sound-notice', sound.problem);
   ps.className = `pill ${cls}`;
   ps.querySelector('span').textContent = txt;
@@ -1681,7 +1689,7 @@ function profileInfo(p) {
   if (p.engine === 'midi') lines.push(`Las notas de los ejercicios se envían a ${esc(midi.findOutput(S().midiIn || undefined)?.name ?? 'la salida MIDI del instrumento (no conectada ahora)')} y suenan con su propio sonido y volumen.`);
   const d = sound.detection;
   if (d?.profileId === p.id && d.results?.length) {
-    lines.push(`<b>Última detección:</b> ${d.results.map((r) => `${esc(describe({ ...r, engine: 'live' }))}: ${r.ok ? ms(r.reportedLatencyMs) : `no válida (${esc(r.error)})`}`).join(' · ')}.`);
+    lines.push(`<b>Última detección:</b> ${d.results.map((r) => `${esc(describe({ ...r, engine: 'live' }))}${Number.isFinite(r.rate) ? ` a ${r.rate} Hz` : ''} · ${r.ok ? ms(r.reportedLatencyMs) : `no válida (${esc(r.error)})`}`).join(' · ')}.`);
   }
   return lines.map((l) => `<span>${l}</span>`).join('<br>');
 }
@@ -1856,12 +1864,14 @@ $('#audio-profile').addEventListener('change', async (e) => {
       sound.routeNotice = 'Al cambiar de dispositivo/controlador se retira la corrección y se empieza a −12 dB o menos. Revisa la corrección y el volumen de esta salida.';
       p.correction = '';
       p.gainDb = Math.min(p.gainDb, -12);
+      if (p.engine === 'live' && p.device) p.rate = preferredRate(sound.direct.info.devices ?? [], p);
     }
     if (kind === 'asio' && !p.block) p.block = 64;
     if (kind.startsWith('wasapi')) p.block = 0;
   } else if (['block', 'rate'].includes(key)) p[key] = +e.target.value;
   else if (key === 'monitor') p.monitor = e.target.checked;
   else p[key] = e.target.value;
+  if (['route', 'rate', 'block', 'correction', 'engine'].includes(key) && sound.detection?.profileId === p.id) sound.detection = null;
   setProfile(p);
   store.save();
   sound.retryNow();

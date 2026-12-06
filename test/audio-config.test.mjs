@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterMusicalMidi } from '../public/js/midi-events.js';
-import { candidates, browserOutput, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, DEFAULT_GAIN_DB, formatDb, dbToGain, gainToDb } from '../public/js/audio-profile.js';
+import { candidates, browserOutput, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, DEFAULT_GAIN_DB, formatDb, dbToGain, gainToDb, preferredRate } from '../public/js/audio-profile.js';
 import { migrateAudio, normalizeProgress, LEGACY_CAP_DB } from '../public/js/model.js';
 import { SampleEngine, LiveEngine, overloadCurve, OVERLOAD_KNEE, OVERLOAD_RANGE } from '../public/js/audio.js';
 
@@ -169,12 +169,22 @@ test('detection keeps an explicit driver/device and refuses missing or ambiguous
     { api: 'wasapi', name: 'Speakers (Acme Studio 2)', isDefault: true },
     { api: 'wasapi', name: 'Speakers (Acme Studio 3)' },
   ];
-  assert.deepEqual(candidates(devices, { api: 'asio', device: 'Acme Studio ASIO' }),
-    [{ api: 'asio', device: 'Acme Studio ASIO', block: 64, exclusive: false }]);
+  const asio = { api: 'asio', device: 'Acme Studio ASIO', block: 64, exclusive: false };
+  assert.deepEqual(candidates(devices, { ...asio, rate: 48000 }), [{ ...asio, rate: 48000 }, { ...asio, rate: 44100 }]);
+  assert.deepEqual(candidates([...devices, devices[0]], asio), []);
   assert.deepEqual(candidates(devices, { api: 'wasapi', device: 'Speakers (Acme Studio 3)' }).map((p) => p.device),
     ['Speakers (Acme Studio 3)', 'Speakers (Acme Studio 3)']);
   assert.deepEqual(candidates(devices, { api: 'wasapi', device: 'Speakers (Acme Studio 4)' }), []);
   assert.deepEqual(candidates([...devices, devices[1]], { api: 'wasapi', device: devices[1].name }), []);
+});
+
+test('switching from a 48 kHz DAC takes the unique new ASIO device rate', () => {
+  const device = { api: 'asio', name: 'Test piano ASIO', defaultRate: 44100 };
+  const profile = { api: 'asio', device: device.name, rate: 48000 };
+  assert.equal(preferredRate([device], profile), 44100);
+  assert.equal(preferredRate([{ ...device, api: 'wasapi' }], profile), 48000);
+  assert.equal(preferredRate([device, { ...device, defaultRate: 48000 }], profile), 48000);
+  assert.equal(preferredRate([{ ...device, defaultRate: 96000 }], profile), 48000);
 });
 
 test('the samples overload curve is transparent below -3 dBFS and never exceeds full scale', () => {

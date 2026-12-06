@@ -95,6 +95,62 @@ def run(url, headed=False, audio_delay=1.0, slow_ms=0, host_lag=0.0):
             'routedWhileOff': routed_before, 'state': state, 'errors': errors}
 
 
+def check_asio_rate(url, headed):
+    asio = 'Test piano ASIO'
+    unsupported = 'La salida no admite la frecuencia de muestreo solicitada (PortAudio -9997)'
+    devices = [
+        {'name': DEVICE, 'api': 'wasapi', 'isDefault': True, 'defaultRate': 48000},
+        {'name': asio, 'api': 'asio', 'isDefault': False, 'defaultRate': 44100},
+    ]
+    live = {'state': 'off', 'available': True, 'info': None, 'devices': devices, 'midiPorts': []}
+
+    def live_api(route):
+        op = route.request.url.rsplit('/', 1)[-1]
+        if op == 'configure':
+            prof = route.request.post_data_json['profile']
+            if prof['api'] == 'asio' and prof['rate'] != 44100:
+                live.update(state='off', info=None)
+                return route.fulfill(status=500, json={'error': unsupported})
+            live.update(state='ready', configurationId='test-rate', info={'active': True,
+                        'effective': {**prof, 'reportedOutputLatencyMs': 10, 'correction': bool(prof['correction'])}})
+        elif op == 'detect':
+            prof = route.request.post_data_json['profile']
+            if prof['api'] == 'asio':
+                assert prof['device'] == asio and prof['rate'] == 48000 and prof['correction'] == 'ir/clp825.wav'
+                best = {'api': 'asio', 'device': asio, 'rate': 44100, 'block': 64, 'exclusive': False, 'ok': True, 'reportedLatencyMs': 10}
+                failed = {**best, 'rate': 48000, 'ok': False, 'error': unsupported}
+                return route.fulfill(json={'results': [failed, best], 'best': best})
+            best = {'api': 'wasapi', 'device': DEVICE, 'rate': 48000, 'block': 0, 'exclusive': False, 'ok': True, 'reportedLatencyMs': 12}
+            return route.fulfill(json={'results': [best], 'best': best})
+        elif op == 'close':
+            live.update(state='off', info=None)
+        route.fulfill(json=live if op in ('status', 'configure', 'devices') else {'ok': True})
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--mute-audio', '--autoplay-policy=no-user-gesture-required'])
+        page = browser.new_page()
+        page.route('**/api/live/**', live_api)
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.current === window.oido?.sound.direct && !!window.oido')
+        page.click('header [data-go="settings"]')
+        page.select_option('#sel-route', f'asio::{asio}')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.rate === 44100')
+        page.select_option('#sel-ir', 'ir/clp825.wav')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.correction')
+        page.select_option('#sel-rate', '48000')
+        page.wait_for_function("() => document.querySelector('#sound-notice').textContent.includes('PortAudio -9997')")
+        assert page.evaluate('oido.sound.current === null')
+        assert 'Sonido no disponible' in page.inner_text('#pill-sound')
+        page.click('#btn-detect')
+        page.wait_for_function('() => !oido.sound.detecting && oido.sound.current === oido.sound.direct')
+        assert page.input_value('#sel-route') == f'asio::{asio}'
+        assert page.input_value('#sel-rate') == '44100'
+        assert page.input_value('#sel-ir') == 'ir/clp825.wav'
+        assert '48000 Hz' in page.inner_text('#profile-info') and '44100 Hz' in page.inner_text('#profile-info')
+        browser.close()
+    print('ASIO mock: exact device rate, real failure message, no browser fallback, filter kept after detection')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--headed', action='store_true')
@@ -118,6 +174,8 @@ def main():
             if not url:
                 raise RuntimeError('Isolated server did not start')
             results.append(run(url, options.headed, *delay))
+            if len(results) == 1:
+                check_asio_rate(url, options.headed)
         finally:
             server.terminate()
             server.wait(10)

@@ -98,6 +98,8 @@ La entrada MIDI es independiente: se elige aparte y puede ser otro aparato disti
 
 **Detectar** prueba en silencio el controlador/dispositivo ya seleccionado (los modos compartido/exclusivo cuando corresponde), sin borrarlo ni buscar otro por la marca o la entrada MIDI. Sin selección, parte de la salida WASAPI predeterminada; ASIO se elige explícitamente. Los nombres deben coincidir exactamente y ser únicos. No hay dispositivos fijos: sirve cualquier interfaz, DAC, altavoz o piano MIDI. **Ver diagnóstico** distingue la configuración solicitada de la efectiva (controlador, búfer, frecuencia, latencia declarada, underruns, pico de salida y muestras recortadas). El **modo de baja latencia** avisa en rojo en vez de monitorizar con un motor más lento.
 
+Al cambiar de salida en el motor en vivo, Oído parte de la frecuencia anunciada por el dispositivo. Para una salida ASIO, **Detectar** prueba 44,1 y 48 kHz en ese mismo controlador y muestra el resultado de cada frecuencia. Una salida USB de frecuencia fija, como la del [Clavinova CLP-825](https://es.yamaha.com/es/musical-instruments/pianos/products/clavinova/clp-800-series/clp-825/specs.html), puede rechazar los 48 kHz del DAC anterior. El búfer indicado en Oído es el tamaño de sus bloques de procesamiento. El panel del controlador ASIO puede determinar la latencia efectiva de la salida.
+
 Los mensajes MIDI irrelevantes del piano (por ejemplo CC19, volumen o program change) se descartan y se cuentan, sin tumbar el motor. Latencia: [`docs/PHASE6.md`](docs/PHASE6.md); niveles y perfiles: [`docs/PHASE7.md`](docs/PHASE7.md).
 
 ### Volumen y margen

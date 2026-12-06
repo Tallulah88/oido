@@ -542,6 +542,21 @@ def check_gain(gain):
     return gain
 
 
+def audio_error_detail(error):
+    # PortAudio's stable error codes describe the failure without forwarding native driver diagnostics.
+    code = error.args[1] if len(error.args) > 1 and type(error.args[1]) is int else None
+    messages = {
+        -9998: "La salida no admite dos canales",
+        -9997: "La salida no admite la frecuencia de muestreo solicitada",
+        -9996: "El dispositivo de audio no está disponible",
+        -9991: "El búfer solicitado es demasiado grande",
+        -9990: "El búfer solicitado es demasiado pequeño",
+        -9985: "La salida de audio está ocupada o no está disponible",
+    }
+    message = messages.get(code, "El controlador de audio rechazó la configuración")
+    return f"{message} (PortAudio {code})" if code is not None else message
+
+
 def main():
     guarded = guarded_entry()
     if guarded is not None:
@@ -601,7 +616,9 @@ def main():
                 # No plugin state, preferences or native error dumps in the protocol.
                 response = {"id": request.get("id") if isinstance(request, dict) else None,
                             "ok": False, "error": type(exc).__name__}
-                if isinstance(exc, (ValueError, RuntimeError)):
+                if isinstance(exc, sd.PortAudioError):
+                    response["detail"] = audio_error_detail(exc)
+                elif isinstance(exc, (ValueError, RuntimeError)):
                     response["detail"] = str(exc)
                 emit(response)
     except BaseException as exc:
