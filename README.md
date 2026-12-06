@@ -18,12 +18,12 @@ npm start          # o: node server.mjs
 
 Abre `http://localhost:8765` en Edge o Chrome, permite el acceso MIDI y conecta el teclado. También puedes ejecutar `Oido.vbs`: abre Edge con un perfil propio y apaga el servidor unos 90 s después de cerrar la ventana. Sin piano puedes responder con el teclado de pantalla o las filas `Z…M`/`Q…U` del PC. El progreso se guarda en `data\` (excluido de Git).
 
-**Sonido.** Elige una de estas opciones; la aplicación pasa automáticamente a la siguiente disponible:
+Elige el motor en **Ajustes → Sonido**.
 
-1. **Pianoteq en vivo** (realista, opcional): Pianoteq instalado en `C:\Program Files\Modartt\Pianoteq N`, con licencia y el instrumento *Shigeru Kawai SK-EX* (preset *SK-EX Warm*). Oído usa una copia privada de las preferencias y no las modifica. Si no puede usarlo, pasa a la opción siguiente.
-2. **Muestras renderizadas**: con Pianoteq disponible, `python tools\render_samples.py` genera 88 muestras en `public\samples` (no se redistribuyen por la licencia de Pianoteq).
-3. **Sonido básico**: un piano sintético sencillo generado en el navegador cuando no hay muestras. Sirve para practicar, pero no es un timbre realista.
-4. **El propio piano**: en Ajustes, «sonido interno del Clavinova» envía las notas al instrumento por MIDI.
+1. **Pianoteq en vivo** usa el plugin VST3 con el preset *Shigeru Kawai SK-EX Warm*. Requiere la instalación con licencia de Pianoteq y el [entorno Python del motor en vivo](tools/live-README.md). Si falla, Oído intenta usar el sonido del navegador por la misma salida.
+2. **Pianoteq como aplicación** usa la salida de audio elegida en **Opciones → Dispositivos** de Pianoteq. En una instalación nueva, elige una salida allí, cierra Pianoteq y pulsa el indicador de sonido de Oído para reintentar. Oído usa una copia privada de las preferencias.
+3. **Muestras en el navegador** usa las 88 muestras que `python tools\render_samples.py` puede generar en `public\samples` con Pianoteq instalado. Cuando faltan, se usa un piano sintético. Las muestras quedan en el equipo por la licencia de Pianoteq.
+4. **Instrumento MIDI** envía las notas al teclado para que suenen con el timbre del propio instrumento.
 
 La ruta con corrección de sala por los altavoces del piano (`tools\live-*`, Python 3.12) y las IR de `public\ir` son específicas del equipo original; consulta [`tools/live-README.md`](tools/live-README.md) si quieres adaptarlas. Ningún dispositivo está fijado en el código: las salidas se configuran como perfiles en Ajustes.
 

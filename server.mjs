@@ -25,6 +25,7 @@ const ASSETS = opt('--assets-dir') ? path.resolve(opt('--assets-dir')) : null;
 const IR_DIR = path.join(ASSETS ?? PUBLIC, 'ir');
 const PT_PRESET = process.env.OIDO_PIANOTEQ_PRESET || 'Shigeru Kawai SK-EX Warm';
 const PT_DEFAULT = Object.freeze({ name: PT_PRESET, bank: '' });
+const PT_AUDIO_STOPPED = 'La salida de audio de Pianoteq está detenida. Elige o revisa la salida en Opciones → Dispositivos de Pianoteq, cierra Pianoteq y pulsa el indicador de sonido de Oído para reintentar';
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
 fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
@@ -104,11 +105,10 @@ function startPianoteq() {
 async function launchPianoteq() {
   if (args.includes('--no-pianoteq')) { pt.state = 'unavailable'; pt.reason = 'Pianoteq desactivado en esta ejecución'; return; }
   if (routeTarget !== 'standalone' || live.proc) { pt.state = 'off'; return; }
+  // A retry must read the audio setup again in case the user corrected it in Pianoteq.
+  if (pt.proc) await stopOwnedPianoteq();
+  if (closing || routeTarget !== 'standalone') return;
   pt.state = 'starting'; pt.reason = '';
-  if (pt.proc) {
-    try { await rpc('getInfo'); await ensurePreset(); return await checkAudio(); }
-    catch { pt.proc.kill(); pt.proc = null; }
-  }
   try {
     await rpc('getInfo');
     pt.state = 'unavailable'; pt.reason = 'El puerto de Pianoteq pertenece a otra instancia. No se modificará su preset.';
@@ -149,11 +149,21 @@ async function launchPianoteq() {
   try {
     await ensurePreset();
     await checkAudio();
-  } catch (e) { pt.state = 'unavailable'; pt.reason = `Pianoteq no responde (${e.message})`; }
+  } catch (e) { pt.state = 'unavailable'; pt.reason = `No se pudo preparar Pianoteq (${e.message})`; }
+}
+async function getPianoteqAudio() {
+  const dev = await rpc('getAudioDeviceInfo');
+  if (dev?.status !== 'running' && dev?.status !== 'stopped') throw new Error('Estado de la salida de audio desconocido');
+  return dev;
 }
 async function checkAudio() {
-  const dev = await rpc('getAudioDeviceInfo');
-  if (dev.status !== 'running') throw new Error(`audio ${dev.status}`);
+  const dev = await getPianoteqAudio();
+  if (dev.status === 'stopped') {
+    await stopOwnedPianoteq();
+    pt.state = 'unavailable'; pt.reason = PT_AUDIO_STOPPED;
+    log(pt.reason);
+    return;
+  }
   pt.state = 'ready'; pt.device = dev.audio_output_device_name;
   pt.bufferMs = (1000 * dev.buffer_size / dev.sample_rate).toFixed(1);
   log('Pianoteq ready', dev.device_type, dev.audio_output_device_name, `${dev.buffer_size}@${dev.sample_rate}`);
@@ -537,9 +547,13 @@ if (AUTO_EXIT) {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 setInterval(async () => {
-  if (closing || pt.starting || !pt.proc || pt.state !== 'ready') return;
+  const proc = pt.proc;
+  if (closing || pt.starting || !proc || pt.state !== 'ready') return;
+  let reason;
   try {
-    const dev = await rpc('getAudioDeviceInfo');
-    if (dev.status !== 'running') throw new Error(`audio ${dev.status}`);
-  } catch (e) { pt.state = 'unavailable'; pt.reason = `Pianoteq dejó de responder (${e.message})`; log(pt.reason); }
+    if ((await getPianoteqAudio()).status === 'stopped') reason = PT_AUDIO_STOPPED;
+  } catch (e) { reason = `Pianoteq dejó de responder (${e.message})`; }
+  if (!reason || pt.proc !== proc || pt.state !== 'ready') return;
+  pt.state = 'unavailable'; pt.reason = reason;
+  log(pt.reason);
 }, 5000).unref();

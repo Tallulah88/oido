@@ -222,7 +222,8 @@ const sound = {
       await this.pianoteq.activate(S().pianoteqPreset).catch(() => {});
       if (!valid()) return;
       if (this.pianoteq.ready) { await this.select(this.pianoteq, 'Pianoteq', p.id); return; }
-      this.problem = 'Pianoteq como aplicación no está disponible; se intentan muestras con la salida y ganancia del perfil.';
+      const reason = this.pianoteq.info.reason || 'Pianoteq como aplicación no está disponible';
+      this.problem = `${reason.replace(/\.$/, '')}. Se intentará usar el sonido del navegador con la salida del perfil.`;
     } else await this.pianoteq.deactivate();
     if (!valid()) return;
     // Never use a default/brand-matched endpoint in place of an explicitly selected output.
