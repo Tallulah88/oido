@@ -221,6 +221,15 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 200);
     assert.equal((await fetch(url + '/api/ir?name=test.wav', { method: 'POST', body: ir })).status, 409);
     assert.equal((await fetch(url + '/api/ir?name=broken.wav', { method: 'POST', body: 'RIFF0000WAVE' })).status, 400);
+    // Deleting uses the stored file name: "sala.wav.wav" (shown as "sala.wav") must not remove "sala.wav".
+    assert.equal((await fetch(url + '/api/ir?name=sala.wav.wav', { method: 'POST', body: ir })).status, 200);
+    assert.equal((await fetch(url + '/api/ir?name=sala.wav', { method: 'POST', body: ir })).status, 200);
+    const stored = (await (await fetch(url + '/api/ir')).json()).find((i) => i.url === 'user-ir/sala.wav.wav');
+    assert.ok(stored);
+    const afterDelete = await (await fetch(url + `/api/ir?file=${stored.url.split('/')[1]}`, { method: 'DELETE' })).json();
+    assert.deepEqual(afterDelete.filter((i) => i.url.startsWith('user-ir/sala')).map((i) => i.url), ['user-ir/sala.wav']);
+    assert.equal((await fetch(url + '/api/ir?file=..%2Fprogress.json', { method: 'DELETE' })).status, 404);
+    assert.equal((await fetch(url + '/api/ir?file=sala.wav.wav', { method: 'DELETE' })).status, 404);
     assert.equal((await fetch(url + '/api/unknown')).status, 404);
     assert.equal((await (await fetch(url + '/api/diagnostics')).json()).pianoteq.owned, false);
     stage = 'first shutdown';

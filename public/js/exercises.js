@@ -265,8 +265,11 @@ export const melodies = {
 };
 
 // ───────────────────────── Progressions (harmonic function of each chord, heard through the bass) ─────────────────────────
-// Items are chord roots as semitones above the tonic; minor-mode items add MINOR_ITEM so they keep their own statistics.
+// Items are chord codes: root (semitones above the tonic) + 12 × inversion, so root-position codes are plain roots
+// (e.g. 12 = I⁶, 19 = V⁶, 24 = I⁶₄). Minor-mode items add MINOR_ITEM so they keep their own statistics.
 const MINOR_ITEM = 100;
+const INV_MARK = ['', '⁶', '⁶₄'];
+const chordRoot = (code) => code % 12, chordInv = (code) => Math.floor(code / 12) % 3;
 const ROMAN = {
   major: ['I', '♭II', 'ii', '♭III', 'iii', 'IV', '♯IV', 'V', '♭VI', 'vi', '♭VII', 'vii°'],
   minor: ['i', '♭II', 'ii°', 'III', '♮iii', 'iv', '♯iv', 'V', 'VI', '♮vi', 'VII', 'vii°'],
@@ -283,6 +286,10 @@ const PROG_LEVELS = [
   { items: [0, 2, 5, 7, 9], templates: [[0, 2, 7, 0], [0, 9, 2, 7], [0, 5, 2, 7], [0, 9, 2, 7, 0], [0, 2, 7, 9]] },
   { items: [0, 5, 7, 8].map((d) => d + MINOR_ITEM), minor: true,
     templates: [[0, 5, 7, 0], [0, 8, 5, 7], [0, 7, 0], [0, 5, 0, 7], [0, 5, 7, 8], [0, 8, 5, 7, 0]] },
+  // Inversions make the bass line move by step: the bass is what the learner plays (Chenette 2021; Karpinski).
+  { items: [0, 2, 5, 7, 9, 12, 14, 19, 24],
+    templates: [[0, 19, 0], [0, 19, 0, 7], [0, 14, 7, 0], [0, 12, 5, 7, 0], [0, 12, 14, 7, 0], [0, 5, 24, 7, 0],
+      [0, 14, 24, 7, 0], [0, 19, 0, 14, 7], [0, 12, 14, 24, 7, 0], [0, 9, 14, 7, 0]] },
 ];
 const MINOR_LEVEL = PROG_LEVELS.findIndex((l) => l.minor);
 const FUNCTION_TEXT = {
@@ -295,29 +302,42 @@ const FUNCTION_TEXT = {
   [MINOR_ITEM + 5]: ['subdominante menor', 'iv es menor: aporta el color oscuro del modo y prepara la dominante.', [0, 5, 7, 0]],
   [MINOR_ITEM + 7]: ['dominante', 'mayor también en menor, gracias a la sensible elevada. Detenerse en V es una <b>semicadencia</b>.', [0, 5, 7]],
   [MINOR_ITEM + 8]: ['submediante', 'acorde mayor sobre el sexto grado. V–VI es la <b>cadencia rota</b> del modo menor.', [0, 5, 7, 8]],
+  12: ['tónica en primera inversión', 'la tercera del acorde en el bajo (Mi en Do mayor). Sigue siendo tónica, pero menos estable: deja que el bajo camine (I–I⁶–IV) sin cambiar de función.', [0, 12, 5, 7, 0]],
+  19: ['dominante en primera inversión', 'la sensible en el bajo, medio tono por debajo de la tónica, a la que sube con fuerza. I–V⁶–I es un bordado del bajo muy frecuente.', [0, 19, 0]],
+  14: ['predominante en primera inversión', 'el cuarto grado en el bajo, como IV, pero con color menor. ii⁶–V–I es la preparación de cadencia más común del repertorio clásico.', [0, 14, 7, 0]],
+  24: ['seis-cuatro cadencial', 'tónica sobre el bajo de la dominante: suena a V con dos apoyaturas que resuelven (6–5 y 4–3). El bajo no cambia al llegar a V; escucha cómo se mueven las voces de arriba.', [0, 5, 24, 7, 0]],
 };
+const chordLabel = (code, minor) => ROMAN[minor ? 'minor' : 'major'][chordRoot(code)] + INV_MARK[chordInv(code)];
+/** Bass offset above the tonic of a chord code: its root, third or fifth depending on the inversion. */
+function bassOffset(code, minor) {
+  const root = chordRoot(code), triad = TRIADS[minor ? 'minor' : 'major'][root] ?? [root, root + 4, root + 7];
+  return pc(triad[chordInv(code)]);
+}
 
 /** Close-position upper voices (G3–G5) with the smallest total motion; a repeated chord changes position. */
 function voiceProgression(tonic, minor, degrees) {
   const triads = TRIADS[minor ? 'minor' : 'major'];
   let prev = null, prevDegree = null;
   return degrees.map((d) => {
-    const pcs = (triads[d] ?? [d, d + 4, d + 7]).map((x) => pc(tonic + x));
+    const root = chordRoot(d), inv = chordInv(d);
+    const pcs = (triads[root] ?? [root, root + 4, root + 7]).map((x) => pc(tonic + x));
+    // V⁶ already has the leading tone in the bass: double the root or the fifth instead of the leading tone.
+    const orders = root === 7 && inv === 1 ? [[pcs[0], pcs[2], pcs[0]], [pcs[2], pcs[0], pcs[2]]]
+      : [0, 1, 2].map((r) => [...pcs.slice(r), ...pcs.slice(0, r)]);
     const options = [];
-    for (let r = 0; r < 3; r++) {
-      const order = [...pcs.slice(r), ...pcs.slice(0, r)];
+    for (const order of orders) {
       for (let low = 55; low < 67; low++) {
         if (pc(low) !== order[0]) continue;
         const notes = [low];
         for (const p of order.slice(1)) { let n = notes.at(-1) + 1; while (pc(n) !== p) n++; notes.push(n); }
-        options.push(notes);
+        if (notes[2] - notes[0] <= 12) options.push(notes);
       }
     }
     const cost = (v) => prev ? v.reduce((s, n, i) => s + Math.abs(n - prev[i]), 0) + (d === prevDegree && v.join() === prev.join() ? 100 : 0)
       : Math.abs(v.reduce((s, n) => s + n, 0) / 3 - 66);
     const upper = options.sort((a, b) => cost(a) - cost(b) || a[0] - b[0])[0];
     prev = upper; prevDegree = d;
-    return { bass: 43 + pc(tonic + d - 43), upper };
+    return { bass: 43 + pc(tonic + bassOffset(d, minor) - 43), upper };
   });
 }
 
@@ -325,6 +345,7 @@ function cadenceName(degrees, minor) {
   const [a, b] = degrees.slice(-2);
   if (b === 7) return 'semicadencia (reposo en V)';
   if (a === 7 && b === 0) return `cadencia perfecta (V–${minor ? 'i' : 'I'})`;
+  if (chordRoot(a) === 7 && b === 0) return 'cadencia imperfecta (V invertido–I)';
   if (a === 5 && b === 0) return `cadencia plagal (${minor ? 'iv–i' : 'IV–I'})`;
   if (a === 7 && b === (minor ? 8 : 9)) return minor ? 'cadencia rota (V–VI)' : 'cadencia rota (V–vi)';
   return 'final abierto';
@@ -334,11 +355,14 @@ export const progressions = {
   id: 'progressions', title: 'Progresiones y cadencias', inputMode: 'sequence', listenWhole: true, hasContext: true,
   subtitle: 'Oye una progresión de acordes y toca el bajo de cada uno. Aprende a reconocer tónica, dominante, subdominante y las cadencias.',
   levels: PROG_LEVELS.map(({ items }) => ({ items })),
-  itemLabel(item) { return item >= MINOR_ITEM ? (item === MINOR_ITEM + 7 ? 'V (m)' : ROMAN.minor[pc(item - MINOR_ITEM)]) : ROMAN.major[pc(item)]; },
+  itemLabel(item) { return item >= MINOR_ITEM ? (item === MINOR_ITEM + 7 ? 'V (m)' : ROMAN.minor[pc(item - MINOR_ITEM)]) : chordLabel(item, false); },
   levelLabel(level) {
-    return ['I y V', '+ IV (subdominante)', '+ vi (relativo menor)', '+ ii (predominante)', 'Modo menor: i, iv, V, VI'][level] ?? `Nivel ${level + 1}`;
+    return ['I y V', '+ IV (subdominante)', '+ vi (relativo menor)', '+ ii (predominante)', 'Modo menor: i, iv, V, VI',
+      'Inversiones: I⁶, V⁶, ii⁶, I⁶₄'][level] ?? `Nivel ${level + 1}`;
   },
-  levelDetail: () => 'Toca la fundamental (el bajo) de cada acorde, en orden y en cualquier octava.',
+  levelDetail: (level) => PROG_LEVELS[level]?.items.some((it) => it < MINOR_ITEM && chordInv(it))
+    ? 'Toca la nota real del bajo de cada acorde (en una inversión no es la fundamental), en orden y en cualquier octava.'
+    : 'Toca la fundamental (el bajo) de cada acorde, en orden y en cualquier octava.',
   build(tonic, item, degrees, key) {
     const minor = item >= MINOR_ITEM;
     const chords = voiceProgression(tonic, minor, degrees);
@@ -347,9 +371,10 @@ export const progressions = {
   },
   templatesFor(item, level) {
     const minor = item >= MINOR_ITEM, offset = minor ? item - MINOR_ITEM : item;
-    const at = minor ? MINOR_LEVEL : Math.min(Math.max(0, level), MINOR_LEVEL - 1);
+    let at = minor ? MINOR_LEVEL : Math.min(Math.max(0, level), PROG_LEVELS.length - 1);
+    while (!minor && PROG_LEVELS[at].minor) at--; // a major item asked on the minor level uses the previous major level
     const allowed = PROG_LEVELS[at].items.map((it) => (minor ? it - MINOR_ITEM : it));
-    const pool = PROG_LEVELS.slice(minor ? MINOR_LEVEL : 0, at + 1).flatMap((l) => l.templates)
+    const pool = PROG_LEVELS.slice(0, at + 1).filter((l) => !!l.minor === minor).flatMap((l) => l.templates)
       .filter((t) => t.includes(offset) && t.every((d) => allowed.includes(d)));
     return pool.length ? pool : PROG_LEVELS.flatMap((l) => (!!l.minor === minor ? l.templates : [])).filter((t) => t.includes(offset));
   },
@@ -366,7 +391,7 @@ export const progressions = {
   },
   evaluate(q, notes) {
     const played = notes.map((n) => pc(n - q.tonic));
-    let errorPosition = q.degrees.findIndex((d, i) => played[i] !== d);
+    let errorPosition = q.degrees.findIndex((d, i) => played[i] !== bassOffset(d, q.minor));
     if (errorPosition < 0 && notes.length !== q.degrees.length) errorPosition = Math.min(notes.length, q.degrees.length);
     const offset = q.minor ? q.item - MINOR_ITEM : q.item;
     const confused = errorPosition >= 0 && errorPosition < played.length && q.degrees[errorPosition] === offset;
@@ -400,12 +425,12 @@ export const progressions = {
   },
   lessonText(q, sys) {
     const [name, text] = FUNCTION_TEXT[q.item] ?? ['', ''];
-    return `<b>${this.itemLabel(q.item)}</b> · ${name}: ${text} Escucha la progresión ${q.degrees.map((d) => ROMAN[q.minor ? 'minor' : 'major'][d]).join('–')}
+    return `<b>${this.itemLabel(q.item)}</b> · ${name}: ${text} Escucha la progresión ${this.romans(q).join('–')}
       en ${pcName(q.tonic, sys)} ${q.minor ? 'menor' : 'mayor'} y después toca el bajo de cada acorde, en orden.`;
   },
   introScript(item, ctx) { return this.correctionScript(this.lessonQuestion(item, ctx.settings)).events; },
   resolutionScript() { return []; },
-  romans(q) { return q.degrees.map((d) => ROMAN[q.minor ? 'minor' : 'major'][d]); },
+  romans(q) { return q.degrees.map((d) => chordLabel(d, q.minor)); },
   describe(q, sys) {
     return `${this.romans(q).join('–')} · ${q.targets.map((n) => pcName(n, sys)).join(' ')} · ${cadenceName(q.degrees, q.minor)}`;
   },
@@ -413,6 +438,8 @@ export const progressions = {
     const { errorPosition: i } = this.evaluate(q, notes);
     if (i < 0 || i >= notes.length) return `La progresión tiene ${q.targets.length} acordes`;
     const roman = (n) => ROMAN[q.minor ? 'minor' : 'major'][pc(n - q.tonic)];
+    // With inversions a bass note is not a root: name the expected chord, not a guess for the played note.
+    if (q.degrees.some(chordInv)) return `Acorde ${i + 1}: tocaste ${pcName(notes[i], sys)}; el bajo era ${pcName(q.targets[i], sys)} (${chordLabel(q.degrees[i], q.minor)})`;
     return `Acorde ${i + 1}: tocaste ${pcName(notes[i], sys)} (${roman(notes[i])}); era ${pcName(q.targets[i], sys)} (${roman(q.targets[i])})`;
   },
   contextText(q, sys) {

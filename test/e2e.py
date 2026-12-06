@@ -129,6 +129,15 @@ def run(url, headed=False):
             play_answer(page, q.get('targets', [q['target']]))
             wait_phase(page, 'answering')
             page.screenshot(path=OUT / f'{exercise}-question.png')
+            if exercise == 'functional':
+                # Releasing a note key while Shift is held changes e.key ("2" → "@"): the note must still stop.
+                page.evaluate('''() => { window.simCalls = []; const m = window.oido.midi, orig = m.simulate.bind(m);
+                    m.simulate = (type, data) => { window.simCalls.push([type, data.note]); return orig(type, data); }; }''')
+                page.keyboard.down('2'); page.keyboard.down('Shift'); page.keyboard.up('2'); page.keyboard.up('Shift')
+                page.wait_for_timeout(50)
+                calls = page.evaluate('window.simCalls')
+                assert calls[:1] == [['noteon', 61]] and ['noteoff', 61] in calls, calls
+                page.evaluate('() => { delete window.oido.midi.simulate; }')
             page.keyboard.press('Escape')
             assert page.evaluate('document.querySelector("#home").scrollTop') == 0
             print(exercise, 'correct + three errors + confirmation OK')

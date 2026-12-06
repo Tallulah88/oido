@@ -1377,7 +1377,7 @@ const trainer = {
         this.startPlanBlock(plan); return;
       }
       s.logged = false; s.n = 0; s.ok = 0; s.independentN = 0; s.independentOk = 0; s.answers = []; s.rts = [];
-      s.started = Date.now(); s.levelStart = this.es.level; $('#overlay').classList.add('hidden'); this.renderHead(); this.next();
+      s.started = Date.now(); s.levelStart = this.es.level; s.scopeStart = this.scope; $('#overlay').classList.add('hidden'); this.renderHead(); this.next();
     };
     this._overlayDone = more;
     $('#ov-more').onclick = more;
@@ -1491,7 +1491,7 @@ midi.addEventListener('disconnect', () => {
   else { trainer.interruptLesson(); sound.stop(); }
 });
 
-const held = new Set();
+const held = new Map(); // physical key (e.code) → note, so Shift/layout changes on release can't strand a note
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Tab' && trainer.phase === 'overlay') {
     const controls = [...$('#overlay-card').querySelectorAll('button:not(:disabled), [tabindex="0"]')];
@@ -1518,10 +1518,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) trainer.repeat(e.shiftKey); return; }
   if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
   const n = computerKeyToMidi(e.key);
-  if (n != null && !held.has(n)) { held.add(n); midi.simulate('noteon', { note: n, vel: 90 }); }
+  if (n != null && !held.has(e.code) && ![...held.values()].includes(n)) { held.set(e.code, n); midi.simulate('noteon', { note: n, vel: 90 }); }
 });
-window.addEventListener('keyup', (e) => { const n = computerKeyToMidi(e.key); if (n != null && held.delete(n)) midi.simulate('noteoff', { note: n }); });
-window.addEventListener('blur', () => { for (const n of held) midi.simulate('noteoff', { note: n }); held.clear(); });
+window.addEventListener('keyup', (e) => { const n = held.get(e.code); if (n != null) { held.delete(e.code); midi.simulate('noteoff', { note: n }); } });
+window.addEventListener('blur', () => { for (const n of held.values()) midi.simulate('noteoff', { note: n }); held.clear(); });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden || !trainer.active) return;
   if (trainer.lesson) { trainer.interruptLesson(); sound.stop(); }
@@ -1826,10 +1826,13 @@ function renderIrAnalysis(p) {
   const a = irUi.cache.get(url);
   if (!a) {
     $('#ir-plot').innerHTML = '';
-    $('#ir-summary').textContent = irUi.errors.has(url) ? `No se pudo analizar la corrección: ${irUi.errors.get(url)}.` : 'Analizando la corrección…';
-    if (!irUi.loading.has(url) && !irUi.errors.has(url)) {
-      irUi.loading.add(url);
-      irInfo(url).catch((e) => irUi.errors.set(url, e.message)).finally(() => { irUi.loading.delete(url); if (active().correction === url) renderIrAnalysis(active()); });
+    // A failure is shown, but retried on a later render after a short pause (a server blip must not stick until reload).
+    const failed = irUi.errors.get(url), retry = failed && Date.now() - failed.at > 15000;
+    $('#ir-summary').textContent = failed && !retry ? `No se pudo analizar la corrección: ${failed.message}.` : 'Analizando la corrección…';
+    if (!irUi.loading.has(url) && (!failed || retry)) {
+      irUi.loading.add(url); irUi.errors.delete(url);
+      irInfo(url).catch((e) => irUi.errors.set(url, { message: e.message, at: Date.now() }))
+        .finally(() => { irUi.loading.delete(url); if (active().correction === url) renderIrAnalysis(active()); });
     }
   } else {
     $('#ir-plot').innerHTML = irPlot(a);
@@ -1966,6 +1969,7 @@ $('#sel-preset').addEventListener('change', async (e) => {
 });
 function renderSettings() {
   const f = $('#settings-form'); const s = S();
+  window.oidoSetTheme?.(s.theme);
   $('#sel-fixedKey').innerHTML = Object.entries(TONICS).map(([k, t]) => `<option value="${k}">${pcName(t, s.notation)} mayor</option>`).join('');
   renderSoundSettings();
   for (const el of f.elements) { if (!el.name) continue; if (el.type === 'checkbox') el.checked = !!s[el.name]; else el.value = s[el.name]; }
@@ -1977,6 +1981,7 @@ $('#settings-form').addEventListener('change', async (e) => {
   s[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? +el.value : el.value;
   store.save();
   if (el.name === 'notation') renderSettings();
+  if (el.name === 'theme') window.oidoSetTheme?.(s.theme);
   if (el.name === 'midiIn') midi.prefer(s.midiIn);
   if (['midiIn', 'pedalControls'].includes(el.name)) { sound.retryNow(); await applySound(); }
   else if (el.name === 'strictLatency') { updatePills(); renderSoundSettings(); }
@@ -2140,7 +2145,8 @@ $('#btn-ir-del').onclick = async () => {
   const users = S().profiles.filter((p) => p.correction === ir.url).map((p) => `«${p.name}»`);
   if (!confirm(`¿Quitar la corrección "${ir.name}"? Dejará de aplicarse en ${users.join(', ')}.`)) return;
   try {
-    const r = await fetch(`/api/ir?name=${encodeURIComponent(ir.name)}`, { method: 'DELETE' });
+    // The stored file name (already URL-encoded in ir.url), not the display name, which drops ".wav".
+    const r = await fetch(`/api/ir?file=${ir.url.split('/')[1]}`, { method: 'DELETE' });
     const j = await r.json(); if (!r.ok) throw new Error(j.error);
     sound.irs = j;
     irUi.cache.delete(ir.url); irUi.errors.delete(ir.url);
@@ -2185,6 +2191,7 @@ async function recoverSound() {
 }
 async function boot() {
   await store.load();
+  window.oidoSetTheme?.(S().theme);
   let heartbeatActive = false;
   const heartbeat = async () => {
     if (heartbeatActive) return;

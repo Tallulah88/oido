@@ -336,6 +336,13 @@ async function detectOutput(raw) {
 }
 async function handleIr(req, res, url) {
   if (req.method === 'GET') return send(res, 200, listIr());
+  if (req.method === 'DELETE' && url.searchParams.has('file')) {
+    // Exact stored file name: a display name like "sala.wav" must never resolve to a different file.
+    const stored = url.searchParams.get('file');
+    if (!fs.readdirSync(USER_IR).includes(stored) || !/\.wav$/i.test(stored)) return send(res, 404, { error: 'La corrección ya no existe' });
+    fs.unlinkSync(path.join(USER_IR, stored)); log('IR removed', stored);
+    return send(res, 200, listIr());
+  }
   const name = irName(url.searchParams.get('name'));
   if (name === '.wav') return send(res, 400, { error: 'nombre vacío' });
   const file = path.join(USER_IR, name);

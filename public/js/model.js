@@ -6,7 +6,7 @@ const PROGRESS_VERSION = 6;
 export const PROGRESS_LIMIT = 4_000_000;
 
 export const DEFAULTS = {
-  notation: 'es',
+  notation: 'es', theme: 'system',
   keyMode: 'fixed', fixedKey: 'C', keyChangeEvery: 8, contextMode: 'always',
   range: 'narrow', sessionLength: 20, wash: false, autoNext: true,
   profiles: [normalizeProfile({})], profile: 'main', // named audio output profiles and the active one
@@ -78,7 +78,7 @@ export function normalizeProgress(raw) {
   const s = { ...DEFAULTS, ...(object(raw.settings) ? raw.settings : {}) };
   Object.assign(s, migrateAudio(raw.settings));
   const enums = {
-    notation: ['es', 'en'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
+    notation: ['es', 'en'], theme: ['system', 'light', 'dark'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
     readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'], readingMode: ['study', 'tempo'],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
