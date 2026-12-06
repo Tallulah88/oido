@@ -121,7 +121,7 @@ def check_asio_rate(url, headed):
         elif op == 'detect':
             prof = route.request.post_data_json['profile']
             if prof['api'] == 'asio':
-                assert prof['device'] == asio and prof['rate'] == 48000 and prof['correction'] == 'ir/clp825.wav'
+                assert prof['device'] == asio and prof['rate'] in (44100, 48000) and prof['correction'] == 'ir/clp825.wav'
                 best = {'api': 'asio', 'device': asio, 'rate': 44100, 'block': 64, 'exclusive': False, 'ok': True, 'reportedLatencyMs': 10}
                 failed = {**best, 'rate': 48000, 'ok': False, 'error': unsupported}
                 return route.fulfill(json={'results': [failed, best], 'best': best})
@@ -143,9 +143,11 @@ def check_asio_rate(url, headed):
         page.select_option('#sel-ir', 'ir/clp825.wav')
         page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.correction')
         page.select_option('#sel-rate', '48000')
-        page.wait_for_function("() => document.querySelector('#sound-notice').textContent.includes('PortAudio -9997')")
-        assert page.evaluate('oido.sound.current === null')
-        assert 'Sonido no disponible' in page.inner_text('#pill-sound')
+        # A hand-picked rate the driver refuses goes back to the one that was playing, with an explanation.
+        page.wait_for_function("() => document.querySelector('#sound-notice').textContent.includes('no admite 48 kHz') && !oido.sound.switching && oido.sound.current === oido.sound.direct")
+        assert ('Test piano ASIO', 48000, 'ir/clp825.wav') in rates and rates[-1] == (asio, 44100, 'ir/clp825.wav'), rates
+        assert page.input_value('#sel-rate') == '44100'
+        assert page.evaluate('oido.sound.direct.info.info.effective.correction')
         page.click('#btn-detect')
         page.wait_for_function('() => !oido.sound.detecting && oido.sound.current === oido.sound.direct')
         assert page.input_value('#sel-route') == f'asio::{asio}'

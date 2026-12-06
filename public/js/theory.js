@@ -29,6 +29,16 @@ export function cadence(t) {
   ];
 }
 
+/** Minor-key cadence i–iv–V–i (harmonic minor: major dominant with the raised leading tone). */
+export function minorCadence(t) {
+  return [
+    [t - 12, t, t + 3, t + 7],      // i
+    [t - 19, t, t + 5, t + 8],      // iv
+    [t - 17, t - 1, t + 2, t + 7],  // V
+    [t - 12, t, t + 3, t + 7],      // i
+  ];
+}
+
 /**
  * Melodic resolution of `target` to the nearest tonic (functional ear training, à la Benbassat):
  * degrees 1..5 (offsets 0..7) step down to the tonic below/at, 6..7 (offsets 8..11) step up.

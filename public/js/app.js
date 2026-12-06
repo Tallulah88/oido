@@ -409,7 +409,7 @@ function renderHome() {
     const due = piece ? 0 : dueItems(es, items, scope).length;
     const hasPieces = ex.levels.some((l) => l.piece) && ex.id !== 'apply';
     return `<div class="card" id="card-${ex.id}">
-      <span class="tag">${i === 0 ? 'Recomendado para empezar' : ex.id === 'absolute' ? 'Memoria de notas · opcional' : ex.id === 'reading' ? 'Lectura a primera vista' : ex.id === 'rhythm' ? 'Pulso y ritmo' : ex.id === 'apply' ? 'Piezas · une las habilidades' : 'Oído y teclado'}</span>
+      <span class="tag">${i === 0 ? 'Recomendado para empezar' : ex.id === 'absolute' ? 'Memoria de notas · opcional' : ex.id === 'reading' ? 'Lectura a primera vista' : ex.id === 'rhythm' ? 'Pulso y ritmo' : ex.id === 'apply' ? 'Piezas · une las habilidades' : ex.id === 'progressions' ? 'Armonía · funciones y cadencias' : 'Oído y teclado'}</span>
       <h2>${ex.title}</h2>
       <p>${ex.subtitle}</p>
       ${cardSetup(ex, es, sys)}
@@ -584,7 +584,7 @@ const trainer = {
     $('#btn-repeat').firstChild.textContent = this.pieceLevel ? (this.q?.apply && this.q.step < 2 ? '↻ Oír el motivo ' : '♫ Escuchar modelo ')
       : id === 'reading' ? '♫ Pista sonora '
       : this.ex.inputMode === 'rhythm' ? this.settings.rhythmMode === 'read' ? '↻ Repetir entrada ' : '↻ Repetir modelo '
-        : this.ex.inputMode === 'sequence' ? '↻ Repetir frase '
+        : id === 'progressions' ? '↻ Repetir acordes ' : this.ex.inputMode === 'sequence' ? '↻ Repetir frase '
       : this.ex.inputMode === 'chord' ? '↻ Repetir acorde ' : id === 'intervals' ? '↻ Repetir intervalo ' : '↻ Repetir nota ';
     $('#btn-reveal').firstChild.textContent = this.pieceLevel ? (this.take ? '✓ Terminar ' : '→ Seguir ') : '? No lo sé ';
   },
@@ -665,6 +665,7 @@ const trainer = {
   },
   confirmPrompt() {
     return this.ex.inputMode === 'rhythm' ? 'Cuenta y reproduce el patrón (o Enter para seguir)'
+      : this.ex.id === 'progressions' ? 'Toca de nuevo el bajo de cada acorde (o Enter para seguir)'
       : this.ex.inputMode === 'sequence' ? 'Reproduce toda la frase (o Enter para seguir)' : 'Toca la respuesta para fijarla (o Enter para seguir)';
   },
 
@@ -1555,6 +1556,10 @@ function scopeLabel(scope, sys) {
     const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `${pcName(TONICS[b], sys)} mayor`;
     return `${key} · ${d === 'always' ? 'cadencia siempre' : 'cadencia al cambiar'} · ${range(e)} · ${octave(f)}`;
   }
+  if (id === 'progressions' && (a === 'random' || Object.hasOwn(TONICS, b)) && d) {
+    const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `tónica ${pcName(TONICS[b], sys)}`;
+    return `${key} · ${d === 'always' ? 'cadencia siempre' : 'cadencia al cambiar'}`;
+  }
   if (id === 'intervals') return { ascending: 'ascendentes', descending: 'descendentes', harmonic: 'simultáneos' }[a] || scope;
   if (id === 'chords' && b) return `${a === 'mixed' ? 'inversiones variadas' : 'posición fundamental'} · ${b === 'true' ? 'mismo bajo' : 'bajo libre'}`;
   if (id === 'melodies' && /^[0-2]$/.test(a)) return `frases de ${Number(a) + 3} notas`;
@@ -1617,13 +1622,13 @@ function renderStats() {
       const rt = ex.id === 'rhythm' ? NaN : median(st?.rt ?? []);
       return `<div class="row ${active.includes(it) ? '' : 'locked'}"><b>${ex.itemLabel(it, sys)}</b><div class="bar"><div style="width:${sh.acc * 100}%"></div></div><span class="muted small">${st?.n ? `${sh.text}${Number.isFinite(rt) ? ` · ${(rt / 1000).toFixed(1)} s` : ''} · ${st.independentN ?? 0} sin ayuda` : '—'}</span></div>`;
     }).join('') + '</div>';
-    if (['melodies', 'reading'].includes(ex.id)) {
+    if (['melodies', 'reading', 'progressions'].includes(ex.id)) {
       const positions = {};
       for (const t of es.trials ?? []) if (!t.assisted && !t.ok && t.scope === practiceScope(ex.id, S(), es.level) && t.errorPosition != null) {
         positions[t.errorPosition + 1] = (positions[t.errorPosition + 1] ?? 0) + 1;
       }
       if (Object.keys(positions).length) html += `<p class="muted small">Primer error de las frases en este nivel: ${Object.entries(positions)
-        .sort((a, b) => b[1] - a[1]).map(([position, n]) => `nota ${position} ×${n}`).join(' · ')}. Practica las distancias de ese punto, no solo la frase completa.</p>`;
+        .sort((a, b) => b[1] - a[1]).map(([position, n]) => `${ex.id === 'progressions' ? 'acorde' : 'nota'} ${position} ×${n}`).join(' · ')}. Practica las distancias de ese punto, no solo la frase completa.</p>`;
     }
     if (ex.id === 'rhythm') {
       const timed = es.trials.filter((t) => t.scope === scope && !t.assisted && t.timing);
@@ -1878,20 +1883,23 @@ async function alignRate(p) {
   return previous;
 }
 /** After applying a profile whose rate was aligned: if the output refused it, go back to the rate that worked. */
-async function settleAlignedRate(p, previous) {
+async function settleAlignedRate(p, previous, manual = false) {
   if (previous == null) return;
   const now = active();
   if (now.id !== p.id || now.rate !== p.rate || now.correction !== p.correction) return;
   const kHz = (r) => `${(r / 1000).toLocaleString('es')} kHz`;
   if (sound.current === sound.direct && sound.profileId === p.id) {
-    irUi.note = `Frecuencia de muestreo cambiada a ${kHz(p.rate)}, la de la corrección, para aplicarla sin remuestrear.`;
+    if (!manual) irUi.note = `Frecuencia de muestreo cambiada a ${kHz(p.rate)}, la de la corrección, para aplicarla sin remuestrear.`;
     renderSoundSettings();
     return;
   }
   setProfile({ ...now, rate: previous }); store.save();
   sound.retryNow();
   await applySound();
-  irUi.note = `La salida no admitió ${kHz(p.rate)} (la frecuencia de la corrección): se mantiene ${kHz(previous)} y la corrección se remuestrea.`;
+  if (manual) {
+    if (sound.current === sound.direct) notice('#sound-notice', `El controlador de «${now.device}» no admite ${kHz(p.rate)}: se ha vuelto a ${kHz(previous)}, la última frecuencia que funcionó.`);
+    renderSoundSettings();
+  } else irUi.note = `La salida no admitió ${kHz(p.rate)} (la frecuencia de la corrección): se mantiene ${kHz(previous)} y la corrección se remuestrea.`;
 }
 
 // Pianoteq timbre. Only the standalone application can switch and verify presets (getInfo reports name, bank and
@@ -2020,13 +2028,15 @@ $('#audio-profile').addEventListener('change', async (e) => {
   else if (key === 'monitor') p.monitor = e.target.checked;
   else p[key] = e.target.value;
   if (key === 'correction') irUi.note = '';
-  const previousRate = key === 'correction' ? await alignRate(p) : null;
+  // A rate typed by hand that the driver refuses (PortAudio -9997) goes back to the rate that was playing.
+  const workingRate = key === 'rate' && p.rate !== active().rate && sound.current === sound.direct && sound.profileId === p.id ? active().rate : null;
+  const previousRate = key === 'correction' ? await alignRate(p) : workingRate;
   if (['route', 'rate', 'block', 'correction', 'engine'].includes(key) && sound.detection?.profileId === p.id) sound.detection = null;
   setProfile(p);
   store.save();
   sound.retryNow();
   await applySound();
-  await settleAlignedRate(p, previousRate);
+  await settleAlignedRate(p, previousRate, key === 'rate');
   renderSoundSettings();
 });
 /** Switch silently; the explicit audio check is the only automatic test phrase. */

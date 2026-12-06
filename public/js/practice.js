@@ -7,6 +7,7 @@ export function practiceScope(id, settings, level = 0) {
     s.keyMode === 'random' ? s.keyChangeEvery : '-', s.contextMode, s.range, s.exactOctave]
     : id === 'intervals' ? [s.intervalMode]
     : id === 'chords' ? [s.inversions, !!s.exactInversion]
+    : id === 'progressions' ? [s.keyMode, s.keyMode === 'fixed' ? s.fixedKey : '*', s.keyMode === 'random' ? s.keyChangeEvery : '-', s.contextMode]
     : id === 'melodies' ? [level]
     : id === 'reading' ? [s.readingClef, ...(EXERCISES.reading.levels[level]?.piece && s.readingMode === 'study' ? ['study'] : [])]
     : id === 'rhythm' ? [s.rhythmMode, s.rhythmBpm]
@@ -31,7 +32,7 @@ export function dueItems(state, items, scope, now = Date.now()) {
 
 /** Small blocks avoid switching tasks on every note or turning a recommendation into a compulsory curriculum. */
 export function practicePlan(data, now = Date.now()) {
-  const ids = ['functional', 'intervals', 'chords', 'melodies', 'reading', 'rhythm'];
+  const ids = ['functional', 'intervals', 'chords', 'progressions', 'melodies', 'reading', 'rhythm'];
   const candidate = (id, level) => {
     const state = data.exercises[id], items = practiceItems(EXERCISES[id], data.settings, level);
     const scope = practiceScope(id, data.settings, level);
@@ -48,7 +49,7 @@ export function practicePlan(data, now = Date.now()) {
   const first = review?.id ?? 'functional';
   const weak = candidates.filter((c) => c.id !== first && c.known && c.accuracy < 0.8).sort((a, b) => a.accuracy - b.accuracy || a.last - b.last)[0];
   const second = weak?.id ?? (first === 'reading' ? 'intervals' : 'reading');
-  const rotation = ['melodies', 'rhythm', 'intervals', 'chords', 'reading', 'functional'];
+  const rotation = ['melodies', 'rhythm', 'intervals', 'chords', 'progressions', 'reading', 'functional'];
   const third = candidates.filter((c) => ![first, second].includes(c.id))
     .sort((a, b) => a.last - b.last || rotation.indexOf(a.id) - rotation.indexOf(b.id))[0].id;
   return [first, second, third].map((id, i) => {
@@ -56,6 +57,7 @@ export function practicePlan(data, now = Date.now()) {
       reason: 'Recuperar lo aprendido antes de estudiar' };
     return { id, count: 6, review: false,
       reason: i === 1 && weak ? 'Trabajar una dificultad reciente' : id === 'melodies' ? 'Llevar el oído a frases musicales'
+        : id === 'progressions' ? 'Oír la función de cada acorde y las cadencias'
         : id === 'reading' ? 'Conectar partitura y teclado' : id === 'rhythm' ? 'Conservar el pulso y las subdivisiones' : 'Recuperar una habilidad menos reciente' };
   });
 }

@@ -101,7 +101,7 @@ def run(url, headed=False):
         assert page.evaluate('window.cardsBeforeAudio')
         print('Input discovery:', page.inner_text('#pill-midi'), '| audio:', page.inner_text('#pill-sound'))
         page.screenshot(path=OUT / 'home.png')
-        assert page.locator('[data-start]').count() == 8
+        assert page.locator('[data-start]').count() == 9
         page.evaluate('oido.store.data.settings.rhythmBpm = 160')
         page.evaluate('document.querySelector("#home").scrollTop = 200')
         assert page.evaluate('document.querySelector("#home").scrollTop') > 0
@@ -187,6 +187,40 @@ def run(url, headed=False):
         assert page.evaluate('window.oido.trainer.q.responseNotes.length') == 0
         page.keyboard.press('Escape')
         print('melodies: whole listening, ordered phrase, precise error and pause cancellation OK')
+
+        # Harmony: interactive lesson, the bass line in another octave, a named error and the bass-line correction.
+        page.click('[data-start="progressions"]')
+        wait_phase(page, 'overlay')
+        assert 'tónica' in page.inner_text('#overlay')
+        page.wait_for_function('() => Number.isFinite(oido.trainer.lesson?.readyAt)')
+        for note in page.evaluate('oido.trainer.lesson.targets'):
+            page.locator(f'#ov-kb .key[data-note="{note}"] rect').click()
+        assert '✓' in page.inner_text('#ov-check')
+        introductions(page)
+        assert 'Tonalidad:' in page.inner_text('#p-context')
+        q = page.evaluate('window.oido.trainer.q')
+        for note in q['targets']:
+            play_answer(page, [note + 12])
+        assert 'ok' in page.get_attribute('#p-feedback', 'class')
+        assert 'cadencia' in page.inner_text('#p-feedback') or 'final abierto' in page.inner_text('#p-feedback')
+        wait_phase(page, 'answering')
+        q = page.evaluate('window.oido.trainer.q')
+        wrong = q['targets'].copy(); wrong[-1] += 2
+        for attempt in range(3):
+            for note in wrong:
+                play_answer(page, [note])
+            if attempt == 0:
+                assert f'Acorde {len(wrong)}:' in page.inner_text('#p-feedback'), page.inner_text('#p-feedback')
+            wait_phase(page, 'confirm' if attempt == 2 else 'answering', timeout=30)
+        assert page.inner_text('#p-feedback').startswith('Era ')
+        assert page.locator('#kb .key.target').count() >= len(set(q['targets']))
+        for note in q['targets']:
+            play_answer(page, [note])
+        wait_phase(page, 'answering', timeout=30)
+        assert page.evaluate('[oido.trainer.session.n, oido.trainer.session.ok]') == [2, 1]
+        page.screenshot(path=OUT / 'progressions-question.png')
+        page.keyboard.press('Escape')
+        print('progressions: lesson, bass line in any octave, named chord error and reveal OK')
 
         # Actual engraved notation and interactive teaching, not an auditory hint in reading assessment.
         page.select_option('[data-practice-setting="readingClef"]', 'bass')
