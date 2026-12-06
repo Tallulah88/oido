@@ -106,6 +106,12 @@
                   <span class="setting-controls"><select data-prof="correction" id="sel-ir"></select>
                   <button type="button" id="btn-ir-add">Añadir…</button>
                   <button type="button" id="btn-ir-del" title="Quitar esta corrección de la lista" aria-label="Quitar corrección">✕</button></span></div>
+                <div class="ir-analysis" id="ir-analysis" hidden>
+                  <svg id="ir-plot" class="ir-plot" viewBox="0 0 600 190" role="img" aria-labelledby="ir-plot-title"><title id="ir-plot-title">Respuesta de la corrección</title></svg>
+                  <p class="muted small" id="ir-summary"></p>
+                  <div class="setting-controls"><button type="button" id="btn-ir-ab" aria-pressed="false" aria-keyshortcuts="B" title="Quita la corrección al instante, sin reabrir el audio, para compararla de oído (atajo: tecla B en Ajustes). Se reactiva sola al salir de Ajustes.">Comparar sin corrección (A/B)</button>
+                  <span class="muted small" id="ir-ab-state" role="status"></span></div>
+                </div>
                 <input type="file" id="file-ir" accept=".wav,audio/wav" hidden>
                 <div class="setting-row"><label for="rng-gain">Ganancia de salida</label>
                   <span class="setting-controls"><input type="range" data-prof="gainDb" id="rng-gain" min="-40" max="12" step="0.5"> <output id="gain-value" for="rng-gain"></output></span></div>

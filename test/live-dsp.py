@@ -224,6 +224,62 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(host.clipped_samples, overloaded * 2 + 128)  # …and every sample is counted
         self.assertEqual(host.error, None)
 
+    def test_correction_bypass_crossfades_without_reopening_and_keeps_the_convolver_running(self):
+        spec = importlib.util.spec_from_file_location("live_host", ROOT / "tools" / "live-host.py")
+        live_host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(live_host)
+
+        class Plugin:
+            def __call__(self, messages, duration, sample_rate, buffer_size, reset):
+                return np.full((2, buffer_size), 0.5, dtype=np.float32)
+
+        class HalfConvolver:
+            calls = 0
+
+            def process(self, audio):
+                HalfConvolver.calls += 1
+                return audio * 0.5
+
+        host = live_host.Host.__new__(live_host.Host)
+        host.core, host.np = core, np
+        host.sd = SimpleNamespace(CallbackAbort=RuntimeError)
+        host.plugin, host.convolver, host.native, host.error = Plugin(), HalfConvolver(), None, None
+        host.rate, host.timeline = core.RATE, core.Timeline(core.RATE)
+        host.commands = live_host.queue.Queue()
+        host.config, host.muted = {"gain": 1.0}, False
+        host.gain = host.target_gain = 1.0
+        host.target_bypass, host.bypass_mix = False, 0.0
+        host.ceiling = 1.0
+        host.measurements = {k: [] for k in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs", "dacLeadMs")}
+        host.frames_seen, host.flags = live_host.collections.Counter(), live_host.collections.Counter()
+        host.first_callback = host.last_callback = None
+        host.callbacks = host.output_underflows = host.deadline_exceeded = host.clipped_samples = host.last_frames = 0
+        host.maximum_callback_ms = host.raw_peak = host.corrected_peak = host.output_peak = host.last_peak = 0.0
+        host.stream = SimpleNamespace(active=True)
+        timing = SimpleNamespace(outputBufferDacTime=0, currentTime=0)
+        out = np.zeros((64, 2), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            host.submit("bypass", {"bypass": 1})
+        host.callback(out, 64, timing, None)
+        np.testing.assert_allclose(out, 0.25)
+        done = live_host.threading.Event()
+        host.commands.put({"op": "bypass", "bypass": True, "request": {}, "done": done})
+        fade = []
+        for _ in range(12):  # 10 ms at 44.1 kHz ≈ 7 blocks of 64
+            host.callback(out, 64, timing, None)
+            fade.extend(out[:, 0].tolist())
+        self.assertTrue(done.is_set())
+        self.assertAlmostEqual(fade[0], 0.25)  # starts at the corrected level: no step
+        self.assertTrue(np.all(np.diff(fade) >= -1e-7))
+        self.assertAlmostEqual(fade[-1], 0.5)  # ends at the uncorrected level
+        self.assertGreater(sum(1 for v in fade if 0.25 < v < 0.5), 64)  # spread over more than one block
+        self.assertEqual(HalfConvolver.calls, 13)  # the convolution kept running while bypassed
+        host.commands.put({"op": "bypass", "bypass": False, "request": {}, "done": live_host.threading.Event()})
+        for _ in range(12):
+            host.callback(out, 64, timing, None)
+        np.testing.assert_allclose(out, 0.25)
+        self.assertEqual(host.error, None)
+
     def test_rejects_unbalanced_notes(self):
         with self.assertRaises(ValueError):
             core.Timeline().play([{"atMs": 0, "bytes": [0x90, 60, 72]}])

@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True
 BLOCKS = (0, 32, 64, 128, 256, 512)
 APIS = {"asio": "ASIO", "wasapi": "Windows WASAPI"}
 MAX_GAIN = 4.0  # +12 dB
+BYPASS_FADE_S = 0.01  # A/B crossfade between corrected and uncorrected sound
 
 
 def emit(value):
@@ -285,6 +286,7 @@ class Host:
         self.render_started = time.perf_counter()
         self.cpu_started = time.process_time()
         self.gain = self.target_gain = float(gain)
+        self.target_bypass, self.bypass_mix = False, 0.0
         self.ceiling = ceiling
         try:
             self.stream = self.sd.OutputStream(
@@ -319,6 +321,12 @@ class Host:
             command["prepared"] = self.timeline.prepare(request.get("events"), self.rate)
         if op == "gain":
             command["gain"] = float(check_gain(request.get("gain")))
+        if op == "bypass":
+            if type(request.get("bypass")) is not bool:
+                raise ValueError("bypass must be a boolean")
+            if self.convolver is None:
+                raise ValueError("No correction to bypass")
+            command["bypass"] = request["bypass"]
         if op == "midi":
             messages = request.get("messages", [request.get("bytes")])
             if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
@@ -402,6 +410,8 @@ class Host:
                     elif op == "gain":
                         self.target_gain = command["gain"]
                         self.config["gain"] = command["gain"]
+                    elif op == "bypass":
+                        self.target_bypass = command["bypass"]
                     elif op == "stop":
                         self.timeline.stop()
                     elif op == "panic":
@@ -436,7 +446,19 @@ class Host:
             if self.muted:
                 audio.fill(0)
             if self.convolver:
+                # The convolver always runs, so its state stays continuous across an A/B comparison.
+                target = 1.0 if self.target_bypass else 0.0
+                dry = audio.copy() if (self.bypass_mix or target) else None
                 audio = self.convolver.process(audio)
+                if self.bypass_mix != target:
+                    # ~10 ms linear crossfade between corrected and uncorrected sound, whatever the block size.
+                    step = frames / (self.rate * BYPASS_FADE_S)
+                    end = min(target, self.bypass_mix + step) if target > self.bypass_mix else max(target, self.bypass_mix - step)
+                    to_dry = self.np.linspace(self.bypass_mix, end, frames, endpoint=False, dtype=audio.dtype)
+                    audio = audio * (1 - to_dry) + dry * to_dry
+                    self.bypass_mix = end
+                elif target:
+                    audio = dry
             t2 = time.perf_counter()
             self.corrected_peak = max(self.corrected_peak, float(self.np.max(self.np.abs(audio))))
             if self.target_gain != self.gain:
@@ -484,6 +506,7 @@ class Host:
                           "block": block, "blockMs": block / self.rate * 1000 if block else None,
                           "reportedOutputLatencyMs": self.config["reportedOutputLatencyMs"],
                           "correction": bool(self.convolver)},
+            "correctionBypassed": bool(self.convolver) and self.target_bypass,
             "midiInput": self.native.facts() if self.native else {"native": False},
             "httpMidiDropped": dict(self.http_dropped),
             "wallSeconds": elapsed, "processCpuPercentOfOneCore":
@@ -603,7 +626,7 @@ def main():
                     host.close_stream()
                     host.config = None
                     result = {"configured": False}
-                elif op in ("midi", "play", "stop", "panic", "gain"):
+                elif op in ("midi", "play", "stop", "panic", "gain", "bypass"):
                     result = host.submit(op, request)
                 elif op == "quit":
                     host.close()

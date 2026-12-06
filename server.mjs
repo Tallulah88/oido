@@ -482,6 +482,11 @@ const server = http.createServer(async (req, res) => {
       });
       return send(res, 200, result);
     }
+    if (url.pathname === '/api/live/bypass' && req.method === 'POST') {
+      const { bypass, configurationId } = await readJson(req);
+      if (typeof bypass !== 'boolean') invalid('Comparación A/B inválida');
+      return send(res, 200, await routeChange(async () => (liveRequested ? live.setBypass(bypass, configurationId) : { applied: false })));
+    }
     if (url.pathname.startsWith('/api/live/') && req.method === 'POST') {
       const op = url.pathname.slice('/api/live/'.length);
       try {

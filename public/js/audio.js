@@ -60,9 +60,24 @@ export class SampleEngine {
       conv.buffer = buf;
     }
     this.master.disconnect();
-    this.conv?.disconnect();
-    if (conv) this.master.connect(conv).connect(this.pre); else this.master.connect(this.pre);
+    this.conv?.disconnect(); this.wet?.disconnect(); this.dry?.disconnect();
+    this.wet = this.dry = null;
+    if (conv) {
+      // Parallel dry path, silent unless the correction is bypassed for an A/B comparison.
+      this.wet = this.ctx.createGain(); this.dry = this.ctx.createGain(); this.dry.gain.value = 0;
+      this.master.connect(conv).connect(this.wet).connect(this.pre);
+      this.master.connect(this.dry).connect(this.pre);
+    } else this.master.connect(this.pre);
     this.conv = conv; this.correction = url || '';
+  }
+
+  /** A/B: crossfade (≈10 ms) between the corrected and the uncorrected sound, without touching the routing. */
+  setBypass(bypass) {
+    if (!this.conv) return { applied: false };
+    const t = this.ctx.currentTime;
+    this.wet.gain.setTargetAtTime(bypass ? 0 : 1, t, 0.004);
+    this.dry.gain.setTargetAtTime(bypass ? 1 : 0, t, 0.004);
+    return { applied: true };
   }
 
   /** Route to a specific audio output (deviceId from enumerateDevices); '' = system default. */
@@ -323,6 +338,8 @@ export class LiveEngine extends PianoteqEngine {
   }
   /** Changes the output gain of the running stream (one-block ramp in the host; no reopening, no click). */
   setGain(gainDb) { return this.request(this.base + '/gain', { gainDb, configurationId: this.info.configurationId }); }
+  /** A/B comparison: plays the instrument without its correction (one-block crossfade in the host, no reopening). */
+  setBypass(bypass) { return this.request(this.base + '/bypass', { bypass, configurationId: this.info.configurationId }); }
   async devices() {
     const r = await fetch(this.base + '/devices', { signal: AbortSignal.timeout(65000) });
     const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);

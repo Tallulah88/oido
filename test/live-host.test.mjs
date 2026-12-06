@@ -15,7 +15,11 @@ setTimeout(() => emit({ event: 'ready', noNativeMidiInput: true, midiInputsOpen:
 const input = readline.createInterface({ input: process.stdin });
 input.on('line', (line) => {
   const { id, op, ...fields } = JSON.parse(line);
-  if (op === 'configure') { status.configured = status.active = true; status.config = fields; }
+  if (op === 'configure') {
+    status.configured = status.active = true; status.config = fields;
+    status.effective = { correction: Boolean(fields.ir) }; status.correctionBypassed = false;
+  }
+  if (op === 'bypass') { status.correctionBypassed = fields.bypass; status.bypassRequests = (status.bypassRequests ?? 0) + 1; }
   if (op === 'midi') {
     status.midiMessages += fields.messages.length;
     status.first ??= fields.messages[0]; status.last = fields.messages.at(-1);
@@ -83,6 +87,25 @@ test('stale or unscoped gain updates cannot affect a new profile, even when it r
     assert.equal(JSON.parse(host.configKey).gain, 0.2);
     await host.deactivate();
     assert.equal((await host.setGain(1, second.configurationId)).applied, false);
+  } finally { await host.close(); }
+});
+
+test('A/B bypass only acts on the current corrected stream and a reapplied profile always sounds corrected again', async () => {
+  const host = fake();
+  try {
+    const plain = await host.configure({ label: 'Plain', gain: 0.5 });
+    assert.equal((await host.setBypass(true, plain.configurationId)).applied, false); // nothing to bypass
+    const config = { label: 'Room', gain: 0.5, ir: 'room.wav' };
+    const first = await host.configure(config);
+    assert.equal((await host.setBypass(true)).applied, false);
+    assert.equal((await host.setBypass(true, plain.configurationId)).applied, false);
+    assert.equal((await host.setBypass(true, first.configurationId)).applied, true);
+    assert.equal((await host.status()).info.correctionBypassed, true);
+    const again = await host.configure(config); // same stream reused
+    assert.equal(again.info.correctionBypassed, false);
+    assert.equal((await host.setBypass(false, first.configurationId)).applied, false);
+    await host.deactivate();
+    assert.equal((await host.setBypass(true, again.configurationId)).applied, false);
   } finally { await host.close(); }
 });
 

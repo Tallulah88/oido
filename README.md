@@ -108,7 +108,13 @@ La ganancia se aplica **después** de la corrección y antes de la salida, sin t
 
 El directo utiliza un estado completo de Pianoteq verificado y privado, independiente del preset predeterminado. **Mientras está activo, protege contra escritura las preferencias originales de Pianoteq.** Elige un perfil de muestras antes de abrir/editar otra instancia de Pianoteq o Cantabile; no se cierran programas ajenos. Al cambiar de perfil se cierra primero el motor propio anterior, sin sumar dos rutas. Cambiar solo la ganancia no reabre el audio.
 
-El directo conserva la IR completa y adapta su frecuencia cuando la salida lo exige. Para aplicar el filtro a su frecuencia original, elige una salida que funcione a esa frecuencia. El diagnóstico indica la frecuencia de origen y si hubo remuestreo. Ante un fallo del host se aplican las reglas de sustitución de sonido descritas abajo. Empieza con volumen físico bajo al probar un dispositivo nuevo.
+El directo conserva la IR completa y adapta su frecuencia cuando la salida lo exige. Al elegir o subir una corrección en una salida cuya frecuencia decide Oído (ASIO o WASAPI exclusivo), el perfil pasa a la **frecuencia de la propia IR** (p. ej. 44,1 kHz) para aplicarla sin remuestrear; si la salida no la admite, se vuelve a la frecuencia que funcionaba y se avisa (la IR se remuestrea con precisión). En WASAPI compartido manda la frecuencia del mezclador de Windows: si no coincide, el análisis lo indica. El diagnóstico muestra la frecuencia de origen y si hubo remuestreo. Ante un fallo del host se aplican las reglas de sustitución de sonido descritas abajo. Empieza con volumen físico bajo al probar un dispositivo nuevo.
+
+### Ver y comparar la corrección
+
+Debajo de la corrección elegida, Ajustes dibuja **cuántos decibelios suma o resta en cada frecuencia**, con los Do marcados, y resume el cambio en la fundamental de cada Do, su frecuencia de muestreo y avisos útiles: realces de 6 dB o más (típicos de variantes «bass boost», que son un realce deliberado y no solo una corrección de sala), frecuencia distinta de la salida, IR mono o con un pico retrasado. El análisis lee el WAV tal cual, en el navegador.
+
+**Comparar sin corrección (A/B)** (o la tecla **B** en Ajustes) quita la corrección al instante, sin reabrir el audio ni cambiar el perfil, con un fundido de unos milisegundos; se vuelve a aplicar al pulsar otra vez o al salir de Ajustes. Toca la misma nota grave en las dos posiciones para juzgarla de oído. Oído solo corrige lo que sale por su salida: si el piano también suena con su propio motor (*Local Control* en On), ese sonido llega sin corregir y se suma.
 
 Si la salida es el propio piano digital y activas la monitorización, configura *Local Control Off* en el piano para no oír dos instrumentos; Oído no cambia ese ajuste automáticamente.
 
@@ -152,7 +158,7 @@ En esos 120 s no hubo underruns notificados ni excesos del presupuesto de bloque
 
 ## Desarrollo y mantenimiento
 
-Requisitos de ejecución: Windows, Node.js ≥18, Edge y los recursos locales existentes. No hay compilación ni dependencias npm. Pianoteq es opcional para los ejercicios, aunque necesario para el sonido modelado. El directo corregido usa Python 3.12 y el entorno **ya instalado** `tools\live-env`, con versiones fijadas en `tools\live-requirements.txt`; no se actualizan automáticamente.
+Requisitos de ejecución: Windows, Node.js ≥18, Edge y los recursos locales existentes. No hay compilación ni dependencias npm. Pianoteq es opcional para los ejercicios, aunque necesario para el sonido modelado. El directo corregido usa Python 3.12 y el entorno **ya instalado** `tools\live-env`, con versiones fijadas en `tools\live-requirements.txt`; no se actualizan automáticamente (si el diagnóstico dice que falta `python-rtmidi`, instala los requisitos como se indica abajo).
 
 ```powershell
 Set-Location C:\Copilot\oido
@@ -199,7 +205,7 @@ tools\live-env\Scripts\python.exe test\live-integration.py --seconds 120
 
 El último comando usa progreso temporal y conserva el real. Si el piano no está disponible, no acredita USB; `--allow-missing-piano` solo permite comprobar el rechazo y la recuperación sin presentar esa prueba como salida exitosa. Puedes usar `--output test\out\mi-medición.json` para preservar un informe previo.
 
-Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env` y `tools\live-env\Scripts\python.exe -m pip install -r tools\live-requirements.txt`. El estado Warm privado está en `%LOCALAPPDATA%\Oido\runtime\live-warm`; no se incluye en Git porque puede contener licencias. Si falta o se actualiza Pianoteq, consulta [`tools/live-README.md`](tools/live-README.md) para verificar/recrear el snapshot. El bootstrap sin snapshot necesita el default Warm original disponible; no lo cambia automáticamente ni ignora un estado incompatible.
+Para reconstruir **solo si falta** el entorno: `py -3.12 -m venv tools\live-env` y `tools\live-env\Scripts\python.exe -m pip install -r tools\live-requirements.txt` (el mismo `pip install -r` añade lo que falte a un entorno existente). El estado Warm privado está en `%LOCALAPPDATA%\Oido\runtime\live-warm`; no se incluye en Git porque puede contener licencias. Si falta o se actualiza Pianoteq, consulta [`tools/live-README.md`](tools/live-README.md) para verificar/recrear el snapshot. El bootstrap sin snapshot necesita el default Warm original disponible; no lo cambia automáticamente ni ignora un estado incompatible.
 
 La prueba de render requiere `mido`, `numpy` y `soundfile`, ya instalados. Para regenerar las 88 muestras, cierra Oído y ejecuta `python tools\render_samples.py`. Se usa una copia privada de preferencias en modo solo lectura; se valida toda la biblioteca antes de sustituirla y se conserva la anterior como `.backup-…`. Los WAV y preferencias temporales se eliminan.
 

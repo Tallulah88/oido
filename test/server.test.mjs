@@ -190,6 +190,10 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
     }
     // without an active live stream a valid gain is stored with the profile and applied on the next configure
     assert.deepEqual(await (await fetch(url + '/api/live/gain', { method: 'POST', body: '{"gainDb":-6}' })).json(), { applied: false });
+    for (const bypass of [1, 'true', null]) {
+      assert.equal((await fetch(url + '/api/live/bypass', { method: 'POST', body: JSON.stringify({ bypass }) })).status, 400, String(bypass));
+    }
+    assert.deepEqual(await (await fetch(url + '/api/live/bypass', { method: 'POST', body: '{"bypass":true}' })).json(), { applied: false });
     assert.equal((await fetch(url + '/api/live/close', { method: 'POST' })).status, 200);
     assert.equal((await fetch(url + '/api/pianoteq/close', { method: 'POST' })).status, 200);
     assert.equal((await fetch(url + '/api/pianoteq/retry', { method: 'POST' })).status, 200);

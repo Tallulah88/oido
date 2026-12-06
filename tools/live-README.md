@@ -126,7 +126,11 @@ tecla física, conversores, altavoz ni sonido audible.
 ## Host reutilizable y protocolo
 
 Python 3.12.10; entorno existente `tools\live-env`:
-`pedalboard 0.9.26`, `sounddevice 0.5.6`, `soundfile 0.14.0`, `numpy 2.5.5`.
+`pedalboard 0.9.26`, `sounddevice 0.5.6`, `soundfile 0.14.0`, `numpy 2.5.5`,
+`python-rtmidi 1.5.8` (entrada MIDI nativa; sin él, el MIDI se reenvía por el
+navegador con algo más de latencia y el diagnóstico lo indica. En Windows, el
+navegador y el host pudieron abrir a la vez el puerto `Clavinova-1`; las notas
+que llegan por las dos vías no se duplican).
 PortAudio V19.7.0-devel. La instalación aislada se realizó después del fallo
 `ModuleNotFoundError: pedalboard`; versiones en `tools\live-requirements.txt`.
 No se instaló MIDI virtual, controlador de audio, integración Cantabile ni licencia.

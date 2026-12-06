@@ -45,7 +45,7 @@ def run(url, headed=False, audio_delay=1.0, slow_ms=0, host_lag=0.0):
                   'midiInput': {'native': False, 'open': [], 'missing': [], 'dropped': {}}})
             elif op == 'close':
                 live.update(state='off', info=None)
-            elif op == 'gain':
+            elif op in ('gain', 'bypass'):
                 return route.fulfill(json={'applied': True})
             route.fulfill(json=live if op in ('status', 'configure') else {'ok': True})
 
@@ -101,14 +101,19 @@ def check_asio_rate(url, headed):
     devices = [
         {'name': DEVICE, 'api': 'wasapi', 'isDefault': True, 'defaultRate': 48000},
         {'name': asio, 'api': 'asio', 'isDefault': False, 'defaultRate': 44100},
+        {'name': 'Test DAC ASIO', 'api': 'asio', 'isDefault': False, 'defaultRate': 48000},
+        {'name': 'Strict ASIO', 'api': 'asio', 'isDefault': False, 'defaultRate': 48000},
     ]
+    only = {asio: 44100, 'Strict ASIO': 48000}  # the rate each ASIO driver accepts ('Test DAC ASIO' accepts any)
     live = {'state': 'off', 'available': True, 'info': None, 'devices': devices, 'midiPorts': []}
+    rates = []
 
     def live_api(route):
         op = route.request.url.rsplit('/', 1)[-1]
         if op == 'configure':
             prof = route.request.post_data_json['profile']
-            if prof['api'] == 'asio' and prof['rate'] != 44100:
+            rates.append((prof['device'], prof['rate'], prof['correction']))
+            if prof['api'] == 'asio' and only.get(prof['device'], prof['rate']) != prof['rate']:
                 live.update(state='off', info=None)
                 return route.fulfill(status=500, json={'error': unsupported})
             live.update(state='ready', configurationId='test-rate', info={'active': True,
@@ -147,8 +152,27 @@ def check_asio_rate(url, headed):
         assert page.input_value('#sel-rate') == '44100'
         assert page.input_value('#sel-ir') == 'ir/clp825.wav'
         assert '48000 Hz' in page.inner_text('#profile-info') and '44100 Hz' in page.inner_text('#profile-info')
+        # Choosing a 44.1 kHz correction on an output Oído clocks itself moves the output to the correction's rate...
+        page.select_option('#sel-route', 'asio::Test DAC ASIO')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.device === "Test DAC ASIO"')
+        page.select_option('#sel-rate', '48000')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.rate === 48000')
+        page.select_option('#sel-ir', 'ir/clp825.wav')
+        page.wait_for_function("() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.rate === 44100 && document.querySelector('#ir-summary').textContent.includes('cambiada a 44,1 kHz')")
+        assert rates[-1] == ('Test DAC ASIO', 44100, 'ir/clp825.wav'), rates
+        assert page.input_value('#sel-rate') == '44100'
+        # ...and an output that refuses it goes back to the rate that worked, still corrected (resampled).
+        page.select_option('#sel-route', 'asio::Strict ASIO')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.device === "Strict ASIO"')
+        page.select_option('#sel-rate', '48000')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.rate === 48000')
+        page.select_option('#sel-ir', 'ir/clp825.wav')
+        page.wait_for_function("() => !oido.sound.switching && oido.sound.direct.info.info?.effective?.correction && oido.sound.direct.info.info.effective.rate === 48000")
+        assert ('Strict ASIO', 44100, 'ir/clp825.wav') in rates and rates[-1] == ('Strict ASIO', 48000, 'ir/clp825.wav'), rates
+        assert page.input_value('#sel-rate') == '48000'
+        assert "no admitió 44,1 kHz" in page.inner_text('#ir-summary'), page.inner_text('#ir-summary')
         browser.close()
-    print('ASIO mock: exact device rate, real failure message, no browser fallback, filter kept after detection')
+    print('ASIO mock: exact device rate, real failure message, no browser fallback, filter kept after detection, rate aligned to the correction or kept when refused')
 
 
 def main():

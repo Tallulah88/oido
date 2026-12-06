@@ -552,6 +552,21 @@ def run(url, headed=False):
         page.wait_for_function('() => !oido.sound.switching && oido.sound.samples.testSink === "test-piano"')
         page.select_option('#sel-ir', 'ir/clp825.wav')
         page.wait_for_function('() => window.oido.sound.samples.correction === "ir/clp825.wav"')
+        # The correction is analysed in the browser (graph + dB at each C) and can be compared A/B in place.
+        page.wait_for_function('() => !document.querySelector("#ir-analysis").hidden && document.querySelector("#ir-plot path.ch0") && /kHz/.test(document.querySelector("#ir-summary").textContent)')
+        assert page.is_enabled('#btn-ir-ab')
+        page.click('#btn-ir-ab')
+        page.wait_for_function('() => document.querySelector("#btn-ir-ab").getAttribute("aria-pressed") === "true"')
+        page.wait_for_timeout(100)
+        assert page.evaluate('oido.sound.samples.wet.gain.value < 0.01 && oido.sound.samples.dry.gain.value > 0.99')
+        page.keyboard.press('b')  # shortcut back to A
+        page.wait_for_function('() => document.querySelector("#btn-ir-ab").getAttribute("aria-pressed") === "false"')
+        page.click('#btn-ir-ab')
+        page.wait_for_function('() => document.querySelector("#btn-ir-ab").getAttribute("aria-pressed") === "true"')
+        page.click('[data-go="home"]')  # leaving Ajustes always restores the correction
+        page.wait_for_function('() => oido.sound.samples.wet.gain.value > 0.99')
+        page.evaluate('oido.show("settings")')
+        assert page.get_attribute('#btn-ir-ab', 'aria-pressed') == 'false'
         profiles = page.evaluate('window.oido.store.data.settings.profiles')
         assert [x['correction'] for x in profiles] == ['', 'ir/clp825.wav'], profiles  # corrections stay per profile
         # gain is applied in place, without reselecting the engine or touching its correction
@@ -598,7 +613,7 @@ def run(url, headed=False):
         devices = [{'api': 'asio', 'name': 'Test DAC ASIO'}, {'api': 'wasapi', 'name': 'Speakers (Test DAC)', 'isDefault': True},
                    {'api': 'wasapi', 'name': 'Line (Test piano)'}]
         live = {'state': 'off', 'available': True, 'info': None, 'devices': devices, 'midiPorts': []}
-        virtual_midi, configured, gains, detected, gain_requests = [], [], [], [], []
+        virtual_midi, configured, gains, detected, gain_requests, bypasses = [], [], [], [], [], []
         def live_api(route):
             op = route.request.url.split('/api/live/')[1].split('?')[0]
             if op == 'configure':
@@ -622,6 +637,13 @@ def run(url, headed=False):
                 applied = body.get('configurationId') == live.get('configurationId')
                 if applied:
                     gains.append(body['gainDb'])
+                route.fulfill(json={'applied': applied}); return
+            elif op == 'bypass':
+                body = route.request.post_data_json
+                bypasses.append(body)
+                applied = body.get('configurationId') == live.get('configurationId') and bool(live['info'] and live['info']['effective']['correction'])
+                if applied:
+                    live['info']['correctionBypassed'] = body['bypass']
                 route.fulfill(json={'applied': applied}); return
             elif op == 'close':
                 live.update(state='off', info=None)
@@ -712,6 +734,18 @@ def run(url, headed=False):
         page.wait_for_function('() => !window.oido.sound.switching && !window.oido.sound.direct.info.info.effective.correction')
         page.select_option('#sel-ir', 'ir/clp825.wav')
         page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.direct.info.info.effective.correction')
+        # Live A/B: scoped to the current stream, never stored, undone when leaving Ajustes.
+        page.wait_for_function('() => !document.querySelector("#btn-ir-ab").disabled')
+        configures = len(configured)
+        page.click('#btn-ir-ab')
+        page.wait_for_function('() => document.querySelector("#btn-ir-ab").getAttribute("aria-pressed") === "true"')
+        assert bypasses[-1] == {'bypass': True, 'configurationId': live['configurationId']}, bypasses
+        assert len(configured) == configures, 'A/B must not reopen the stream'
+        assert 'bypass' not in str(page.evaluate('oido.store.data.settings.profiles'))
+        page.click('[data-go="home"]')
+        page.wait_for_timeout(300)
+        assert bypasses[-1]['bypass'] is False, bypasses
+        page.evaluate('oido.show("settings")')
         # the other profile is independent: switching must not carry this route, correction or gain
         page.select_option('#out-profile', 'main')
         page.wait_for_function('() => !window.oido.sound.switching && window.oido.sound.profileId === "main" && window.oido.sound.current === window.oido.sound.direct')

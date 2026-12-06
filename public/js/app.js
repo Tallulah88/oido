@@ -11,7 +11,8 @@ import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio
 import { Midi } from './midi.js';
 import { Keyboard, computerKeyToMidi } from './keyboard.js';
 import { DEFAULTS } from './model.js';
-import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, normalizeProfile, matchPort, browserOutput, describe, formatDb, preferredRate } from './audio-profile.js';
+import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, RATES, normalizeProfile, matchPort, browserOutput, describe, formatDb, preferredRate } from './audio-profile.js';
+import { parseWav, analyzeIr, irWarnings } from './ir-analysis.js';
 import { ProgressStore } from './store.js';
 import { bindProgressRestore } from './progress-restore.js';
 
@@ -197,6 +198,7 @@ const sound = {
   },
   async _choose({ detect = false } = {}, valid = () => true) {
     let p = { ...active() };
+    irUi.bypass = false; // a (re)applied output always starts with its stored correction (host and samples reset too)
     this.problem = this.routeNotice || ''; this.routeNotice = ''; this.degraded = false;
     await this.select(null, '', p.id);
     if (!valid()) return;
@@ -338,7 +340,7 @@ const irLabel = (url) => (sound.irs.find((i) => i.url === url)?.name ?? decodeUR
 
 // ───────────────────────── navigation ─────────────────────────
 function show(id) {
-  if (id !== 'settings') endPianoCheck();
+  if (id !== 'settings') { endPianoCheck(); if (irUi.bypass) setCorrectionBypass(false); }
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
   $(`#${id}`).scrollTop = 0;
   if (id === 'home') renderHome();
@@ -1681,7 +1683,10 @@ function profileInfo(p) {
     lines.push(`<b>Solicitado:</b> ${esc(describe(p))} · búfer ${p.block || 'automático'} · ${p.rate} Hz${req && req.rate !== p.rate ? ` (se usa ${req.rate} Hz, la frecuencia del mezclador de Windows)` : ''}.`);
     lines.push(`<b>Efectivo:</b> ${e.api === 'asio' ? 'ASIO' : e.exclusive ? 'WASAPI exclusivo' : 'WASAPI compartido'} · ${esc(e.device ?? '?')} · búfer ${e.block || 'automático'}${e.blockMs ? ` (${ms(e.blockMs)})` : ''} · ${e.rate} Hz · latencia de salida declarada por el controlador ${ms(e.reportedOutputLatencyMs)} · corrección ${e.correction ? esc(irLabel(p.correction)) : 'ninguna'} · ganancia ${formatDb(p.gainDb)}.`);
     lines.push(m.native ? `<b>MIDI:</b> ${m.open?.length ? `el motor lee directamente ${esc(m.open.join(', '))}` : `esperando ${esc((m.missing ?? []).join(', ') || 'el instrumento')}`}${Object.keys(m.dropped ?? {}).length ? ` · ignorados: ${esc(Object.entries(m.dropped).map(([k, v]) => `${k} ${v}`).join(', '))}` : ''}.`
-      : '<b>MIDI:</b> reenviado por el navegador (activa «Oír lo que toco» para que el motor lea el instrumento directamente, con menos latencia).');
+      : p.monitor && status.nativeMidiAvailable === false
+        ? '<b>MIDI:</b> reenviado por el navegador, con algo más de latencia: al motor le falta <code>python-rtmidi</code> para leer el instrumento directamente. Instálalo con <code>tools\\live-env\\Scripts\\python.exe -m pip install -r tools\\live-requirements.txt</code> y reinicia Oído.'
+        : p.monitor ? '<b>MIDI:</b> reenviado por el navegador (el motor no encontró el puerto MIDI del instrumento).'
+        : '<b>MIDI:</b> reenviado por el navegador (activa «Oír lo que toco» para que el motor lea el instrumento directamente, con menos latencia).');
     if (info.outputSamplePeak > 0) {
       lines.push(`<b>Nivel:</b> pico de salida ${dbfs(info.outputSamplePeak)}${info.ceilingClippedSamples ? ` · <b>${info.ceilingClippedSamples} muestras recortadas</b>: baja la ganancia unos decibelios si lo oyes áspero en los fortísimos` : ' · sin recortes'}.`);
     }
@@ -1754,7 +1759,139 @@ function renderSoundSettings() {
   $('#rng-gain').title = standalone || p.engine === 'midi' ? 'Este motor usa su propio volumen' : 'Ganancia digital tras la corrección. 0 dB deja el instrumento tal cual; súbela solo si te falta volumen y no aparecen recortes.';
   $('#sel-ir').disabled = $('#btn-ir-add').disabled = standalone || p.engine === 'midi' || !p.device;
   $('#profile-info').innerHTML = sound.detecting ? 'Probando en silencio cada controlador plausible…' : profileInfo(p);
+  renderIrAnalysis(p);
   renderPresetRow(p);
+}
+
+// Correction analysis and A/B comparison. The analysis reads the stored WAV as is (its own sample rate, no resampling).
+const irUi = { cache: new Map(), loading: new Set(), errors: new Map(), bypass: false, busy: false, note: '' };
+async function irInfo(url) {
+  if (irUi.cache.has(url)) return irUi.cache.get(url);
+  const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const a = analyzeIr(parseWav(await r.arrayBuffer()));
+  irUi.cache.set(url, a);
+  return a;
+}
+/** The rate the correction will actually run at, as far as it is known now. */
+function correctionRate(p) {
+  if (p.engine === 'samples') return sound.samples?.ctx.sampleRate ?? null;
+  if (sound.current && sound.current === sound.direct && sound.profileId === p.id) return sound.direct.info?.info?.effective?.rate ?? p.rate;
+  if (p.api === 'wasapi' && !p.exclusive) return (sound.direct?.info?.devices ?? []).find((d) => d.api === 'wasapi' && d.name === p.device)?.defaultRate ?? null;
+  return p.rate;
+}
+/** Whether the correction of this profile is sounding right now (and so can be compared A/B). */
+function correctionSounding(p) {
+  if (!sound.current || sound.profileId !== p.id || !p.correction) return false;
+  if (sound.current === sound.direct) return !!sound.direct.info?.info?.effective?.correction;
+  return sound.current === sound.samples && sound.samples.correction === p.correction;
+}
+const fmtDb = (db) => `${db >= 0.05 ? '+' : db <= -0.05 ? '−' : ''}${Math.abs(db).toFixed(1).replace('.', ',')}`;
+function irPlot(a) {
+  const W = 600, H = 190, L = 34, R = 8, T = 18, B = 20;
+  const fMin = 20, fMax = a.curve.at(-1).f;
+  const all = a.curve.flatMap((p) => p.db);
+  const lo = Math.max(-48, Math.min(-12, Math.floor(Math.min(...all) / 6) * 6));
+  const hi = Math.min(24, Math.max(6, Math.ceil(Math.max(...all) / 6) * 6));
+  const x = (f) => L + (W - L - R) * Math.log(f / fMin) / Math.log(fMax / fMin);
+  const y = (db) => T + (H - T - B) * (hi - Math.min(hi, Math.max(lo, db))) / (hi - lo);
+  const parts = [];
+  for (let db = lo; db <= hi; db += 6) {
+    parts.push(`<line class="${db === 0 ? 'zero' : 'grid'}" x1="${L}" x2="${W - R}" y1="${y(db)}" y2="${y(db)}"/>`);
+    parts.push(`<text class="axis" x="${L - 4}" y="${y(db) + 4}" text-anchor="end">${fmtDb(db).replace(',0', '')}</text>`);
+  }
+  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].filter((f) => f <= fMax)) {
+    parts.push(`<text class="axis" x="${x(f)}" y="${H - 5}" text-anchor="middle">${f >= 1000 ? `${f / 1000}k` : f}</text>`);
+  }
+  for (const n of a.notes) {
+    parts.push(`<line class="note" x1="${x(n.f)}" x2="${x(n.f)}" y1="${T}" y2="${H - B}"/>`);
+    parts.push(`<text class="note-label" x="${x(n.f)}" y="${T - 5}" text-anchor="middle">${escapeHtml(noteName(n.midi, S().notation, true))}</text>`);
+  }
+  for (let c = 0; c < a.channels; c++) {
+    parts.push(`<path class="ch${c}" d="${a.curve.map((p, i) => `${i ? 'L' : 'M'}${x(p.f).toFixed(1)},${y(p.db[c]).toFixed(1)}`).join('')}"/>`);
+  }
+  if (a.channels === 2) parts.push(`<text class="legend0" x="${W - R}" y="${T + 12}" text-anchor="end">— izquierdo</text><text class="legend1" x="${W - R}" y="${T + 26}" text-anchor="end">- - derecho</text>`);
+  return `<title id="ir-plot-title">Respuesta de la corrección: decibelios que suma o resta en cada frecuencia (Hz), con los Do marcados</title>${parts.join('')}`;
+}
+function renderIrAnalysis(p) {
+  const box = $('#ir-analysis'), url = p.correction;
+  const relevant = !!url && ['live', 'samples'].includes(p.engine);
+  box.hidden = !relevant;
+  if (!relevant) return;
+  const a = irUi.cache.get(url);
+  if (!a) {
+    $('#ir-plot').innerHTML = '';
+    $('#ir-summary').textContent = irUi.errors.has(url) ? `No se pudo analizar la corrección: ${irUi.errors.get(url)}.` : 'Analizando la corrección…';
+    if (!irUi.loading.has(url) && !irUi.errors.has(url)) {
+      irUi.loading.add(url);
+      irInfo(url).catch((e) => irUi.errors.set(url, e.message)).finally(() => { irUi.loading.delete(url); if (active().correction === url) renderIrAnalysis(active()); });
+    }
+  } else {
+    $('#ir-plot').innerHTML = irPlot(a);
+    const notes = a.notes.filter((n) => n.f < 1100).map((n) => {
+      const [l, r = l] = n.db;
+      return `${noteName(n.midi, S().notation, true)} ${Math.abs(l - r) < 1 ? fmtDb((l + r) / 2) : `${fmtDb(l)}/${fmtDb(r)}`}`;
+    });
+    const lines = [`<b>${(a.rate / 1000).toLocaleString('es')} kHz</b> · ${a.channels === 2 ? 'estéreo' : 'mono'} · ${a.duration.toFixed(2).replace('.', ',')} s. Cambio en la fundamental de cada Do (dB): ${notes.join(' · ')}. Máximo realce ${fmtDb(a.boost.db)} dB hacia ${Math.round(a.boost.f)} Hz; máximo corte ${fmtDb(a.cut.db)} dB hacia ${Math.round(a.cut.f)} Hz.`];
+    for (const w of irWarnings(a, correctionRate(p))) lines.push(`<span class="${w.level === 'warn' ? 'warn' : ''}">Esta corrección ${escapeHtml(w.text)}.</span>`);
+    if (p.monitor && p.engine === 'live') lines.push('Oído solo corrige lo que sale por esta salida: si el instrumento también suena con su propio motor (<i>Local Control</i> en On o su volumen alto), ese sonido llega sin corregir y se suma.');
+    if (irUi.note) lines.push(escapeHtml(irUi.note));
+    $('#ir-summary').innerHTML = lines.join('<br>');
+  }
+  const can = correctionSounding(p);
+  if (!can && irUi.bypass) irUi.bypass = false;
+  const ab = $('#btn-ir-ab');
+  ab.disabled = !can || irUi.busy || sound.switching;
+  ab.setAttribute('aria-pressed', String(irUi.bypass));
+  ab.textContent = irUi.bypass ? 'Volver a aplicar la corrección' : 'Comparar sin corrección (A/B)';
+  $('#ir-ab-state').textContent = !can ? 'Disponible cuando esta corrección esté sonando.' : irUi.bypass ? 'Ahora suena SIN corrección.' : 'Ahora suena con la corrección.';
+}
+/** Temporary, in place (no reopening): the stored profile never changes and leaving Ajustes restores the correction. */
+async function setCorrectionBypass(bypass) {
+  const p = active();
+  if (irUi.busy || bypass === irUi.bypass || (bypass && !correctionSounding(p))) return;
+  irUi.busy = true; renderIrAnalysis(p);
+  try {
+    const engine = sound.current;
+    const result = engine === sound.direct ? await sound.direct.setBypass(bypass) : engine === sound.samples ? sound.samples.setBypass(bypass) : { applied: false };
+    if (result.applied) irUi.bypass = bypass;
+  } catch (e) { notice('#sound-notice', `No se pudo ${bypass ? 'quitar' : 'reactivar'} la corrección: ${e.message}`); }
+  irUi.busy = false; renderIrAnalysis(active());
+  if (irUi.bypass && !$('#settings').classList.contains('active')) setCorrectionBypass(false);
+}
+$('#btn-ir-ab').onclick = () => setCorrectionBypass(!irUi.bypass);
+document.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'b' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || !$('#settings').classList.contains('active')) return;
+  if (e.target.closest?.('input, select, textarea, [contenteditable]')) return;
+  if ($('#ir-analysis').hidden || $('#btn-ir-ab').disabled) return;
+  e.preventDefault(); setCorrectionBypass(!irUi.bypass);
+});
+/**
+ * Prefer the correction's own sample rate where Oído chooses it (ASIO, WASAPI exclusive); returns the previous rate
+ * if it changed, so a driver that refuses the new rate can be put back.
+ */
+async function alignRate(p) {
+  if (p.engine !== 'live' || !p.correction || !p.device || (p.api === 'wasapi' && !p.exclusive)) return null;
+  const a = await irInfo(p.correction).catch(() => null);
+  if (!a || !RATES.includes(a.rate) || a.rate === p.rate) return null;
+  const previous = p.rate; p.rate = a.rate;
+  return previous;
+}
+/** After applying a profile whose rate was aligned: if the output refused it, go back to the rate that worked. */
+async function settleAlignedRate(p, previous) {
+  if (previous == null) return;
+  const now = active();
+  if (now.id !== p.id || now.rate !== p.rate || now.correction !== p.correction) return;
+  const kHz = (r) => `${(r / 1000).toLocaleString('es')} kHz`;
+  if (sound.current === sound.direct && sound.profileId === p.id) {
+    irUi.note = `Frecuencia de muestreo cambiada a ${kHz(p.rate)}, la de la corrección, para aplicarla sin remuestrear.`;
+    renderSoundSettings();
+    return;
+  }
+  setProfile({ ...now, rate: previous }); store.save();
+  sound.retryNow();
+  await applySound();
+  irUi.note = `La salida no admitió ${kHz(p.rate)} (la frecuencia de la corrección): se mantiene ${kHz(previous)} y la corrección se remuestrea.`;
 }
 
 // Pianoteq timbre. Only the standalone application can switch and verify presets (getInfo reports name, bank and
@@ -1882,11 +2019,14 @@ $('#audio-profile').addEventListener('change', async (e) => {
   } else if (['block', 'rate'].includes(key)) p[key] = +e.target.value;
   else if (key === 'monitor') p.monitor = e.target.checked;
   else p[key] = e.target.value;
+  if (key === 'correction') irUi.note = '';
+  const previousRate = key === 'correction' ? await alignRate(p) : null;
   if (['route', 'rate', 'block', 'correction', 'engine'].includes(key) && sound.detection?.profileId === p.id) sound.detection = null;
   setProfile(p);
   store.save();
   sound.retryNow();
   await applySound();
+  await settleAlignedRate(p, previousRate);
   renderSoundSettings();
 });
 /** Switch silently; the explicit audio check is the only automatic test phrase. */
@@ -1964,19 +2104,24 @@ $('#file-ir').onchange = async (e) => {
     if (file.size > 50e6) throw new Error('el archivo supera 50 MB');
     const data = await file.arrayBuffer();
     // validate it really is a usable impulse response before keeping it
-    const ir = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(data.slice(0)).catch(() => { throw new Error('no es un archivo de audio WAV válido'); });
-    if (ir.duration > 10) throw new Error('dura más de 10 s; no parece una respuesta al impulso');
+    let ir;
+    try { ir = parseWav(data); } catch (err) { throw new Error(`no es un WAV utilizable (${err.message})`); }
+    if (ir.channels[0].length / ir.rate > 10) throw new Error('dura más de 10 s; no parece una respuesta al impulso');
     const r = await fetch(`/api/ir?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: data });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
     sound.irs = j.list;
+    irUi.cache.delete(j.url); irUi.errors.delete(j.url); irUi.note = '';
     const p = S().profiles.find((x) => x.id === target.id);
     if (!p || p.api !== target.api || p.device !== target.device) {
       renderSoundSettings();
       throw new Error('la salida del perfil cambió durante la carga. El archivo se guardó, pero debes seleccionarlo explícitamente para la salida adecuada');
     }
-    setProfile({ ...p, correction: j.url }); store.save();
+    const next = { ...p, correction: j.url };
+    const previousRate = await alignRate(next);
+    setProfile(next); store.save();
     await applySound();
+    await settleAlignedRate(next, previousRate);
   } catch (err) { $('#profile-info').textContent = `No se pudo añadir "${file.name}": ${err.message}`; }
 };
 $('#btn-ir-del').onclick = async () => {
@@ -1988,6 +2133,7 @@ $('#btn-ir-del').onclick = async () => {
     const r = await fetch(`/api/ir?name=${encodeURIComponent(ir.name)}`, { method: 'DELETE' });
     const j = await r.json(); if (!r.ok) throw new Error(j.error);
     sound.irs = j;
+    irUi.cache.delete(ir.url); irUi.errors.delete(ir.url);
     for (const p of S().profiles) if (p.correction === ir.url) setProfile({ ...p, correction: '' });
     store.save();
     await applySound();
