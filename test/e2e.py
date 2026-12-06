@@ -231,6 +231,31 @@ def run(url, headed=False):
         page.keyboard.press('Escape')
         print('progressions: lesson, bass line in any octave, named chord error and reveal OK')
 
+        # Inversions: answering with the root of an inverted chord names the real bass in the visible feedback.
+        saved = page.evaluate('''() => { const e = oido.store.data.exercises.progressions, saved = [e.level, e.maxLevel];
+          e.level = 5; e.maxLevel = Math.max(e.maxLevel ?? 0, 5); oido.show("home"); return saved; }''')
+        page.click('[data-start="progressions"]')
+        introductions(page)
+        for _ in range(20):
+            q = page.evaluate('window.oido.trainer.q')
+            if any(d >= 12 for d in q['degrees']):
+                break
+            page.evaluate('oido.trainer.next()')
+            introductions(page)
+        inverted = next(i for i, d in enumerate(q['degrees']) if d >= 12)
+        root = q['tonic'] + q['degrees'][inverted] % 12
+        assert (root - q['targets'][inverted]) % 12, q
+        for i, note in enumerate(q['targets']):
+            play_answer(page, [root if i == inverted else note])
+        feedback = page.inner_text('#p-feedback')
+        assert feedback.startswith('✗') and f'Acorde {inverted + 1}:' in feedback and 'el bajo era' in feedback, feedback
+        assert page.locator('#p-feedback').is_visible()
+        wait_phase(page, 'answering', timeout=30)
+        page.keyboard.press('Escape')
+        page.evaluate('''([level, maxLevel]) => { const e = oido.store.data.exercises.progressions;
+          e.level = level; if (maxLevel == null) delete e.maxLevel; else e.maxLevel = maxLevel; oido.store.save(true); oido.show("home"); }''', saved)
+        print('progressions: inverted chord answered with its root shows the real bass OK')
+
         # Actual engraved notation and interactive teaching, not an auditory hint in reading assessment.
         page.select_option('[data-practice-setting="readingClef"]', 'bass')
         page.click('[data-learn="reading"]')

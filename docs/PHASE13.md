@@ -25,6 +25,7 @@ Comprobado con capturas en claro (1280 y 400 px) y oscuro de Inicio, Ajustes, Pr
 - La respuesta es la **nota real del bajo**. Tocar la fundamental de ii⁶ (Re) en lugar de su bajo (Fa) es un error, y la corrección lo explica («el bajo era Fa (ii⁶)»). Tocar Sol en lugar de Si en V⁶ se registra como confusión V⁶ → V.
 - Conducción de voces: V⁶ no duplica la sensible (dobla la fundamental o la quinta); I⁶₄–V conserva el bajo y resuelve 6–5 y 4–3 por grado conjunto. V⁶–I se nombra cadencia imperfecta.
 - Lecciones nuevas para I⁶, V⁶, ii⁶ e I⁶₄.
+- `e2e.py` comprueba en la interfaz real que, en una pregunta con inversión, tocar la fundamental del acorde invertido muestra «✗ Acorde N: …; el bajo era …». Una captura manual anterior salió sin mensaje porque el guion respondía mientras la progresión aún sonaba; en esa fase la app ignora las notas a propósito, así que no era un fallo de la interfaz.
 
 Justificación (verificada: Chenette 2021, *MTO* 27.2) y límites: fila «Inversiones en progresiones» de `RESEARCH.md`. La cita del título de Chenette en la fila de la fase 12 era incorrecta y se ha corregido.
 
