@@ -393,7 +393,7 @@ function renderHome() {
   const resume = last ? EXERCISES[last.ex] : null;
   $('#hero-actions').innerHTML = `<button class="primary big-action" id="btn-plan">▶ Empezar la práctica de hoy</button>
     ${resume ? `<button class="big-action" id="btn-resume">↺ Retomar ${escapeHtml(resume.title)} · nivel ${d.exercises[resume.id].level + 1}</button>` : ''}`;
-  $('#practice-plan').innerHTML = `<p>${blocks.map((b) => `${EXERCISES[b.id].title} · ${b.count}`).join(' → ')}</p>
+  $('#practice-plan').innerHTML = `<p>${blocks.map((b) => `${b.review ? 'Repaso de ' : ''}${EXERCISES[b.id].title}${b.review ? `, nivel ${b.level + 1}` : ''} · ${b.count}`).join(' → ')}</p>
     <p class="small muted">${blocks.map((b) => b.reason).join(' · ')}. El pedal central también la inicia. O elige un ejercicio abajo.</p>`;
   $('#btn-plan').onclick = () => trainer.startPlan();
   if (resume) $('#btn-resume').onclick = () => trainer.start(resume.id);
@@ -446,7 +446,7 @@ const trainer = {
   phase: 'idle', // playing | answering | resolving | confirm | overlay | idle
   token: 0,
 
-  get level() { return this.session?.placement?.level ?? this.es.level; },
+  get level() { return this.session?.placement?.level ?? this.session?.reviewLevel ?? this.es.level; },
   get pieceLevel() { return !!this.ex?.levels[this.level]?.piece; },
   get items() { return this.session?.reviewItems ?? practiceItems(this.ex, this.settings, this.level); },
   get settings() { return this.session?.settings ?? S(); },
@@ -507,8 +507,12 @@ const trainer = {
   startPlan() {
     notice('#home-plan-note', '');
     const plan = { blocks: practicePlan(store.data), index: 0, n: 0, ok: 0 };
-    const b = plan.blocks[0];
-    return this.start(b.id, { plan, review: b.review, limit: b.count });
+    return this.startPlanBlock(plan);
+  },
+
+  startPlanBlock(plan) {
+    const block = plan.blocks[plan.index];
+    return this.start(block.id, { plan, review: block.review, reviewLevel: block.level, reviewScope: block.scope, limit: block.count });
   },
 
   async start(id, options = {}) {
@@ -534,19 +538,22 @@ const trainer = {
     this.plan = options.plan ?? null;
     const settings = { ...S(), ...(options.transfer ? { keyMode: 'random', keyChangeEvery: 1 } : {}),
       ...(options.placement ? { readingMode: 'study' } : {}) };
-    const scope = practiceScope(id, settings, this.es.level);
-    const known = options.review ? dueItems(this.es, practiceItems(this.ex, settings, this.es.level), scope) : [];
+    const level = options.review ? options.reviewLevel ?? this.es.level : this.es.level;
+    const scope = practiceScope(id, settings, level);
+    const known = options.review && this.ex.levels[level] && level <= this.es.level && (!options.reviewScope || scope === options.reviewScope)
+      ? dueItems(this.es, practiceItems(this.ex, settings, level), scope) : [];
     if (options.review && !known.length) {
       this.finish(); show('home');
       notice('#home-plan-note', 'El repaso pendiente cambió. Vuelve a iniciar tu práctica para actualizar los bloques.');
       return;
     }
-    const pieceLimit = this.ex.levels[this.es.level].piece ? Math.min(6, S().sessionLength) : S().sessionLength;
+    const pieceLimit = this.ex.levels[level].piece ? Math.min(6, S().sessionLength) : S().sessionLength;
+    const limit = options.limit ?? pieceLimit;
     this.session = { started: Date.now(), n: 0, ok: 0, independentN: 0, independentOk: 0, answers: [], lastItems: [],
-      rts: [], levelStart: this.es.level, settings, limit: options.limit ?? pieceLimit,
+      rts: [], levelStart: level, settings, limit: options.review ? Math.min(limit, known.length) : limit,
       mode: options.placement ? 'placement' : options.transfer ? 'transfer' : options.review ? 'review' : 'practice',
       ...(options.placement ? { placement: { level: Math.max(0, this.ex.levels.findIndex((l) => l.piece)), results: [] } } : {}),
-      ...(options.review && known.length ? { reviewItems: known } : {}) };
+      ...(options.review ? { reviewLevel: level, reviewItems: known } : {}) };
     this.session.scopeStart = this.scope;
     const session = this.session;
     this.active = true;
@@ -584,7 +591,7 @@ const trainer = {
     const s = this.session;
     if (s?.n && !s.logged) {
       store.data.sessions.push({ ex: this.ex.id, date: new Date().toISOString(), n: s.n, ok: s.ok, sec: Math.round((Date.now() - s.started) / 1000),
-        level: s.levelStart, endLevel: this.es.level, independentN: s.independentN, independentOk: s.independentOk, scope: s.scopeStart, mode: s.mode });
+        level: s.levelStart, endLevel: this.level, independentN: s.independentN, independentOk: s.independentOk, scope: s.scopeStart, mode: s.mode });
       if (this.plan) { this.plan.n += s.n; this.plan.ok += s.ok; }
       if (store.data.sessions.length > 500) store.data.sessions.shift();
       s.logged = true;
@@ -605,11 +612,12 @@ const trainer = {
   renderHead() {
     const sys = S().notation; const s = this.session;
     $('#p-level').textContent = s.placement ? `· Prueba de nivel · nivel ${this.level + 1}: ${this.ex.levelLabel(this.level, sys)}`
-      : `· Nivel ${this.level + 1}: ${this.ex.levelLabel(this.level, sys)}`;
+      : `· ${s.mode === 'review' ? 'Repaso · ' : ''}Nivel ${this.level + 1}: ${this.ex.levelLabel(this.level, sys)}`;
     $('#p-count').textContent = s.placement ? '' : `${this.plan ? `Bloque ${this.plan.index + 1}/${this.plan.blocks.length} · ` : ''}${s.n} / ${this.limit}`;
     $('#p-acc').textContent = s.n ? `${pct(s.ok / s.n)} ${this.pieceLevel ? 'superadas' : 'acierto'}` : '';
     $('#p-session-bar').style.width = `${Math.min(100, (100 * s.n) / this.limit)}%`;
-    const ms = masteryStatus(this.es, this.items, masteryScope(this.ex.id, this.settings, this.level), this.ex.masteryRule?.(this.level));
+    const levelItems = practiceItems(this.ex, this.settings, this.level);
+    const ms = masteryStatus(this.es, levelItems, masteryScope(this.ex.id, this.settings, this.level), this.ex.masteryRule?.(this.level));
     $('#p-level-bar').style.width = `${Math.round(ms.progress * 100)}%`;
     $('#p-item-panel').classList.toggle('hidden', this.pieceLevel);
     $('#p-items').innerHTML = [...this.items].sort((a, b) => a - b).map((it) =>
@@ -676,7 +684,9 @@ const trainer = {
     this.endPiece();
     kb.clearMarks(); this.setFeedback('');
     const ex = this.ex; const s = this.session;
-    const ctx = { state: s.placement ? { ...this.es, level: this.level } : this.es, settings: this.settings, session: s, rand: Math.random, items: this.items,
+    const items = s.mode === 'review' ? this.items.filter((item) => !s.answers.some((answer) => answer.item === item)) : this.items;
+    if (!items.length) return this.summary();
+    const ctx = { state: this.level !== this.es.level ? { ...this.es, level: this.level } : this.es, settings: this.settings, session: s, rand: Math.random, items,
       scope: this.scope, now: Date.now(),
       pick: (items) => pickItem(this.es, items, Math.random, s.lastItems, Date.now(), this.scope) };
     const q = ex.newQuestion(ctx);
@@ -730,7 +740,7 @@ const trainer = {
     this.q.recorded = true;
     const rt = performance.now() - this.q.t0;
     recordAnswer(this.es, { item: this.q.item, answer, ok, rtMs: ok && !this.q.piece ? rt : NaN, assisted: !!this.q.assisted,
-      scope: this.scope, variant: this.q.variant, kind: this.q.kind, source: this.q.source ?? 'unknown', errorPosition, timing, score });
+      scope: this.scope, variant: this.q.variant, kind: this.q.kind, source: this.q.source ?? 'unknown', level: this.level, errorPosition, timing, score });
     const s = this.session; s.n++; if (ok) { s.ok++; if (!this.q.assisted && !this.q.piece) s.rts.push(rt); }
     if (!this.q.assisted) { s.independentN++; if (ok) s.independentOk++; }
     s.answers.push({ item: this.q.item, ok, answer, rt, ...(score ? { score } : {}) });
@@ -1348,7 +1358,7 @@ const trainer = {
     const heading = plan ? nextBlock ? 'Bloque completado' : 'Práctica completada' : 'Sesión completada';
     overlay(`<h2>${heading}</h2>
       <div class="kpis"><div class="kpi"><b>${s.n}</b><span>${scored.length ? 'piezas' : 'preguntas'}</span></div><div class="kpi"><b>${pct(s.ok / s.n)}</b><span>${scored.length ? 'superadas' : 'acierto'}</span></div>${scored.length ? pieceKpis : ex.id === 'rhythm' ? '' : `<div class="kpi"><b>${Number.isFinite(mt) ? (mt / 1000).toFixed(1) + ' s' : '–'}</b><span>mediana de respuesta</span></div>`}</div>
-      ${this.es.level > s.levelStart ? `<p>Has subido ${this.es.level - s.levelStart} nivel(es). 🎉</p>` : ''}
+      ${this.level > s.levelStart ? `<p>Has subido ${this.level - s.levelStart} nivel(es). 🎉</p>` : ''}
       ${worst.length ? `<p class="muted">A repasar: ${worst.map(([it]) => `<b>${ex.itemLabel(+it, sys)}</b>`).join(', ')}</p>` : '<p class="muted">¡Sin fallos!</p>'}
       <p class="small muted">${s.independentN} respuestas sin ayuda${s.independentN ? ` · ${pct(s.independentOk / s.independentN)}` : ''}. ${practiceAdvice(this.es, this.scope)}</p>
       ${canAdvance ? '<p class="small">Ya cumples el criterio de preparación. Practica este ejercicio por separado para subir de nivel.</p>' : ''}
@@ -1361,7 +1371,7 @@ const trainer = {
       if (plan) {
         if (!nextBlock) { this.finish(); show('home'); return; }
         plan.index++;
-        this.start(nextBlock.id, { plan, review: nextBlock.review, limit: nextBlock.count }); return;
+        this.startPlanBlock(plan); return;
       }
       s.logged = false; s.n = 0; s.ok = 0; s.independentN = 0; s.independentOk = 0; s.answers = []; s.rts = [];
       s.started = Date.now(); s.levelStart = this.es.level; $('#overlay').classList.add('hidden'); this.renderHead(); this.next();
@@ -1564,7 +1574,8 @@ function renderStats() {
     <option value="all">Resumen</option>${Object.values(EXERCISES).map((ex) => `<option value="${ex.id}" ${statsFilter === ex.id ? 'selected' : ''}>${ex.title}${d.exercises[ex.id].total ? '' : ' · sin práctica'}</option>`).join('')}</select></label></div>`;
   if (statsFilter === 'all') {
     const metric = (label, value) => `<td role="cell"><span class="compact-label" aria-hidden="true">${label}</span>${value}</td>`;
-    html += `<div class="kpis"><div class="kpi"><b>${Object.values(d.daily).reduce((a, v) => a + v.n, 0)}</b><span>respuestas en total</span></div>
+    const answers = practised.reduce((total, ex) => total + d.exercises[ex.id].total, 0);
+    html += `<div class="kpis"><div class="kpi"><b>${answers}</b><span>respuestas en total</span></div>
       <div class="kpi"><b>${streak(d.daily)}</b><span>días de racha</span></div>
       <div class="kpi"><b>${Object.keys(d.daily).length}</b><span>días de práctica</span></div></div>
       <h3>Últimas 3 semanas</h3>

@@ -338,10 +338,10 @@ def run(url, headed=False):
         }''')
         introductions(page)
         sessions_before = page.evaluate('window.oido.store.data.sessions.length')
-        plan_ids = page.evaluate('window.oido.trainer.plan.blocks.map(b=>b.id)')
-        for block in range(len(plan_ids)):
+        counts = page.evaluate('window.oido.trainer.plan.blocks.map(b=>b.count)')
+        for block, count in enumerate(counts):
             introductions(page)
-            for i in range(6):
+            for i in range(count):
                 wait_phase(page, 'answering')
                 q = page.evaluate('window.oido.trainer.q')
                 notes = q.get('targets', [q['target']])
@@ -350,13 +350,13 @@ def run(url, headed=False):
                         play_answer(page, [n])
                 else:
                     play_answer(page, notes)
-                if i < 5:
+                if i < count - 1:
                     wait_phase(page, 'answering')
             wait_phase(page, 'overlay')
             assert page.evaluate('window.oido.store.data.sessions.length') == sessions_before + block + 1
             page.keyboard.press('Enter')
         page.wait_for_function('() => !window.oido.trainer.active && document.querySelector("#home").classList.contains("active")')
-        assert page.evaluate('window.oido.store.data.sessions.length') == sessions_before + len(plan_ids)
+        assert page.evaluate('window.oido.store.data.sessions.length') == sessions_before + len(counts)
         print('daily practice: three bounded blocks, pedal/Enter continuation, no duplicate logging OK')
 
         # Regression: the summary must stay visible, be logged only once, and allow continuing.
@@ -877,6 +877,7 @@ def run(url, headed=False):
         page.screenshot(path=OUT / 'compact-settings.png')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         check_progress_restore(page, ctx, url)
+        check_previous_level_review(page)
         browser.close()
     print('E2E OK: real Edge/sample graph; simulated answers/disconnect/pedals; protected conflict export; isolated files; no unexpected console errors')
 
@@ -940,9 +941,50 @@ def check_progress_restore(page, ctx, url):
     for screen in ['home', 'settings', 'stats']:
         page.click(f'header [data-go="{screen}"]')
         assert page.locator(f'#{screen}').evaluate('(el) => el.scrollWidth <= el.clientWidth'), screen
+    page.select_option('#stats-filter', 'all')
+    assert int(page.locator('#stats .kpi b').first.inner_text()) == sum(v['total'] for v in incoming['exercises'].values())
     page.select_option('#stats-filter', 'intervals')
     assert page.locator('#stats').evaluate('(el) => el.scrollWidth <= el.clientWidth'), 'exercise stats'
     print('Progress restore: preview, cancellation, stale revision, local hardware preserved, reload and 320 px reflow OK')
+
+
+def check_previous_level_review(page):
+    page.set_viewport_size({'width': 1000, 'height': 820})
+    earlier = page.evaluate('''async () => {
+      const { recordAnswer, setLevel } = await import('/js/progress.js');
+      const { practiceScope } = await import('/js/practice.js');
+      const { data } = oido.store;
+      const state = data.exercises.melodies;
+      const scope = practiceScope('melodies', data.settings, 0);
+      for (const item of [0, 1]) recordAnswer(state, {item, level:0, scope, ok:true, now:Date.now() - 40*86400000});
+      setLevel(state, 2);
+      data.settings.autoNext = true;
+      oido.show('home');
+      return scope;
+    }''')
+    assert 'Repaso de Memoria de melodías, nivel 1' in page.inner_text('#practice-plan')
+    page.click('#btn-plan')
+    seen = []
+    for _ in range(2):
+        wait_phase(page, 'answering')
+        question = page.evaluate('oido.trainer.q')
+        assert len(question['targets']) == 3, 'review needs the old level’s actual three-note exercise'
+        seen.append(question['item'])
+        for note in question['targets']:
+            play_answer(page, [note])
+    wait_phase(page, 'overlay')
+    assert sorted(seen) == [0, 1]
+    assert 'Has subido' not in page.inner_text('#overlay-card')
+    result = page.evaluate('''() => {
+      const data = oido.store.data;
+      return { session:data.sessions.at(-1), level:data.exercises.melodies.level, trials:data.exercises.melodies.trials.slice(-2) };
+    }''')
+    assert result['level'] == 2
+    assert result['session']['level'] == result['session']['endLevel'] == 0
+    assert result['session']['mode'] == 'review' and result['session']['n'] == 2
+    assert all(t['scope'] == earlier and t['level'] == 0 for t in result['trials'])
+    page.click('#ov-end')
+    print('Previous-level review: original melody length, distinct due items, correct scope and level preserved')
 
 
 if __name__ == '__main__':

@@ -99,10 +99,31 @@ test('practice plans prioritise due known items without introducing unseen mater
   const plan = practicePlan(d, now);
   assert.equal(plan[0].id, 'chords'); assert.equal(plan[0].review, true);
   assert.equal(new Set(plan.map((b) => b.id)).size, plan.length);
-  assert.ok(plan.every((b) => EXERCISES[b.id] && b.count === 6));
+  assert.ok(plan.every((b) => EXERCISES[b.id]));
+  assert.deepEqual(plan.map((b) => b.count), [1, 6, 6]);
   const restored = normalizeProgress(d);
   assert.deepEqual(normalizeProgress(restored), restored);
   assert.equal(restored.exercises.chords.trials.length, 1);
+});
+
+test('review follows overdue material from an earlier level while respecting the selected context', () => {
+  const data = normalizeProgress({}), now = 1_800_000_000_000, day = 86_400_000;
+  const state = data.exercises.intervals;
+  const earlier = practiceScope('intervals', data.settings, 0);
+  recordAnswer(state, { item: EXERCISES.intervals.levels[0].items[0], ok: true, now: now - 3 * day, scope: earlier, level: 0 });
+  state.level = 2;
+  const current = practiceScope('intervals', data.settings, state.level);
+  recordAnswer(state, { item: EXERCISES.intervals.levels[2].items[0], ok: true, now: now - day, scope: current, level: 2 });
+  assert.deepEqual(practicePlan(data, now)[0], { id: 'intervals', review: true, level: 0, scope: earlier, count: 1,
+    reason: 'Recuperar lo aprendido antes de estudiar' });
+  assert.equal(state.level, 2);
+  data.settings.intervalMode = 'harmonic';
+  assert.equal(practicePlan(data, now)[0].review, false);
+  data.settings.intervalMode = 'ascending';
+  state.level = 0;
+  // Once the first level is up to date, a deliberately lowered level cannot be overridden by a more advanced one.
+  recordAnswer(state, { item: EXERCISES.intervals.levels[0].items[0], ok: true, now, scope: earlier, level: 0 });
+  assert.equal(practicePlan(data, now)[0].review, false);
 });
 
 test('daily practice reaches every active skill even while review and weak skills stay pinned', () => {

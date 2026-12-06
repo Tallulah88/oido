@@ -60,7 +60,7 @@ La preparación para subir de nivel exige ≥90 % de aciertos **sin ayuda**, en 
 
 Las preguntas combinan dificultades recientes, variedad y repasos programados. El espaciado es una heurística de 1, 3, 7… hasta 30 días; los fallos vuelven antes y la ayuda no amplía el intervalo. **Preparación inmediata no significa retención a largo plazo.** Practica unos minutos en días distintos; alterna ejercicios y revisa las estadísticas por nivel, no solo el porcentaje global.
 
-**Tu práctica de hoy** organiza tres bloques de seis preguntas: atender el repaso más atrasado si lo hay, trabajar una dificultad —o conectar lectura y teclado al empezar— y recuperar una de las seis habilidades menos practicadas recientemente en su contexto actual. El pedal central desde Inicio la pone en marcha y continúa entre bloques. Nota absoluta sigue siendo opcional. El repaso no introduce elementos nuevos; cuando estés listo para subir de nivel, practica el ejercicio por separado.
+**Tu práctica de hoy** organiza tres bloques. Si hay un repaso pendiente, el primero atiende el más atrasado del contexto actual, incluidos los niveles anteriores. Propone una pregunta por elemento pendiente, hasta seis, y conserva el nivel que elegiste en la ficha. Si estás al día, empieza con seis notas en una tonalidad. Los otros dos bloques tienen seis preguntas cada uno. Trabajan una dificultad reciente y recuperan una habilidad menos practicada. El pedal central inicia la práctica desde Inicio y continúa entre bloques. Cuando estés listo para subir de nivel, practica el ejercicio por separado.
 
 **Probar otra tonalidad** comprueba los grados ya disponibles en raíces cambiantes sin alterar tu tonalidad habitual ni subir automáticamente el nivel. En acordes, **reproducir también la inversión** exige la misma clase de nota en el bajo, aunque se permiten otras octavas; por defecto continúa desactivado.
 
@@ -108,7 +108,7 @@ La ganancia se aplica **después** de la corrección y antes de la salida, sin t
 
 El directo utiliza un estado completo de Pianoteq verificado y privado, independiente del preset predeterminado. **Mientras está activo, protege contra escritura las preferencias originales de Pianoteq.** Elige un perfil de muestras antes de abrir/editar otra instancia de Pianoteq o Cantabile; no se cierran programas ajenos. Al cambiar de perfil se cierra primero el motor propio anterior, sin sumar dos rutas. Cambiar solo la ganancia no reabre el audio.
 
-El directo admite IR a **44,1 kHz**, conservada completa. Otras frecuencias o un fallo explícito del host conducen a las muestras, que tienen una sola capa de velocidad y 6,5 s de duración: no equivalen al modelado completo. Empieza con volumen físico bajo al probar un dispositivo nuevo.
+El directo conserva la IR completa y adapta su frecuencia cuando la salida lo exige. Para aplicar el filtro a su frecuencia original, elige una salida que funcione a esa frecuencia. El diagnóstico indica la frecuencia de origen y si hubo remuestreo. Ante un fallo del host se aplican las reglas de sustitución de sonido descritas abajo. Empieza con volumen físico bajo al probar un dispositivo nuevo.
 
 Si la salida es el propio piano digital y activas la monitorización, configura *Local Control Off* en el piano para no oír dos instrumentos; Oído no cambia ese ajuste automáticamente.
 
