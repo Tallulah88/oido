@@ -62,3 +62,45 @@ El formato está documentado en el README («Tus propias canciones»).
 - Las melodías y digitaciones de los arreglos propios están escritas de memoria y revisadas a mano; puede haber alguna digitación discutible.
 - Se puntúan ataques y alturas, no duraciones, dinámica ni pedal (igual que en la lectura).
 - No hay ralentizaciones escritas (*rall.*): a tempo se mantiene el pulso; usa el modo a mi ritmo o un tempo menor para esos pasajes.
+
+## 7. Ampliación: seis piezas de MuseScore (biblioteca local)
+
+Seis arreglos de piano descargados de MuseScore (PDF + MIDI) se transcribieron a `data/songs` de la instalación. Como son arreglos de terceros, **no se publican**. Para leerlos hizo falta ampliar el motor de partituras (`score.js`) con:
+
+- cambios de compás y de tonalidad;
+- tresillos y fusas;
+- ligaduras por nota dentro de un acorde;
+- segunda voz por pentagrama;
+- cambios de clave y líneas 8va/8vb.
+
+| Pieza | Tonalidad, compás, ♩ | Compases | Nivel |
+|---|---|---|---|
+| *never leave you alone* (Kajiura) | Do, 3/4, 100 | 32 | 3 |
+| *Desiderium* (Kajiura) | Re con modulaciones, 3/4, 172 | 66 | 3 |
+| *Wet Hands* (C418) | La, 4/4, 74 | 26 | 3 |
+| *Inevitabilis* (Kajiura, arr. P. Kelley) | Sol, 3/4, 72 | 35 | 3 |
+| *Quamobrem* (Kajiura) | Re, 4/4 con un 5/4, 70 | anacrusa + 22 | 4 |
+| *Amica Carae Meae* (Kajiura) | Mi♭, 4/4, 76 | 26 | 3 |
+
+### Cómo se verificaron
+
+- **Contra el MIDI exportado de la misma partitura:** cada transcripción se comparó nota a nota (altura y pulso) y no queda ninguna diferencia. Los calderones que el MIDI alarga con compases extra se descontaron.
+- **Contra el PDF, donde manda:** cuando el MIDI pierde notas de un acorde, gana lo escrito, al igual que en la ortografía de las alteraciones. Además se compararon visualmente las partituras dibujadas con el PDF.
+- **En Edge real con MIDI simulado:** cada pieza se tocó completa a mi ritmo, y tres de ellas (*Wet Hands*, *Quamobrem* y *Amica*) también con ritmo al 100 %. Todas resultaron superadas, sin errores de consola.
+
+### Omisiones
+
+No se representan:
+
+- las notas de adorno;
+- el staccato;
+- los arpegios;
+- la dinámica;
+- el *rubato* y los cambios de tempo.
+
+Tampoco se incluye la parte de violín de *Amica*, solo el piano. En *Wet Hands* (compás 17) se simplificó un desplazamiento de semifusa.
+
+### Mejoras de grabado halladas al dibujarlas
+
+- Lo que queda por encima del primer sistema (líneas 8va, notas agudas, cifrados) ya no se recorta.
+- Un silencio común a las dos voces se dibuja una sola vez, centrado.

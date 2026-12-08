@@ -72,6 +72,10 @@ En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nive
 - `level` va de 0 (iniciación) a 3 (avanzado); `time` es `[pulsos, 4]`; `pickup` es la duración de la anacrusa en negras (sus compases se numeran desde 0, como en la partitura). `key` admite tonalidades mayores y menores como `G`, `F`, `Am`.
 - `chords` es opcional: un segmento por compás, `%` para uno vacío y `Sím@pulso` para colocar un cambio dentro del compás. `sections` usa los números de compás impresos; si no hay, se proponen frases de 4 u 8 compases.
 - Las alturas son las que suenan: si la partitura lleva `8va`, escríbelas una octava más arriba.
+- Más duraciones: `t` es fusa; añadir `3` crea un tresillo (`C5e3 D5e3 E5e3` ocupa una negra). En un acorde, `~` puede ir en una sola nota: `[D5~ F#5]h.`.
+- Indicaciones entre notas (solo cambian el dibujo, nunca la altura): `{treble}` / `{bass}` cambian la clave del pentagrama desde ese punto, y `{8va}`, `{8vb}`, `{loco}` abren o cierran una línea de octava. `rhClef` / `lhClef` (`"treble"` o `"bass"`) fijan la clave inicial de cada mano.
+- `rh2` / `lh2` son una segunda voz opcional en el mismo pentagrama (plicas arriba la primera y abajo la segunda). Deben tener los mismos compases que su mano; en los compases donde esa voz calla, escribe un silencio (no se dibuja).
+- `changes` cambia tonalidad o compás en un compás impreso: `"changes": [{ "bar": 8, "time": [5, 4] }, { "bar": 9, "time": [4, 4] }, { "bar": 17, "key": "F" }]`.
 
 Las canciones incluidas son arreglos propios y sencillos de melodías de dominio público; no se copian arreglos editados por terceros.
 

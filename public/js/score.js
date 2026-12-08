@@ -524,6 +524,10 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   }
 
   const tipY = new Map(), dirOf = new Map();
+  // A rest both voices share (same place and value) is printed once, centred, as engravers do.
+  const restKey = (d, e) => `${d}|${e.bar}|${e.inBar}|${e.dur}`;
+  const restsOf = (layer) => new Set(c.staves.flatMap((st, si) => (st.layer === 2) === (layer === 2) ? st.events.filter((e) => e.rest).map((e) => restKey(drawOf(st, si), e)) : []));
+  const rests1 = restsOf(1), rests2 = restsOf(2);
   for (const [si, st] of c.staves.entries()) {
     const d = drawOf(st, si), layer2 = st.layer === 2;
     const isTwo = (e) => two[d].has(e.bar);
@@ -569,7 +573,9 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const above = layer2 ? false : isTwo(e) ? true : upperDraw(d);
       if (e.rest) {
         if (layer2 && !isTwo(e)) continue; // an idle second voice is not printed
-        const dy = isTwo(e) ? (layer2 ? 16 : -16) : 0;
+        const shared = isTwo(e) && (layer2 ? rests1 : rests2).has(restKey(d, e));
+        if (shared && layer2) continue;
+        const dy = isTwo(e) && !shared ? (layer2 ? 16 : -16) : 0;
         out += restGlyph(e, x, t + dy, st.clef);
         if (e.fermata) out += above ? glyph(0xe4c0, x, Math.min(t - 8, t + dy - 8)) : glyph(0xe4c1, x, Math.max(t + 64 + 10, t + dy + 64 + 10));
         continue;
@@ -697,14 +703,17 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     }
     flush();
   });
+  let topY = highest[0] - 2; // the first system has no gap above it: grow the view upwards when something sticks out
   for (const ch of c.chords ?? []) {
     if (!bars[ch.bar]) continue;
     const k = bars[ch.bar].system, y = Math.min(staffTop(k, 0) - 22, highest[k] - 8);
+    if (k === 0) topY = Math.min(topY, y - 16);
     out += `<text class="chord-symbol" x="${xAt(ch.bar, ch.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="17" font-weight="600">${escape(chordLabel(ch, sys))}</text>`;
   }
-  const height = systems.length * sysH + (rhythm ? 0 : 8);
+  const lift = topY < 0 ? Math.ceil(-topY) : 0;
+  const height = systems.length * sysH + (rhythm ? 0 : 8) + lift;
   const description = describePiece(c, title);
-  return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 0 ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
+  return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }
 
 export function countLabel(inBar) {

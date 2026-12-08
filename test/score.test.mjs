@@ -217,3 +217,17 @@ test('song notation: tuplets, 32nds, metre and key changes, a second voice, clef
   assert.ok(svg.includes('8va') && svg.includes('8vb'));
   assert.ok(svg.includes(String.fromCodePoint(0xe07a))); // the treble clef change in the left hand
 });
+
+test('engraving: high first-system marks stay inside the view, and a rest both voices share is printed once', () => {
+  const high = compilePiece({ key: 'C', time: [4, 4], staves: [
+    { clef: 'treble', hand: 'right', voice: '{8va} [B5 B6]e E5e F#5e E5e B5e E5e F#5e E5e' },
+    { clef: 'bass', hand: 'left', voice: 'C3w' }] });
+  const top = Number(pieceSVG(high).match(/viewBox="0 (-?[\d.]+) /)[1]);
+  const y8va = Number(pieceSVG(high).match(/<g class="ottava"><text x="[\d.]+" y="(-?[\d.]+)"/)[1]);
+  assert.ok(y8va - 15 >= top, `8va at ${y8va} must be inside a view starting at ${top}`);
+  assert.match(pieceSVG(compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: 'C5w' }] })), /viewBox="0 0 /);
+  const shared = compilePiece({ key: 'C', time: [4, 4], staves: [
+    { clef: 'treble', hand: 'right', voice: 'C5e D5e E5h rq' },
+    { clef: 'treble', hand: 'right', layer: 2, voice: 'C4h. rq' }] });
+  assert.equal((pieceSVG(shared).match(/class="score-rest"/g) ?? []).length, 1);
+});
