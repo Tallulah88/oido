@@ -193,7 +193,9 @@ export function pieceFeedback(result, q, sys = 'es') {
   if (nothing) { kind = 'listen'; action = 'No se reconocieron ataques. Escucha la entrada y empieza donde suene la primera nota del modelo.'; }
   else if (result.stops) {
     kind = 'slower';
-    action = `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. Repite a ${Math.max(40, q.bpm - 12)} pulsos/min y sigue adelante aunque falles una nota: la continuidad se entrena así.`;
+    action = result.longFermatas
+      ? `${result.longFermatas === 1 ? 'Un calderón superó' : `${result.longFermatas} calderones superaron`} el margen de esta práctica.${result.stops > result.longFermatas ? ' También hubo pausas largas fuera de los calderones.' : ''} No es un juicio sobre tu fraseo.`
+      : `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. Repite a ${Math.max(40, q.bpm - 12)} pulsos/min y sigue adelante aunque falles una nota: la continuidad se entrena así.`;
   } else if (!result.tempoOk && played !== null) {
     kind = 'tempo';
     action = `Escucha otra vez la entrada y cuenta un compás entero antes de empezar; mantén ${q.bpm} pulsos/min.`;

@@ -478,7 +478,7 @@ export function expressionWindows(c, { includeFermatas = false } = {}) {
     ...EXPRESSION[kind],
   }));
   if (includeFermatas) for (const h of c.holds ?? []) {
-    windows.push({ start: pacedBeat(c, h.beat), end: pacedBeat(c, h.end), faster: 0, slower: h.extra / (h.end - h.beat) });
+    windows.push({ start: pacedBeat(c, h.beat), end: pacedBeat(c, h.end), faster: 0, slower: h.extra / (h.end - h.beat), fermata: true });
   }
   return windows;
 }

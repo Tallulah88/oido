@@ -302,6 +302,7 @@ test('guided songs share the model fermata clock; independent playing permits a 
   assert.equal(evaluate(free, 0.32).rhythmScore, 1);
   assert.ok(evaluate(guided, 0.32).rhythmScore < 1);
   assert.equal(evaluate(free, 3).stops, 1);
+  assert.equal(evaluate(free, 3).longFermatas, 1);
   for (const beat of [0, 2, 2.25, 3, 4, 8]) {
     assert.ok(Math.abs(guided.pace.toWritten(guided.pace.toPaced(beat)) - beat) < 1e-9);
   }
@@ -339,4 +340,25 @@ test('an unguided song does not time out before a slightly slower but valid read
   const last = performed.at(-1).t / 1000;
   assert.ok(last > guided.endBeat + 1.5);
   assert.ok(last < free.endBeat);
+});
+
+test('unguided rhythm does not carry a small offset into later bars, but still checks the downbeat', () => {
+  const { compiled: c } = songMaterial(validateSong({ ...tiny, bpm: 60,
+    rh: Array(12).fill('C4q D4q E4q F4q').join(' | '), lh: '' }), settings());
+  let time = 0;
+  const played = Array.from({ length: 48 }, (_, i) => {
+    if (i) time += i < 24 && i % 4 !== 0 ? 1080 : 1000;
+    return { midi: [60, 62, 64, 65][i % 4], t: time };
+  });
+  const opts = { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(c, false) };
+  assert.equal(scorePerformance(c.perf, played, opts).rhythmScore, 1);
+  const delayed = played.map((e, i) => i >= 24 ? { ...e, t: e.t + 360 } : e);
+  const result = scorePerformance(c.perf, delayed, opts);
+  assert.equal(result.events[24].status, 'late');
+  assert.equal(result.events[28].status, 'ok');
+  const stopped = played.map((e, i) => i >= 25 ? { ...e, t: e.t + 1800 } : e);
+  const stoppedResult = scorePerformance(c.perf, stopped, opts);
+  assert.equal(stoppedResult.stops, 1);
+  assert.equal(stoppedResult.events[25].status, 'late');
+  assert.equal(stoppedResult.events[28].status, 'ok');
 });
