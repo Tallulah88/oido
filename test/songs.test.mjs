@@ -316,3 +316,16 @@ test('an opening tempo direction is engraved but does not invent a span or trans
   assert.doesNotMatch(pieceSVG(end), /Tempo rubato/);
   assert.deepEqual(expressionWindows(whole), []);
 });
+
+test('a take drifting from the audible guide is not perfect even when its own pulse is steady', () => {
+  const c = songMaterial(validateSong({ ...tiny, bpm: 60, rh: phrase, lh: '' }), settings()).compiled;
+  const pitches = [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79];
+  const attempts = [1000, 1070].map((interval) => pitches.map((midi, i) => ({ midi, t: 140 + i * interval })));
+  const results = attempts.map((played) => scorePerformance(c.perf, played, {
+    bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(c, true),
+  }));
+  assert.equal(results[0].rhythmScore, 1);
+  assert.equal(results[1].pitchScore, 1);
+  assert.equal(results[1].tempoOk, true);
+  assert.ok(results[1].rhythmScore < 0.85);
+});

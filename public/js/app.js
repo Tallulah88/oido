@@ -1250,7 +1250,8 @@ const trainer = {
       const c = t.compiled;
       const pace = t.timing?.pace ?? (c.tempo?.changes.length ? { toPaced: (beat) => pacedBeat(c, beat), toWritten: (beat) => writtenBeat(c, beat) } : undefined);
       const r = scorePerformance(c.perf, t.played, { bpm: t.bpm, barBeats: c.barBeats, wildcard: t.wildcard,
-        pickup: c.pickup, barStarts: c.barStarts, shortExcerpt: !!t.song, pace, expression: t.timing?.expression, boundedHolds: !!t.timing });
+        pickup: c.pickup, barStarts: c.barStarts, shortExcerpt: !!t.song, pace, expression: t.timing?.expression,
+        boundedHolds: !!t.timing, guided: t.timing?.guided });
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };

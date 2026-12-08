@@ -34,7 +34,7 @@ export function songTiming(c, guided) {
     }
     return writtenBeat(c, target - extra);
   } : (beat) => writtenBeat(c, beat);
-  return { followClock: guided || steady, pace: { toPaced, toWritten }, expression,
+  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression,
     allowance: guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0) };
 }
 

@@ -97,7 +97,7 @@ export function toleranceBeats(perf, spb) {
  * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats (or barStarts, when the metre
  * changes) for locating extras.
  */
-export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0, barStarts = null, shortExcerpt = false, pace, expression = [], boundedHolds = false } = {}) {
+export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0, barStarts = null, shortExcerpt = false, pace, expression = [], boundedHolds = false, guided = false } = {}) {
   const E = perf.map((e) => ({ ...e, beat: pace ? pace.toPaced(e.beat) : e.beat, notes: wildcard ? [0] : e.notes }));
   const bounds = expressionBounds(E, expression);
   // holds[i]: fermatas passed before attack i (prefix count), so "a fermata lies between i2 and i" is one comparison.
@@ -110,7 +110,7 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
   const gap = Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]);
   const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
-  const report = (pairs, spb) => finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt, pace, bounds);
+  const report = (pairs, spb) => finish(E, P, pairs, guided ? target : spb, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt, pace, bounds);
   if (!P.length || !n) return report([], target);
   // A clean, in-order read needs no search over alternate alignments.
   if (n === P.length && E.every((e, i) => pitchCost(e.notes, P[i].notes, wildcard) === 0)) {
@@ -148,7 +148,7 @@ function estimateSpb(E, P, pairs, holds, bounds) {
   return median(ratios);
 }
 
-function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt, pace, bounds) {
+function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt, pace, bounds) {
   const n = E.length, tol = toleranceBeats(E, spb);
   const usedP = new Set(pairs.map(([, j]) => j));
   const events = E.map((e, i) => ({ i, bar: e.bar, inBar: e.inBar, beat: pace ? pace.toWritten(e.beat) : e.beat,
@@ -229,7 +229,7 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, sh
     extras.push(locateExtra(g, E, P, pairs, spb, barBeats, shift, barStarts, pace));
   }
   const measured = steadyGaps > 0 && (pairs.length >= 3 || shortExcerpt && n === 2);
-  const tempoRatio = measured ? (60000 / spb) / bpm : null;
+  const tempoRatio = measured ? (60000 / playedSpb) / bpm : null;
   const tempoOk = tempoRatio !== null && tempoRatio >= tempoRange[0] && tempoRatio <= tempoRange[1];
   const denomP = n + (wildcard ? 0 : extras.length);
   const pitchScore = wildcard ? null : (denomP ? pitchOk / denomP : 0);
@@ -244,7 +244,7 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, sh
   for (const x of extras) if (x.bar !== null) byBar.set(x.bar, (byBar.get(x.bar) ?? 0) + 1);
   const worstBar = [...byBar.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? null;
   return { events, extras, pitchScore, rhythmScore, continuity, stops, hesitations, tempoRatio, tempoOk, pass, worstBar, missed, expressiveGaps,
-    bpmPlayed: measured ? 60000 / spb : null, tolerance: tol };
+    bpmPlayed: measured ? 60000 / playedSpb : null, tolerance: tol };
 }
 
 function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0, barStarts = null, pace) {
