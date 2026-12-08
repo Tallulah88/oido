@@ -232,6 +232,14 @@ export function indexAttacks(staves, holds) {
   return perf;
 }
 
+export function markFreeEnding(compiled, pitchClasses) {
+  const ending = compiled.perf.at(-1);
+  if (!ending || ending.bar !== compiled.bars - 1 || ending.inBar !== 0) return;
+  const needed = ending.hands.length > 1 ? pitchClasses.length : new Set(ending.notes.map((m) => m % 12)).size;
+  ending.freeEnding = { pitchClasses, needed };
+  for (const [s, e] of ending.refs) compiled.staves[s].events[e].freeEnding = true;
+}
+
 /** Fermata spans in beats, merged across staves (a fermata over both hands is one pause). */
 function holdSpans(staves) {
   const spans = staves.flatMap((st) => st.events.filter((e) => e.fermata).map((e) => ({ beat: e.beat, end: e.beat + e.dur })))
@@ -646,11 +654,19 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         if (e.fermata) out += above ? glyph(0xe4c0, x, Math.min(t - 8, t + dy - 8)) : glyph(0xe4c1, x, Math.max(t + 64 + 10, t + dy + 64 + 10));
         continue;
       }
+      const cls = ['score-event', ...(e.perf !== undefined && statuses[e.perf] ? [`ev-${statuses[e.perf]}`] : [])].join(' ');
+      out += `<g class="${cls}"${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
+      if (e.freeEnding) {
+        const middle = t + 32, sx = above ? x + HEAD_W : x;
+        out += `<g class="free-ending">${glyph(0xe104, x, middle)}${line(sx, middle, sx, middle + (above ? -3 : 3) * SP, 1.6)}</g>`;
+        if (e.fermata) out += glyph(above ? 0xe4c0 : 0xe4c1, x - 3, above ? t - 12 : t + 76);
+        if (d === 0 && above) highest[k] = Math.min(highest[k], t - 28);
+        out += '</g>';
+        continue;
+      }
       const dir = stemDir.get(e) ?? -1, ys = e.notes.map((n) => yOf(e, n, t));
       bottomY = Math.max(bottomY, Math.max(...ys) + 14);
       dirOf.set(e, dir);
-      const cls = ['score-event', ...(e.perf !== undefined && statuses[e.perf] ? [`ev-${statuses[e.perf]}`] : [])].join(' ');
-      out += `<g class="${cls}"${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
       if (e.clef !== 'rhythm') {
         for (const [i] of e.notes.entries()) {
           const y = ys[i];
@@ -809,7 +825,8 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
   const height = Math.ceil(bottomY) + lift;
   const directions = (c.tempoDirections ?? []).map((m) => `${TEMPO_DIRECTIONS[m.kind]}, compás ${barNo(c, m.bar)}`);
-  const description = [describePiece(c, title), ...directions].join('. ');
+  const description = [describePiece(c, title), ...directions,
+    ...(c.perf.at(-1)?.freeEnding ? ['Compás final: acorde de disposición libre'] : [])].join('. ');
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }
 

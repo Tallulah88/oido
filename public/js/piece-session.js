@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
+import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
 import { noteName } from './theory.js';
 import { TEMPO_RANGE } from './performance.js';
 
@@ -151,11 +151,14 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
-  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, uncertainTempoAtStart,
+  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, uncertainTempoAtStart,
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from],
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
     barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
+  const ending = compiled.perf.at(-1)?.freeEnding;
+  if (ending && to === compiled.bars - 1) markFreeEnding(cut, ending.pitchClasses);
+  return cut;
 }
 
 /**
@@ -190,6 +193,7 @@ const where = (c, bar, inBar) => `compás ${barNo(c, bar)}, ${beatLabel(inBar)}`
 
 /** Written names of an expected attack (as spelled in the score, so B♭ stays B♭). */
 export function expectedNames(compiled, perfEvent, sys = 'es') {
+  if (perfEvent.freeEnding) return perfEvent.freeEnding.pitchClasses.map((pc) => noteName(60 + pc, sys));
   const notes = [];
   for (const [s, e] of perfEvent.refs ?? []) for (const n of compiled.staves[s].events[e].notes) if (!n.tieIn) notes.push(n);
   // Low to high, like the played notes, so «tocaste X-Y; está escrito Z-W» compares note by note.
@@ -228,9 +232,9 @@ export function pieceFeedback(result, q, sys = 'es') {
   for (const e of result.events) {
     const p = c.perf[e.i];
     if (e.status === 'missed') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'missed',
-      text: `${where(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : expectedNames(c, p, sys).join('-')}` });
+      text: `${where(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : p.freeEnding ? 'el acorde de cierre' : expectedNames(c, p, sys).join('-')}` });
     else if (e.status === 'wrong' || e.status === 'partial') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'pitch',
-      text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; está escrito ${expectedNames(c, p, sys).join('-')}` });
+      text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; ${p.freeEnding ? 'el cierre de esta práctica reconoce la tríada' : 'está escrito'} ${expectedNames(c, p, sys).join('-')}` });
     else if (!advisory && (e.status === 'late' || e.status === 'early')) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
       text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'} (${Math.abs(e.dev).toFixed(2)} pulsos)` });
   }

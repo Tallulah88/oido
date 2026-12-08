@@ -1204,8 +1204,9 @@ const trainer = {
       kb.mark(n, 'wrong');
       // The aid fades in only when needed: the written name appears after a second miss on the same attack.
       if (r.errors >= 2) {
-        for (const m of t.compiled.perf[r.i].notes) kb.mark(m, 'target', noteName(m, sys, true));
-        this.setFeedback(`Está escrito ${expectedNames(t.compiled, t.compiled.perf[r.i], sys).join('-')}`, 'bad');
+        const attack = t.compiled.perf[r.i], names = expectedNames(t.compiled, attack, sys).join('-');
+        if (!attack.freeEnding) for (const m of attack.notes) kb.mark(m, 'target', noteName(m, sys, true));
+        this.setFeedback(attack.freeEnding ? `Cierre libre: usa notas del acorde ${names}, en cualquier octava` : `Está escrito ${names}`, 'bad');
       }
     } else if (r.type === 'partial') kb.mark(n, 'ok');
     else if (r.type === 'advance' || r.type === 'done') {

@@ -2,7 +2,7 @@
 // for the player's own transcriptions. A song is practised whole or by sections, with either hand or both, in two ways:
 //   study («A mi ritmo»): the score waits as long as needed for each note or chord (StudyFollower);
 //   tempo («Con ritmo»): count-in, optional metronome and the other hand as accompaniment, scored by performance.js.
-import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, EXPRESSION, TEMPO_DIRECTIONS } from './score.js';
+import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, markFreeEnding, EXPRESSION, TEMPO_DIRECTIONS } from './score.js';
 import { barExtract } from './piece-session.js';
 
 export const SONG_LEVELS = ['Iniciación · mano derecha', 'Dos manos · bajos sencillos', 'Acompañamiento con acordes', 'Avanzado'];
@@ -169,6 +169,17 @@ export function validateSong(raw) {
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up
   if (!compiled.perf.length) throw new Error('La canción no tiene ninguna nota');
   song.bars = compiled.bars;
+  if (raw.freeEnding !== undefined) {
+    if (raw.freeEnding !== true) throw new Error('«freeEnding» solo admite true');
+    const attacks = compiled.perf.filter((e) => e.bar === compiled.bars - 1);
+    const pcs = [...new Set(attacks[0]?.notes.map((m) => m % 12))];
+    if (attacks.length !== 1 || attacks[0].inBar !== 0 || attacks[0].dur !== compiled.barLens.at(-1) || pcs.length !== 3 || !pcs.some((r) =>
+      pcs.includes((r + 7) % 12) && (pcs.includes((r + 4) % 12) || pcs.includes((r + 3) % 12)))) {
+      throw new Error('«freeEnding» necesita un único acorde mayor o menor que ocupe el compás final');
+    }
+    song.freeEnding = true;
+    markFreeEnding(compiled, pcs);
+  }
   if (raw.tempoDirections !== undefined) {
     const first = compiled.firstBarNumber, last = first + compiled.bars - 1;
     if (!Array.isArray(raw.tempoDirections) || raw.tempoDirections.length > 100) throw new Error('«tempoDirections» debe ser una lista (como mucho 100 indicaciones)');
@@ -216,6 +227,7 @@ function compiledSong(song, hand = 'both') {
     const c = compilePiece(handPiece(songPiece(song), hand));
     c.holds = parts.both.holds;
     c.perf = indexAttacks(c.staves, c.holds);
+    if (parts.both.perf.at(-1)?.freeEnding) markFreeEnding(c, parts.both.perf.at(-1).freeEnding.pitchClasses);
     parts[hand] = c;
   }
   compiledSongs.set(song, parts);

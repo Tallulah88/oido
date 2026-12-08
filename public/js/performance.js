@@ -17,10 +17,17 @@ export function groupOnsets(notes, gap = CHORD_MS) {
 }
 
 const setDiff = (a, b) => a.filter((x) => !b.includes(x));
-function pitchCost(expected, played, wildcard) {
+const allowedPitch = (e, midi) => e.freeEnding ? e.freeEnding.pitchClasses.includes(midi % 12) : e.notes.includes(midi);
+
+function pitchCost(e, played, wildcard = false) {
   if (wildcard) return 0;
-  const missing = setDiff(expected, played).length, extra = setDiff(played, expected).length;
-  return (missing + extra) / (expected.length + played.length); // a wrong single note costs 1, less than missing + extra (2)
+  if (e.freeEnding) {
+    const classes = [...new Set(played.map((m) => m % 12))], extra = setDiff(classes, e.freeEnding.pitchClasses).length;
+    const missing = Math.max(0, e.freeEnding.needed - (classes.length - extra));
+    return (missing + extra) / (e.freeEnding.needed + classes.length);
+  }
+  const missing = setDiff(e.notes, played).length, extra = setDiff(played, e.notes).length;
+  return (missing + extra) / (e.notes.length + played.length); // a wrong single note costs 1, less than missing + extra (2)
 }
 
 /** Timing cost of playing beat interval db as dt ms at the assumed tempo. A long gap is a stop, not a misplaced note. */
@@ -65,7 +72,7 @@ function align(E, P, spb, tol, wildcard, holds, bounds) {
   const dp = Array.from({ length: n }, () => new Float64Array(m).fill(INF));
   const from = Array.from({ length: n }, () => new Int32Array(m).fill(-1));
   for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-    const pc = pitchCost(E[i].notes, P[j].notes, wildcard);
+    const pc = pitchCost(E[i], P[j].notes, wildcard);
     let best = i + j + pc, arg = -1; // everything before (i, j) is missing/extra
     for (let i2 = Math.max(0, i - WINDOW); i2 < i; i2++) {
       const flexible = bounds(i2, i);
@@ -120,7 +127,7 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
     barStarts, shortExcerpt, pace, bounds, shortExcerpt && !guided);
   if (!P.length || !n) return report([], target);
   // A clean, in-order read needs no search over alternate alignments.
-  if (n === P.length && E.every((e, i) => pitchCost(e.notes, P[i].notes, wildcard) === 0)) {
+  if (n === P.length && E.every((e, i) => pitchCost(e, P[i].notes, wildcard) === 0)) {
     const pairs = E.map((_, i) => [i, i]);
     const spb = estimateSpb(E, P, pairs, holds, bounds) ?? target, tol = toleranceBeats(E, spb);
     const error = (i) => {
@@ -218,8 +225,8 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
     const ev = events[i], exp = E[i].notes, got = P[j].raw;
     ev.attackTime = P[j].t;
     ev.played = got;
-    const pitchGood = wildcard || (setDiff(exp, got).length === 0 && setDiff(got, exp).length === 0);
-    const partial = !pitchGood && !wildcard && setDiff(exp, got).length < exp.length;
+    const pitchGood = pitchCost(E[i], got, wildcard) === 0;
+    const partial = !pitchGood && !wildcard && got.some((m) => allowedPitch(E[i], m));
     if (pitchGood) pitchOk++;
     if (onTime(i)) timeOk++;
     if (localTiming.has(i)) ev.dev = localTiming.get(i);
@@ -232,14 +239,15 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
     const prev = pairs.filter(([, j]) => j < g.j).at(-1);
     if (!wildcard && prev) {
       const ev = events[prev[0]], gp = P[prev[1]];
-      if (g.t - gp.t < 220 && g.raw.every((x) => ev.expected.includes(x) && !ev.played.includes(x))) {
+      const expected = E[ev.i];
+      if (g.t - gp.t < 220 && g.raw.every((x) => allowedPitch(expected, x) && !ev.played.includes(x))) {
+        const wasCorrect = pitchCost(expected, ev.played) === 0;
         ev.played = [...ev.played, ...g.raw].sort((a, b) => a - b);
-        const missing = setDiff(ev.expected, ev.played).length, extra = setDiff(ev.played, ev.expected).length;
         // Completed but with a wrong key still in it: the chord is not right, only no longer incomplete.
-        if (!missing && !extra) {
-          pitchOk++;
+        if (pitchCost(expected, ev.played) === 0) {
+          if (!wasCorrect) pitchOk++;
           ev.status = onTime(ev.i) ? 'ok' : ev.dev > 0 ? 'late' : 'early';
-        } else ev.status = missing < ev.expected.length ? 'partial' : 'wrong';
+        } else ev.status = 'partial';
         continue;
       }
     }
@@ -299,9 +307,9 @@ export class StudyFollower {
   press(midi) {
     if (this.done) return { type: 'done' };
     const e = this.perf[this.i];
-    if (!e.notes.includes(midi)) { this.errors[this.i]++; return { type: 'wrong', i: this.i, errors: this.errors[this.i] }; }
+    if (!allowedPitch(e, midi)) { this.errors[this.i]++; return { type: 'wrong', i: this.i, errors: this.errors[this.i] }; }
     this.got.add(midi);
-    if (e.notes.every((x) => this.got.has(x))) {
+    if (pitchCost(e, [...this.got]) === 0) {
       const i = this.i; this.i++; this.got = new Set();
       return { type: this.done ? 'done' : 'advance', i, clean: this.errors[i] === 0 };
     }

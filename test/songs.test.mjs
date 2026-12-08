@@ -420,6 +420,26 @@ test('timing feedback locates thirds of a beat as triplets rather than sixteenth
   assert.equal(beatLabel(1.25), 'pulso 2 (1.ª semicorchea)');
 });
 
+test('free ending displays diamonds but accepts different inversions and doublings, not an unrelated chord', () => {
+  const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q F4q | C5w^',
+    lh: 'C3w | [C3 E3 G3]w^', freeEnding: true,
+    sections: [{ name: 'Inicio', from: 1, to: 1 }, { name: 'Cierre', from: 2, to: 2 }] });
+  const c = songMaterial(song, settings()).compiled;
+  assert.equal([...pieceSVG(c).matchAll(/class="free-ending"/g)].length, 2);
+  const cut = (section, hand = 'both') => songMaterial(song, settings({ songSection: section, songHand: hand })).compiled;
+  assert.doesNotMatch(pieceSVG(cut('0')), /class="free-ending"/);
+  assert.equal(cut('1').perf[0].freeEnding.needed, 3);
+  assert.equal(cut('1', 'right').perf[0].freeEnding.needed, 1);
+  const ending = cut('1'), evaluate = (notes) => scorePerformance(ending.perf, notes.map((midi, i) => ({ midi, t: i * 10 })),
+    { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(ending, false) });
+  for (const notes of [[52, 55, 60, 72], [43, 64, 72]]) assert.equal(evaluate(notes).pass, true);
+  assert.equal(evaluate([52, 56, 60]).pitchScore, 0);
+  const follower = new StudyFollower(ending.perf);
+  for (const m of [43, 64]) assert.equal(follower.press(m).type, 'partial');
+  assert.equal(follower.press(72).type, 'done');
+  assert.throws(() => validateSong({ ...tiny, freeEnding: true }), /acorde mayor o menor/);
+});
+
 test('only the listening example changes pace for a bounded direction and returns to tempo', () => {
   const c = songMaterial(validateSong({ ...tiny, rh: phrase, lh: '', bpm: 60,
     tempoDirections: [{ bar: 1, kind: 'accel' }, { bar: 2, kind: 'moltoRit' }, { bar: 3, kind: 'aTempo' }] }), settings()).compiled;
