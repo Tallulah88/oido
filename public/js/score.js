@@ -465,6 +465,24 @@ const keyGlyphs = (fifths, clef, x, t) => {
 };
 const timeGlyphs = (beats, x, mid) => glyph(0xe080 + beats, x, mid - 16) + glyph(0xe084, x, mid + 16);
 
+export const EXPRESSION = {
+  rit: { label: 'rit.', faster: 0.05, slower: 0.45 },
+  rall: { label: 'rall.', faster: 0.05, slower: 0.45 },
+  accel: { label: 'accel.', faster: 0.30, slower: 0.05 },
+  rubato: { label: 'rubato', faster: 0.23, slower: 0.30 },
+};
+
+export function expressionWindows(c, { includeFermatas = false } = {}) {
+  const windows = (c.expression ?? []).map(({ from, to, kind }) => ({
+    start: pacedBeat(c, Math.max(0, c.barStarts[from])), end: pacedBeat(c, c.barStarts[to] + c.barLens[to]),
+    ...EXPRESSION[kind],
+  }));
+  if (includeFermatas) for (const h of c.holds ?? []) {
+    windows.push({ start: pacedBeat(c, h.beat), end: pacedBeat(c, h.end), faster: 0, slower: h.extra / (h.end - h.beat) });
+  }
+  return windows;
+}
+
 /**
  * Engrave a compiled piece. statuses: {perfIndex: 'ok'|'wrong'|'missed'|'timing'|'extra'|'cursor'}.
  * Each attack group carries data-ev so the practice screen can mark it without re-engraving.
@@ -482,7 +500,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two);
   const nDraw = lists.length, grand = nDraw === 2;
   const staffGap = labels ? 92 : 76;
-  const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0);
+  const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0) + (c.expression?.length ? 24 : 0);
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
   const top = (rhythm ? 34 : 46) + chordSpace;
   let out = '';
@@ -759,6 +777,20 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     const k = bars[m.bar].system, y = Math.min(staffTop(k, 0) - 22, highest[k] - 8) - (c.chords?.length ? 22 : 0);
     if (k === 0) topY = Math.min(topY, y - 16);
     out += `<text class="tempo-mark" x="${xAt(m.bar, m.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="16" font-weight="600">♩ = ${m.bpm}</text>`;
+  }
+  for (const m of c.expression ?? []) {
+    const k = bars[m.from].system;
+    const y = Math.min(staffTop(k, 0) - 22, highest[k] - 8) - (c.chords?.length ? 22 : 0) - (tempoMarks.length ? 22 : 0);
+    if (k === 0) topY = Math.min(topY, y - 16);
+    const start = bars[m.from].slots[0].x;
+    out += `<text class="expression-mark" x="${start.toFixed(1)}" y="${y.toFixed(1)}" font-size="16" font-style="italic">${EXPRESSION[m.kind].label}</text>`;
+    for (let system = k; system <= bars[m.to].system; system++) {
+      const end = Math.min(m.to, systems[system].bars.at(-1));
+      const x1 = system === k ? start + 62 : bars[systems[system].bars[0]].x;
+      const x2 = bars[end].end - 4;
+      const lineY = y + (system - k) * sysH - 4;
+      if (x2 > x1) out += `<path class="expression-span" d="M${x1.toFixed(1)} ${lineY.toFixed(1)}H${x2.toFixed(1)}" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>`;
+    }
   }
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
   const height = Math.ceil(bottomY) + lift;

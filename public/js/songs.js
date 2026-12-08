@@ -2,7 +2,7 @@
 // for the player's own transcriptions. A song is practised whole or by sections, with either hand or both, in two ways:
 //   study («A mi ritmo»): the score waits as long as needed for each note or chord (StudyFollower);
 //   tempo («Con ritmo»): count-in, optional metronome and the other hand as accompaniment, scored by performance.js.
-import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks } from './score.js';
+import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, EXPRESSION } from './score.js';
 import { barExtract } from './piece-session.js';
 
 export const SONG_LEVELS = ['Iniciación · mano derecha', 'Dos manos · bajos sencillos', 'Acompañamiento con acordes', 'Avanzado'];
@@ -111,6 +111,7 @@ export function songPiece(song) {
   if (song.lh && song.lh2) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh2, layer: 2 });
   const first = song.pickup ? 0 : 1;
   return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, bpm: song.bpm, ...(song.chords ? { chords: song.chords } : {}),
+    ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
@@ -165,6 +166,17 @@ export function validateSong(raw) {
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up
   if (!compiled.perf.length) throw new Error('La canción no tiene ninguna nota');
   song.bars = compiled.bars;
+  if (raw.expression !== undefined) {
+    const first = compiled.firstBarNumber, last = first + compiled.bars - 1;
+    if (!Array.isArray(raw.expression) || raw.expression.length > 40) throw new Error('«expression» debe ser una lista (como mucho 40 pasajes)');
+    song.expression = raw.expression.map((x) => {
+      if (!x || !Object.hasOwn(EXPRESSION, x.kind) || !Number.isInteger(x.from) || !Number.isInteger(x.to)
+        || x.from < first || x.to > last || x.from > x.to) throw new Error(`Pasaje expresivo no válido: usa «rit», «rall», «accel» o «rubato» y compases entre ${first} y ${last}`);
+      return { kind: x.kind, from: x.from, to: x.to };
+    }).sort((a, b) => a.from - b.from);
+    if (song.expression.some((x, i, a) => i && x.from <= a[i - 1].to)) throw new Error('Los pasajes expresivos no pueden solaparse');
+    compiled.expression = song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first }));
+  }
   song.sections = [];
   if (raw.sections !== undefined) {
     if (!Array.isArray(raw.sections) || raw.sections.length > 40) throw new Error('«sections» debe ser una lista (como mucho 40 secciones)');

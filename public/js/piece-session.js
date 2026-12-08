@@ -87,11 +87,13 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     });
   const perf = indexAttacks(staves, holds);
   const chords = (compiled.chords ?? []).filter(inRange).map((ch) => ({ ...ch, bar: ch.bar - from, beat: ch.beat - base }));
+  const expression = compiled.expression?.filter((x) => x.from <= to && x.to >= from)
+    .map((x) => ({ ...x, from: Math.max(x.from, from) - from, to: Math.min(x.to, to) - from }));
   const tempo = compiled.tempo && tempoTrack(tempoAt(compiled, base), compiled.tempo.changes
     .filter((m) => inRange(m) && m.beat > base + 1e-9)
     .map((m) => ({ ...m, bar: m.bar - from, beat: m.beat - base })));
   const slice = (arr) => arr?.slice(from, to + 1);
-  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, fromBar: (compiled.fromBar ?? 0) + from,
+  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from],
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
     barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
@@ -158,7 +160,7 @@ export function pieceFeedback(result, q, sys = 'es') {
     { id: 'continuity', label: 'Continuidad', value: result.continuity },
   ];
   const played = result.bpmPlayed ? Math.round(result.bpmPlayed) : null;
-  const tempo = played === null ? 'tempo sin medir (muy pocos ataques)'
+  const tempo = played === null ? (result.expressiveGaps ? 'Sin tempo medio medido: pasaje expresivo' : 'tempo sin medir (muy pocos ataques)')
     : `${played} pulsos/min${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
   const focusBar = result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
   let action, kind;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
-import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat } from '../public/js/score.js';
+import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
 import { pieceQuestionScript, pieceClicks } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
@@ -219,4 +219,71 @@ test('invalid or ambiguous tempo markers are rejected rather than silently moved
   assert.throws(() => validateSong({ ...tiny, tempoChanges: [{ bar: 1, bpm: 130 }] }), /tempo inicial/);
   assert.throws(() => validateSong({ ...tiny, tempoChanges: [{ bar: 2, beat: 5, bpm: 130 }] }), /compás 2/);
   assert.throws(() => validateSong({ ...tiny, tempoChanges: [{ bar: 2, bpm: 130 }, { bar: 2, bpm: 140 }] }), /misma posición/);
+});
+
+const phrase = 'C4q D4q E4q F4q | G4q A4q B4q C5q | D5q E5q F5q G5q';
+function expressiveTake(kind, intervals, change = () => {}) {
+  const song = validateSong({ ...tiny, bpm: 60, rh: phrase, lh: '', expression: kind ? [{ kind, from: 2, to: 2 }] : [] });
+  const { compiled: c } = songMaterial(song, settings());
+  let t = 2000;
+  const played = c.perf.map((e, i) => {
+    if (i) t += 1000 * (intervals[i - 5] ?? 1);
+    return { t, midi: e.notes[0] };
+  });
+  change(played);
+  return scorePerformance(c.perf, played, { bpm: 60, barStarts: c.barStarts, shortExcerpt: true, expression: expressionWindows(c) });
+}
+
+test('a written ritardando accepts different readings without shifting the following phrase or hiding a wrong pitch', () => {
+  for (const intervals of [[1.07, 1.15, 1.21, 1.3], [1, 1.15, 1.29, 1.43]]) {
+    const r = expressiveTake('rit', intervals);
+    assert.equal(r.pass, true);
+    assert.equal(r.bpmPlayed, 60);
+    assert.equal(r.rhythmScore, 1);
+    const wrong = expressiveTake('rit', intervals, (played) => { played[6].midi += 1; });
+    assert.equal(wrong.events[6].status, 'wrong');
+    assert.ok(wrong.pitchScore < 1);
+  }
+  assert.ok(expressiveTake(null, [1.07, 1.15, 1.21, 1.3]).rhythmScore < 1, 'the same timing is not excused outside an explicit marking');
+});
+
+test('accelerando and rubato are distinct from a reversal, restart or missing attack', () => {
+  assert.equal(expressiveTake('accel', [0.95, 0.9, 0.8, 0.72]).rhythmScore, 1);
+  assert.equal(expressiveTake('rubato', [0.9, 1.1, 0.94, 1.25]).rhythmScore, 1);
+  assert.ok(expressiveTake('rit', [0.7, 0.7, 0.7, 0.7]).rhythmScore < 0.85);
+  const stop = expressiveTake('rubato', [0.95, 3.4, 0.95, 1.2]);
+  assert.equal(stop.pass, false);
+  assert.ok(stop.stops > 0 || stop.missed > 0);
+  const omitted = expressiveTake('rubato', [0.9, 1.1, 0.94, 1.25], (played) => played.splice(6, 1));
+  assert.equal(omitted.events[6].status, 'missed');
+});
+
+test('an excerpt retains the expressive passage, while the original PDF direction is not inferred from MIDI', () => {
+  const song = validateSong({ ...tiny, rh: phrase, lh: '', expression: [{ kind: 'rall', from: 1, to: 2 }],
+    sections: [{ name: 'Práctica', from: 2, to: 3 }] });
+  const { compiled: c } = songMaterial(song, settings({ songSection: '0' }));
+  assert.match(pieceSVG(c), /class="expression-mark"[^>]*>rall\./);
+  assert.deepEqual(expressionWindows(c).map((x) => [x.start, x.end]), [[0, 4]]);
+  assert.throws(() => validateSong({ ...tiny, rh: phrase, lh: '', expression: [{ kind: 'rit', from: 1, to: 2 }, { kind: 'rubato', from: 2, to: 3 }] }), /solaparse/);
+});
+
+test('one written ornament does not make the surrounding steady pulse mechanically strict', () => {
+  const song = validateSong({ ...tiny, bpm: 60, rh: 'C4t D4t E4e. F4e G4q A4q B4e | ' + phrase, lh: '' });
+  const { compiled: c } = songMaterial(song, settings());
+  const wiggle = [0, 92, 92, 0, 0, -92, -92, 0];
+  const played = c.perf.map((e, i) => ({ t: 1000 + e.beat * 1000 + (i < 3 ? 0 : wiggle[(i - 3) % wiggle.length]), midi: e.notes[0] }));
+  const opts = { bpm: 60, shortExcerpt: true };
+  assert.equal(scorePerformance(c.perf, played, opts).pass, true);
+  const wrong = played.map((p, i) => i === 9 ? { ...p, midi: p.midi + 1 } : p);
+  assert.equal(scorePerformance(c.perf, wrong, opts).events[9].status, 'wrong');
+});
+
+test('a fermata in one hand allows the other hand to move within the lengthened span', () => {
+  const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q F4q | G4w', lh: 'C3h^ E3h | F3w' });
+  const { compiled: c } = songMaterial(song, settings());
+  const opts = { bpm: 60, shortExcerpt: true, expression: expressionWindows(c, { includeFermatas: true }) };
+  for (const fractions of [[0, 1.3, 2.55, 3.55, 4.55], [0, 1.7, 3.45, 4.45, 5.45]]) {
+    const played = c.perf.flatMap((e, i) => e.notes.map((midi) => ({ t: 1000 + fractions[i] * 1000, midi })));
+    assert.equal(scorePerformance(c.perf, played, opts).rhythmScore, 1);
+  }
 });

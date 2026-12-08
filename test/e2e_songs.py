@@ -31,6 +31,9 @@ REST = {'title': 'Silencio escrito', 'level': 1, 'bpm': 260, 'rh': 'C4q rh. | ' 
 TEMPO = {'title': 'Cambio de tempo', 'level': 1, 'bpm': 120, 'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q',
          'tempoChanges': [{'bar': 1, 'beat': 3, 'bpm': 60}, {'bar': 2, 'bpm': 240}],
          'sections': [{'name': 'Final', 'from': 2, 'to': 2}]}
+EXPRESSION = {'title': 'Frase expresiva', 'level': 1, 'bpm': 120,
+              'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q | D5q E5q F5q G5q',
+              'expression': [{'kind': 'rit', 'from': 2, 'to': 3}]}
 
 
 def song_ids(page):
@@ -130,6 +133,21 @@ def run(url, headed=False):
         home(page)
         set_select(page, '#card-songs [data-practice-setting="songSection"]', '0')
         assert '240 pulsos/min' in page.locator('#card-songs [data-practice-setting="songTempo"] option:checked').text_content()
+
+        choose_song(page, next(o['id'] for o in ids if 'Frase expresiva' in o['text']))
+        assert 'pasajes marcados' in card.text_content()
+        page.uncheck('#card-songs [data-practice-setting="songClick"]')
+        start(page)
+        assert page.locator('#p-score .expression-mark').all_text_contents() == ['rit.']
+        started = time.perf_counter()
+        offsets = (0, 0.5, 1, 1.5, 2, 2.56, 3.16, 3.80, 4.46, 5.14, 5.83, 6.55)
+        for attack, offset in zip(take(page)['perf'], offsets, strict=True):
+            time.sleep(max(0, started + offset - time.perf_counter()))
+            press(page, attack['notes'], 25)
+        r = report(page)
+        assert r['title'].startswith('✓') and '100 %Ritmo' in r['kpis'], r
+        home(page)
+        page.check('#card-songs [data-practice-setting="songClick"]')
 
         # Tempo mode with a pickup, at 70 %, both hands, click on: aligned and passed; the report offers the next tempo.
         choose_song(page, 12)
@@ -248,6 +266,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'larga.json').write_text(json.dumps(LONG, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'silencio.json').write_text(json.dumps(REST, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'tempo.json').write_text(json.dumps(TEMPO, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')
         extra = []
         if not fixtures.private_assets_present():
