@@ -78,7 +78,7 @@ Seis arreglos de piano descargados de MuseScore (PDF + MIDI) se transcribieron a
 | *never leave you alone* (Kajiura) | Do, 3/4, 100 | 32 | 3 |
 | *Desiderium* (Kajiura) | Re con modulaciones, 3/4, 172 | 66 | 3 |
 | *Wet Hands* (C418) | La, 4/4, 74 | 26 | 3 |
-| *Inevitabilis* (Kajiura, arr. P. Kelley) | Sol, 3/4, 72 | 35 | 3 |
+| *Inevitabilis* (Kajiura, arr. P. Kelley) | Sol, 3/4, 60 al inicio (antes configurado a 72) | 35 | 3 |
 | *Quamobrem* (Kajiura) | Re, 4/4 con un 5/4, 70 | anacrusa + 22 | 4 |
 | *Amica Carae Meae* (Kajiura) | Mi♭, 4/4, 76 | 26 | 3 |
 
@@ -86,6 +86,7 @@ Seis arreglos de piano descargados de MuseScore (PDF + MIDI) se transcribieron a
 
 - **Contra el MIDI exportado de la misma partitura:** se compararon alturas y pulsos, descontando los compases extra de los calderones. Una auditoría posterior de las copias instaladas encontró discrepancias al volver a comparar los ataques: no debe tomarse el resultado inicial como garantía de igualdad.
 - **Contra el PDF, donde manda:** la revisión original dio prioridad a lo escrito cuando difería del MIDI. Una auditoría posterior con reconocimiento óptico local aportó una segunda referencia de alturas y posiciones, no una certificación de toda la notación. En *Amica Carae Meae* coinciden los ataques del piano al excluir el violín y descontar un compás sin ataques del MIDI. Eso no resuelve todas las diferencias de *Inevitabilis*, ni el desacuerdo entre el lector óptico y el MIDI en *Quamobrem*. No sustituir la partitura por ninguna de estas referencias automáticas sin comprobar los compases discrepantes.
+- **Tempo inicial:** la lectura de la cabecera de *Inevitabilis* mediante OCR de texto local concuerda con los 60 pulsos/min del comienzo del MIDI. Tanto esa cabecera como la de *Amica Carae Meae* indican rubato. Las indicaciones de cabecera se muestran sin convertir los cambios del MIDI en marcas obligatorias ni asignar un alcance sin verificar.
 - **En Edge real con MIDI simulado:** cada pieza se tocó completa a mi ritmo, y tres de ellas (*Wet Hands*, *Quamobrem* y *Amica*) también con ritmo al 100 %. Todas resultaron superadas, sin errores de consola.
 
 ### Omisiones

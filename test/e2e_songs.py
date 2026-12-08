@@ -135,10 +135,12 @@ def run(url, headed=False):
         assert '240 pulsos/min' in page.locator('#card-songs [data-practice-setting="songTempo"] option:checked').text_content()
 
         choose_song(page, next(o['id'] for o in ids if 'Frase expresiva' in o['text']))
-        assert 'pasajes marcados' in card.text_content()
+        assert 'guía sonora' in card.text_content()
         page.uncheck('#card-songs [data-practice-setting="songClick"]')
+        assert 'Desplaza la partitura a mano' in card.text_content()
         start(page)
         assert page.locator('#p-score .expression-mark').all_text_contents() == ['rit.']
+        assert page.locator('#p-score [data-score-bar]').count() == 0
         started = time.perf_counter()
         offsets = (0, 0.5, 1, 1.5, 2, 2.56, 3.16, 3.80, 4.46, 5.14, 5.83, 6.55)
         for attack, offset in zip(take(page)['perf'], offsets, strict=True):

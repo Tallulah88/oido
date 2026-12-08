@@ -111,6 +111,7 @@ export function songPiece(song) {
   if (song.lh && song.lh2) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh2, layer: 2 });
   const first = song.pickup ? 0 : 1;
   return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, bpm: song.bpm, ...(song.chords ? { chords: song.chords } : {}),
+    ...(song.openingTempoText ? { openingTempoText: song.openingTempoText } : {}),
     ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
@@ -135,6 +136,7 @@ export function validateSong(raw) {
   if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [pulsos, 4], por ejemplo [3, 4]');
   if (!Number.isFinite(song.bpm) || song.bpm < 30 || song.bpm > 260) throw new Error('«bpm» debe estar entre 30 y 260');
   song.bpm = Math.round(song.bpm);
+  if (raw.openingTempoText !== undefined) song.openingTempoText = str(raw.openingTempoText, 48, 'openingTempoText', true);
   if (!song.rh && !song.lh) throw new Error('Hace falta al menos una mano («rh» o «lh»)');
   for (const k of ['rhClef', 'lhClef']) if (raw[k] !== undefined) {
     if (!['treble', 'bass'].includes(raw[k])) throw new Error(`«${k}» debe ser "treble" o "bass"`);

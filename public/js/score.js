@@ -489,7 +489,7 @@ export function expressionWindows(c, { includeFermatas = false } = {}) {
  */
 export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '' } = {}) {
   const c = compiled;
-  const tempoMarks = c.tempo ? [{ bar: 0, inBar: c.pickup ? c.barBeats - c.pickup : 0, bpm: c.tempo.bpm }, ...c.tempo.changes] : [];
+  const tempoMarks = c.tempo ? [{ bar: 0, inBar: c.pickup ? c.barBeats - c.pickup : 0, bpm: c.tempo.bpm, text: c.openingTempoText }, ...c.tempo.changes] : [];
   for (const st of c.staves) for (const e of st.events) { e.vshift = false; e.clef ??= st.clef; e.ott ??= 0; }
   const lists = staffEvents(c);
   const drawn = lists.map((list, d) => c.staves.find((st, si) => drawOf(st, si) === d && st.layer !== 2) ?? c.staves.find((st, si) => drawOf(st, si) === d));
@@ -776,7 +776,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   for (const m of tempoMarks) {
     const k = bars[m.bar].system, y = Math.min(staffTop(k, 0) - 22, highest[k] - 8) - (c.chords?.length ? 22 : 0);
     if (k === 0) topY = Math.min(topY, y - 16);
-    out += `<text class="tempo-mark" x="${xAt(m.bar, m.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="16" font-weight="600">♩ = ${m.bpm}</text>`;
+    out += `<text class="tempo-mark" x="${xAt(m.bar, m.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="16" font-weight="600">♩ = ${m.bpm}${m.text ? ` · ${escape(m.text)}` : ''}</text>`;
   }
   for (const m of c.expression ?? []) {
     const k = bars[m.from].system;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
 import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
-import { pieceQuestionScript, pieceClicks } from '../public/js/piece-session.js';
+import { pieceQuestionScript, pieceClicks, songTiming } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
 
@@ -281,9 +281,38 @@ test('one written ornament does not make the surrounding steady pulse mechanical
 test('a fermata in one hand allows the other hand to move within the lengthened span', () => {
   const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q F4q | G4w', lh: 'C3h^ E3h | F3w' });
   const { compiled: c } = songMaterial(song, settings());
-  const opts = { bpm: 60, shortExcerpt: true, expression: expressionWindows(c, { includeFermatas: true }) };
+  const opts = { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(c, false) };
   for (const fractions of [[0, 1.3, 2.55, 3.55, 4.55], [0, 1.7, 3.45, 4.45, 5.45]]) {
     const played = c.perf.flatMap((e, i) => e.notes.map((midi) => ({ t: 1000 + fractions[i] * 1000, midi })));
     assert.equal(scorePerformance(c.perf, played, opts).rhythmScore, 1);
   }
+});
+
+test('guided songs share the model fermata clock; independent playing permits a different hold but not a long stop', () => {
+  const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q^ F4q | G4q A4q B4q C5q', lh: '' });
+  const { compiled: c } = songMaterial(song, settings());
+  const guided = songTiming(c, true), free = songTiming(c, false);
+  assert.equal(guided.followClock, true);
+  assert.equal(free.followClock, false);
+  const pitches = [60, 62, 64, 65, 67, 69, 71, 72];
+  const evaluate = (timing, pause) => scorePerformance(c.perf, pitches.map((midi, i) => ({
+    midi, t: 1000 + 1000 * (i + (i >= 3 ? pause : 0)),
+  })), { bpm: 60, shortExcerpt: true, boundedHolds: true, ...timing });
+  assert.equal(evaluate(guided, 0.75).rhythmScore, 1);
+  assert.equal(evaluate(free, 0.32).rhythmScore, 1);
+  assert.ok(evaluate(guided, 0.32).rhythmScore < 1);
+  assert.equal(evaluate(free, 3).stops, 1);
+  for (const beat of [0, 2, 2.25, 3, 4, 8]) {
+    assert.ok(Math.abs(guided.pace.toWritten(guided.pace.toPaced(beat)) - beat) < 1e-9);
+  }
+});
+
+test('an opening tempo direction is engraved but does not invent a span or transfer to later excerpts', () => {
+  const song = validateSong({ ...tiny, rh: phrase, lh: '', bpm: 60, openingTempoText: 'Tempo rubato <libre>',
+    sections: [{ name: 'Final', from: 2, to: 3 }] });
+  const whole = songMaterial(song, settings()).compiled;
+  const end = songMaterial(song, settings({ songSection: '0' })).compiled;
+  assert.match(pieceSVG(whole), /♩ = 60 · Tempo rubato &#60;libre&#62;/);
+  assert.doesNotMatch(pieceSVG(end), /Tempo rubato/);
+  assert.deepEqual(expressionWindows(whole), []);
 });

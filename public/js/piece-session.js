@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks, tempoAt, tempoTrack } from './score.js';
+import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
 import { noteName } from './theory.js';
 
 const click = (t, accent) => ({ t, notes: [accent ? 88 : 84], dur: 0.08, vel: accent ? 0.5 : 0.4 });
@@ -17,6 +17,26 @@ export function countIn(barBeats, bpm, { subdivide = false, at = 0, beats = barB
 
 /** Beats of count-in before the first attack: a whole bar, plus the start of the pickup bar when there is one. */
 export const leadBeats = (c) => barLen(c, 0) + (c.pickup ? barLen(c, 0) - c.pickup : 0);
+
+export function songTiming(c, guided) {
+  const expression = guided ? [] : expressionWindows(c, { includeFermatas: true });
+  const steady = !c.expression?.length && !c.holds?.length;
+  const toPaced = guided && c.holds?.length ? (beat) => heldBeat(c, beat) : (beat) => pacedBeat(c, beat);
+  const toWritten = guided && c.holds?.length ? (target) => {
+    let extra = 0;
+    for (const h of c.holds) {
+      const start = pacedBeat(c, h.beat), end = pacedBeat(c, h.end);
+      const scale = h.extra / (h.end - h.beat);
+      const elapsed = target - extra;
+      if (elapsed <= start) break;
+      if (elapsed <= end + (end - start) * scale) return writtenBeat(c, start + (elapsed - start) / (1 + scale));
+      extra += (end - start) * scale;
+    }
+    return writtenBeat(c, target - extra);
+  } : (beat) => writtenBeat(c, beat);
+  return { followClock: guided || steady, pace: { toPaced, toWritten }, expression,
+    allowance: guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0) };
+}
 
 /**
  * Clicks on every beat of the piece itself (accent on each downbeat, following metre changes), silent inside a fermata
@@ -93,7 +113,8 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     .filter((m) => inRange(m) && m.beat > base + 1e-9)
     .map((m) => ({ ...m, bar: m.bar - from, beat: m.beat - base })));
   const slice = (arr) => arr?.slice(from, to + 1);
-  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, fromBar: (compiled.fromBar ?? 0) + from,
+  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression,
+    openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from],
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
     barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
