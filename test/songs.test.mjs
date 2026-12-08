@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
-import { compilePiece, pieceScript, pieceSVG } from '../public/js/score.js';
-import { pieceQuestionScript } from '../public/js/piece-session.js';
+import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat } from '../public/js/score.js';
+import { pieceQuestionScript, pieceClicks } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
 
@@ -191,4 +191,32 @@ test('a fast fractional pickup opens input after the final count-in click but be
   const script = pieceQuestionScript({ compiled, bpm: 240, mode: 'tempo', visualOnly: true }, { subdivide: true });
   assert.ok(script.events.at(-1).t < script.responseAt);
   assert.ok(script.responseAt < script.entryAt);
+});
+
+test('written tempo changes drive engraving, playback, click, excerpts and timing feedback together', () => {
+  const song = validateSong({ ...tiny, bpm: 120, rh: 'C4q D4q E4q F4q | G4q A4q B4q C5q', lh: '',
+    tempoChanges: [{ bar: 2, bpm: 240 }, { bar: 1, beat: 3, bpm: 60 }],
+    sections: [{ name: 'Final', from: 2, to: 2 }] });
+  const m = songMaterial(song, settings({ songMode: 'tempo', songTempo: 50 }));
+  const c = m.compiled;
+  const expected = [0, 1, 2, 4, 6, 6.5, 7, 7.5];
+  assert.deepEqual(pieceScript(c, m.bpm).map((e) => e.t), expected);
+  assert.deepEqual(pieceClicks(c, m.bpm).map((e) => e.t), expected);
+  assert.deepEqual([...pieceSVG(c).matchAll(/class="tempo-mark"[^>]*>♩ = (\d+)/g)].map((m) => Number(m[1])), [120, 60, 240]);
+  const pace = { toPaced: (b) => pacedBeat(c, b), toWritten: (p) => writtenBeat(c, p) };
+  const played = c.perf.map((e, i) => ({ t: expected[i] * 1000, midi: e.notes[0] }));
+  const opts = { bpm: m.bpm, barStarts: c.barStarts, pace };
+  assert.equal(scorePerformance(c.perf, played, opts).pass, true);
+  assert.equal(scorePerformance(c.perf, played, { ...opts, pace: undefined }).pass, false);
+  const extra = scorePerformance(c.perf, [...played, { t: 6750, midi: 90 }], opts).extras[0];
+  assert.deepEqual([extra.bar, extra.beat], [1, 2.5]);
+  const excerpt = songMaterial(song, settings({ songSection: '0', songTempo: 50 }));
+  assert.equal(excerpt.bpm, 120);
+  assert.deepEqual(pieceScript(excerpt.compiled, excerpt.bpm).map((e) => e.t), [0, 0.5, 1, 1.5]);
+});
+
+test('invalid or ambiguous tempo markers are rejected rather than silently moved', () => {
+  assert.throws(() => validateSong({ ...tiny, tempoChanges: [{ bar: 1, bpm: 130 }] }), /tempo inicial/);
+  assert.throws(() => validateSong({ ...tiny, tempoChanges: [{ bar: 2, beat: 5, bpm: 130 }] }), /compás 2/);
+  assert.throws(() => validateSong({ ...tiny, tempoChanges: [{ bar: 2, bpm: 130 }, { bar: 2, bpm: 140 }] }), /misma posición/);
 });

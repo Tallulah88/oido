@@ -110,7 +110,8 @@ export function songPiece(song) {
   if (song.lh) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh });
   if (song.lh && song.lh2) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh2, layer: 2 });
   const first = song.pickup ? 0 : 1;
-  return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, ...(song.chords ? { chords: song.chords } : {}),
+  return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, bpm: song.bpm, ...(song.chords ? { chords: song.chords } : {}),
+    ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
 export const songHands = (song) => ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
@@ -149,6 +150,16 @@ export function validateSong(raw) {
       if (!ch || typeof ch !== 'object' || !Number.isInteger(ch.bar)) throw new Error('Cada cambio necesita «bar» (número de compás)');
       if (ch.key === undefined && ch.time === undefined) throw new Error(`El cambio del compás ${ch.bar} no cambia nada («key» o «time»)`);
       return { bar: ch.bar, ...(ch.key !== undefined ? { key: ch.key } : {}), ...(ch.time !== undefined ? { time: ch.time } : {}) };
+    });
+  }
+  if (raw.tempoChanges !== undefined) {
+    if (!Array.isArray(raw.tempoChanges) || raw.tempoChanges.length > 100) throw new Error('«tempoChanges» debe ser una lista (como mucho 100 cambios)');
+    song.tempoChanges = raw.tempoChanges.map((m) => {
+      if (!m || !Number.isInteger(m.bar) || (m.beat !== undefined && !Number.isFinite(m.beat))
+        || !Number.isInteger(m.bpm) || m.bpm < 30 || m.bpm > 260) {
+        throw new Error('Cada cambio de tempo necesita «bar», «bpm» entero entre 30 y 260 y, opcionalmente, «beat»');
+      }
+      return { bar: m.bar, beat: m.beat ?? 1, bpm: m.bpm };
     });
   }
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up
@@ -271,7 +282,7 @@ export function songMaterial(song, settings) {
   const tempo = SONG_TEMPOS.includes(settings.songTempo) ? settings.songTempo : 100;
   const mode = settings.songMode === 'tempo' ? 'tempo' : 'study';
   return { song, hand, hands, sections, section, compiled, mode, tempo,
-    bpm: Math.round((song.bpm * tempo) / 100),
+    bpm: Math.round((compiled.tempo.bpm * tempo) / 100),
     accomp: other && settings.songAccomp !== false ? cut(other, section) : null,
     model: hand === 'both' ? compiled : cut(compiledSong(song), section),
     click: settings.songClick !== false };
@@ -308,7 +319,7 @@ export const songs = {
   contextText(q) {
     const m = q.material, c = m.compiled;
     return [m.song.title, keyName(c.key), `${c.barBeats}/4`, HAND_LABEL[m.hand], m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}` : m.section.name,
-      m.mode === 'study' ? 'a mi ritmo' : `${m.bpm} pulsos/min (${m.tempo} %)`].join(' · ');
+      m.mode === 'study' ? 'a mi ritmo' : `${m.bpm} pulsos/min${c.tempo.changes.length ? ' al inicio' : ''} (${m.tempo} %)`].join(' · ');
   },
   questionScript: () => ({ events: [], endAt: 0 }),
   resolutionScript: () => [],

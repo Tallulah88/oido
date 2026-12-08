@@ -1,7 +1,7 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, keyName, barNo, heldBeat } from './score.js';
+import { pieceSVG, pieceScript, keyName, barNo, heldBeat, pacedBeat, writtenBeat } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
@@ -383,7 +383,7 @@ function songRecord(es, song) {
 function songSetup(es) {
   syncSongLevel();
   const s = S(), song = currentSong(s);
-  const { hands, sections, section } = songMaterial(song, s);
+  const { hands, sections, section, compiled } = songMaterial(song, s);
   const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
   const select = (key, label, options, attrs = '', value = s[key]) => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(value) === String(v))).join('')}</select></label>`;
   const groups = SONG_LEVELS.map((name, level) => {
@@ -392,7 +392,7 @@ function songSetup(es) {
   }).join('');
   const controls = [`<label class="card-option song-pick">Canción <select data-song aria-label="Canción">${groups}</select></label>`,
     select('songMode', 'Modalidad', [['study', 'A mi ritmo (espera cada nota)'], ['tempo', 'Con ritmo']])];
-  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((song.bpm * p) / 100)} pulsos/min${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
+  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((compiled.tempo.bpm * p) / 100)} pulsos/min${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
   if (hands.length === 2) controls.push(select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
   if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name]), '', section.id));
   if (s.songMode === 'tempo') {
@@ -403,7 +403,7 @@ function songSetup(es) {
   const errors = songLibrary.errors.length ? `<details class="small song-errors"><summary>⚠ ${songLibrary.errors.length} ${songLibrary.errors.length === 1 ? 'archivo' : 'archivos'} de la biblioteca con errores</summary><ul>${songLibrary.errors.map((e) => `<li><b>${escapeHtml(e.file)}</b> ${escapeHtml(e.error)}</li>`).join('')}</ul></details>` : '';
   const credit = [song.composer, song.arranger && `arr. ${song.arranger}`, song.source].filter(Boolean).join(' · ');
   const modeHelp = s.songMode === 'study' ? 'Sin reloj. Mantén juntas las teclas de cada acorde para avanzar.'
-    : 'La cuenta marca la entrada. Sigue tocando aunque falles; la corrección llega al final.';
+    : `La cuenta marca la entrada. Sigue tocando aunque falles; la corrección llega al final.${compiled.tempo.changes.length ? ' El porcentaje se aplica a todos los cambios de tempo.' : ''}`;
   return `<div class="card-setup">${controls.join('')}</div>
     <p class="small muted">${modeHelp}</p>
     <p class="small muted level-detail">${escapeHtml(`${keyName(song.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
@@ -1242,8 +1242,10 @@ const trainer = {
       score = { mode: this.session.placement ? 'placement' : 'study', firstTry: fb.firstTry, pass: ok, delayed: !!q.delayed,
         missed: t.compiled.perf.length - f.i, attacks: t.compiled.perf.length, worstBar: fb.bars[0] ?? null };
     } else {
-      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard,
-        pickup: t.compiled.pickup, barStarts: t.compiled.barStarts, shortExcerpt: !!t.song });
+      const c = t.compiled;
+      const pace = c.tempo?.changes.length ? { toPaced: (beat) => pacedBeat(c, beat), toWritten: (beat) => writtenBeat(c, beat) } : undefined;
+      const r = scorePerformance(c.perf, t.played, { bpm: t.bpm, barBeats: c.barBeats, wildcard: t.wildcard,
+        pickup: c.pickup, barStarts: c.barStarts, shortExcerpt: !!t.song, pace });
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };
@@ -1335,10 +1337,11 @@ const trainer = {
 
   practiceBar(bar) {
     const main = this.take?.spec ?? this.q.mainSpec, src = this.q.mainSpec.compiled;
-    const bpm = main.mode === 'study' ? main.bpm : Math.max(main.song ? 12 : 40, Math.round(main.bpm * 0.8));
     const cut = (piece) => barExtract(piece, bar, bar, { restartTies: !!main.song });
     const compiled = cut(src);
     if (!compiled.perf.length) return;
+    const localBpm = src.tempo ? main.bpm * compiled.tempo.bpm / src.tempo.bpm : main.bpm;
+    const bpm = main.mode === 'study' ? Math.round(localBpm) : Math.max(main.song ? 12 : 40, Math.round(localBpm * 0.8));
     this.runTake(this.makeTake({ ...main, compiled, bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
       ...(main.song ? { accomp: main.accomp ? cut(main.accomp) : null, model: cut(this.q.material.model) } : {}),
       context: `Compás ${barNo(src, bar)} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,

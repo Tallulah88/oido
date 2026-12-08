@@ -200,8 +200,16 @@ export function compilePiece(piece) {
   const perf = indexAttacks(staves, holds);
   const chords = piece.chords ? parseChords(piece.chords, bars, barLens, barStarts, shift) : [];
   const total = bars ? barStarts[bars - 1] + barLens[bars - 1] : 0;
+  const tempo = piece.bpm === undefined ? undefined : tempoTrack(piece.bpm, (piece.tempoChanges ?? []).map((m) => {
+    const first = pickup && m.bar === 0 ? shift : 0;
+    if (!Number.isInteger(m.bar) || m.bar < 0 || m.bar >= bars || !Number.isFinite(m.inBar)
+      || m.inBar < first - EPS || m.inBar >= barLens[m.bar] - EPS || !Number.isInteger(m.bpm) || m.bpm < 30 || m.bpm > 260) {
+      throw new Error(`Cambio de tempo no válido en el compás ${m.bar + (pickup ? 0 : 1)}`);
+    }
+    return { ...m, beat: Math.max(0, barStarts[m.bar] + m.inBar) };
+  }));
   return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
-    barLens, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]) };
+    barLens, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo };
 }
 
 export function indexAttacks(staves, holds) {
@@ -238,12 +246,32 @@ function holdSpans(staves) {
   return out.map((s) => ({ ...s, extra: Math.min(2, 0.75 * (s.end - s.beat)) }));
 }
 
-/** Written beat → performed beat, with every fermata lengthened. Continuous and increasing. */
+/** Tempos are normalized to the opening tempo; changing the practice speed scales the whole map. */
+export function tempoTrack(bpm, marks = []) {
+  let prev = { beat: 0, paced: 0, bpm };
+  const changes = [...marks].sort((a, b) => a.beat - b.beat).map((mark, i) => {
+    if (mark.beat <= prev.beat + EPS) throw new Error(i ? 'Hay dos cambios de tempo en la misma posición' : 'Usa «bpm» para el tempo inicial');
+    prev = { ...mark, paced: prev.paced + (mark.beat - prev.beat) * bpm / prev.bpm };
+    return prev;
+  });
+  return { bpm, changes };
+}
+
+export const tempoAt = (c, beat) => c.tempo?.changes.findLast((m) => m.beat <= beat + EPS)?.bpm ?? c.tempo?.bpm;
+export function pacedBeat(c, beat) {
+  const m = c.tempo?.changes.findLast((m) => m.beat <= beat);
+  return m ? m.paced + (beat - m.beat) * c.tempo.bpm / m.bpm : beat;
+}
+export function writtenBeat(c, paced) {
+  const m = c.tempo?.changes.findLast((m) => m.paced <= paced);
+  return m ? m.beat + (paced - m.paced) * m.bpm / c.tempo.bpm : paced;
+}
+
+/** Written beat → elapsed reference beats, including written tempo changes and fermatas. */
 export function heldBeat(compiled, beat) {
-  let t = beat;
+  let t = pacedBeat(compiled, beat);
   for (const h of compiled.holds ?? []) {
-    if (beat >= h.end) t += h.extra;
-    else if (beat > h.beat) t += (h.extra * (beat - h.beat)) / (h.end - h.beat);
+    if (beat > h.beat) t += (pacedBeat(compiled, Math.min(beat, h.end)) - pacedBeat(compiled, h.beat)) * h.extra / (h.end - h.beat);
   }
   return t;
 }
@@ -345,6 +373,11 @@ function layout(c, width, maxBars, lists, two) {
     s.dur = Math.min(s.dur, e.dur);
     s.acc = Math.max(s.acc, e.notes.filter((n) => n.show !== null).length);
   }
+  for (const m of c.tempo?.changes ?? []) {
+    const s = slotOf(m);
+    s.dur = Math.min(s.dur, 1);
+    s.tempoW = 60;
+  }
   // Clef at the start of each bar and clef changes, per drawn staff.
   const barClef = lists.map(() => []), clefChanges = [];
   lists.forEach((list, d) => {
@@ -383,7 +416,7 @@ function layout(c, width, maxBars, lists, two) {
   const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 : 6);
   const bars = slotMaps.map((m, b) => {
     const list = [...m.values()].sort((x, y) => x.inBar - y.inBar);
-    for (const s of list) { s.accW = s.acc ? 12 + 8 * Math.min(2, s.acc) : 0; s.w = slotWidth(s.dur) + s.accW + s.clefW + s.shiftW; }
+    for (const s of list) { s.accW = s.acc ? 12 + 8 * Math.min(2, s.acc) : 0; s.w = Math.max(s.tempoW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
     // Room for a key or metre change written inside a system.
     const naturals = keyChangeAt(c, b) && !rhythm ? keySigChange(fifthsAt(c, b - 1), fifthsAt(c, b)).length : 0;
     let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
@@ -438,6 +471,7 @@ const timeGlyphs = (beats, x, mid) => glyph(0xe080 + beats, x, mid - 16) + glyph
  */
 export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '' } = {}) {
   const c = compiled;
+  const tempoMarks = c.tempo ? [{ bar: 0, inBar: c.pickup ? c.barBeats - c.pickup : 0, bpm: c.tempo.bpm }, ...c.tempo.changes] : [];
   for (const st of c.staves) for (const e of st.events) { e.vshift = false; e.clef ??= st.clef; e.ott ??= 0; }
   const lists = staffEvents(c);
   const drawn = lists.map((list, d) => c.staves.find((st, si) => drawOf(st, si) === d && st.layer !== 2) ?? c.staves.find((st, si) => drawOf(st, si) === d));
@@ -448,7 +482,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two);
   const nDraw = lists.length, grand = nDraw === 2;
   const staffGap = labels ? 92 : 76;
-  const chordSpace = c.chords?.length ? 30 : 0;
+  const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0);
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
   const top = (rhythm ? 34 : 46) + chordSpace;
   let out = '';
@@ -720,6 +754,11 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     const k = bars[ch.bar].system, y = Math.min(staffTop(k, 0) - 22, highest[k] - 8);
     if (k === 0) topY = Math.min(topY, y - 16);
     out += `<text class="chord-symbol" x="${xAt(ch.bar, ch.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="17" font-weight="600">${escape(chordLabel(ch, sys))}</text>`;
+  }
+  for (const m of tempoMarks) {
+    const k = bars[m.bar].system, y = Math.min(staffTop(k, 0) - 22, highest[k] - 8) - (c.chords?.length ? 22 : 0);
+    if (k === 0) topY = Math.min(topY, y - 16);
+    out += `<text class="tempo-mark" x="${xAt(m.bar, m.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="16" font-weight="600">♩ = ${m.bpm}</text>`;
   }
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
   const height = Math.ceil(bottomY) + lift;

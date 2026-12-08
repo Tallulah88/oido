@@ -28,6 +28,9 @@ LONG = {
     'sections': [{'name': 'Primera mitad', 'from': 1, 'to': 16}, {'name': 'Segunda mitad', 'from': 17, 'to': 32}],
 }
 REST = {'title': 'Silencio escrito', 'level': 1, 'bpm': 260, 'rh': 'C4q rh. | ' + 'rw | ' * 5 + 'D4w'}
+TEMPO = {'title': 'Cambio de tempo', 'level': 1, 'bpm': 120, 'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q',
+         'tempoChanges': [{'bar': 1, 'beat': 3, 'bpm': 60}, {'bar': 2, 'bpm': 240}],
+         'sections': [{'name': 'Final', 'from': 2, 'to': 2}]}
 
 
 def song_ids(page):
@@ -114,6 +117,19 @@ def run(url, headed=False):
         page.wait_for_selector(f'#p-score .bar-current[data-score-bar="{t["bars"] - 1}"]')
         assert report(page)['title'].startswith('✓')
         home(page)
+
+        choose_song(page, next(o['id'] for o in ids if 'Cambio de tempo' in o['text']))
+        start(page)
+        assert page.locator('#p-score .tempo-mark').all_text_contents() == ['♩ = 120', '♩ = 60', '♩ = 240']
+        t = take(page)
+        started = time.perf_counter()
+        for attack, offset in zip(t['perf'], (0, 0.5, 1, 2, 3, 3.25, 3.5, 3.75), strict=True):
+            time.sleep(max(0, started + offset - time.perf_counter()))
+            press(page, attack['notes'], 25)
+        assert report(page)['title'].startswith('✓'), report(page)
+        home(page)
+        set_select(page, '#card-songs [data-practice-setting="songSection"]', '0')
+        assert '240 pulsos/min' in page.locator('#card-songs [data-practice-setting="songTempo"] option:checked').text_content()
 
         # Tempo mode with a pickup, at 70 %, both hands, click on: aligned and passed; the report offers the next tempo.
         choose_song(page, 12)
@@ -231,6 +247,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs').mkdir()
         (Path(data) / 'songs' / 'larga.json').write_text(json.dumps(LONG, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'silencio.json').write_text(json.dumps(REST, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'tempo.json').write_text(json.dumps(TEMPO, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')
         extra = []
         if not fixtures.private_assets_present():
