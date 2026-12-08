@@ -45,7 +45,7 @@ Doce canciones incluidas, todas melodías de dominio público, con arreglos prop
 
 Los arreglos del PDF de Musihacks son obra protegida de terceros: **no se publican en el repositorio**. Para ello existe la **biblioteca local** `data/songs/*.json` (ignorada por Git), servida por `GET /api/songs`: el servidor lee hasta 300 archivos de ≤512 KB, quita el BOM y devuelve cada error por archivo; el navegador valida cada canción con mensajes en español que nombran el campo o el compás. Las tres canciones de Navidad se transcribieron a esa carpeta de la instalación local:
 
-- *Noche de paz* (Do, 3/4, ♩=75, 25 compases, nivel 3): bajo + acorde con séptimas, Sol♯ disminuido, La menor y Fa♯ semidisminuido; calderones en 20 y 25.
+- *Noche de paz* (Do, 3/4, ♩=75, 25 compases, nivel 3): bajo + acorde con séptimas, Sol♯ disminuido, La menor y Fa♯ semidisminuido; calderones en 20 y 25. La revisión posterior confirmó por las líneas y barras del PDF que el compás 25 ocupa un sistema corto propio. La línea del *rallentando* cubre los compases 23–24 y no continúa en el último sistema.
 - *We Wish You a Merry Christmas* (Do, 3/4, ♩=160, anacrusa + 16 compases, nivel 3): vals con dominantes secundarias.
 - *Jingle Bells* (Do, 4/4, ♩=200, 48 compases, nivel 4): repeticiones escritas seguidas (A A B A A), con la izquierda de las dos primeras A a su altura real (8va). **Desviación**: el último compás del PDF usa cabezas de nota en rombo de significado ambiguo; se transcribe como redonda con calderón en ambas manos.
 
