@@ -288,7 +288,7 @@ test('a fermata in one hand allows the other hand to move within the lengthened 
   }
 });
 
-test('guided songs share the model fermata clock; independent playing permits a different hold but not a long stop', () => {
+test('guided songs use the model fermata clock; independent playing does not grade the release delay', () => {
   const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q^ F4q | G4q A4q B4q C5q', lh: '' });
   const { compiled: c } = songMaterial(song, settings());
   const guided = songTiming(c, true), free = songTiming(c, false);
@@ -301,11 +301,35 @@ test('guided songs share the model fermata clock; independent playing permits a 
   assert.equal(evaluate(guided, 0.75).rhythmScore, 1);
   assert.equal(evaluate(free, 0.32).rhythmScore, 1);
   assert.ok(evaluate(guided, 0.32).rhythmScore < 1);
-  assert.equal(evaluate(free, 3).stops, 1);
-  assert.equal(evaluate(free, 3).longFermatas, 1);
+  assert.equal(evaluate(free, 3).pass, true);
+  assert.equal(evaluate(free, -0.5).events[3].status, 'early');
+  assert.equal(free.manualFinish, true);
+  assert.equal(guided.manualFinish, false);
   for (const beat of [0, 2, 2.25, 3, 4, 8]) {
     assert.ok(Math.abs(guided.pace.toWritten(guided.pace.toPaced(beat)) - beat) < 1e-9);
   }
+});
+
+test('an unguided fermata does not excuse a stop while the other voice still has notes to play', () => {
+  const { compiled: c } = songMaterial(validateSong({ ...tiny, bpm: 60,
+    rh: 'C4q D4q E4q F4q | G4w', lh: 'C3h^ E3h | F3w' }), settings());
+  const played = [[0, 48], [0, 60], [4, 62], [5, 52], [5, 64], [6, 65], [7, 53], [7, 67]]
+    .map(([t, midi]) => ({ t: t * 1000, midi }));
+  const r = scorePerformance(c.perf, played, { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(c, false) });
+  assert.equal(r.longFermatas, 1);
+  assert.equal(r.pass, false);
+});
+
+test('touching fermatas allow distinct holds while simultaneous signs count only once', () => {
+  const { compiled: c } = songMaterial(validateSong({ ...tiny, bpm: 60,
+    rh: 'C4q D4q^ E4q^ F4q | G4w', lh: 'C3q D3q^ E3q^ F3q | G3w' }), settings());
+  assert.deepEqual(c.holds.map(({ beat, end }) => [beat, end]), [[1, 2], [2, 3]]);
+  const evaluate = (timing, attacks) => scorePerformance(c.perf,
+    c.perf.flatMap((e, i) => e.notes.map((midi) => ({ t: attacks[i] * 1000, midi }))),
+    { bpm: 60, shortExcerpt: true, boundedHolds: true, ...timing });
+  assert.equal(evaluate(songTiming(c, false), [0, 1, 4, 9, 10]).pass, true);
+  const guided = songTiming(c, true);
+  assert.deepEqual(c.perf.map((e) => guided.pace.toPaced(e.beat)), [0, 1, 2.75, 4.5, 5.5]);
 });
 
 test('an opening tempo direction is engraved but does not invent a span or transfer to later excerpts', () => {
@@ -316,6 +340,9 @@ test('an opening tempo direction is engraved but does not invent a span or trans
   assert.match(pieceSVG(whole), /♩ = 60 · Tempo rubato &#60;libre&#62;/);
   assert.doesNotMatch(pieceSVG(end), /Tempo rubato/);
   assert.deepEqual(expressionWindows(whole), []);
+  assert.equal(songTiming(whole, false).followClock, false);
+  assert.equal(songTiming(whole, true).followClock, true);
+  assert.equal(songTiming(end, false).followClock, true);
 });
 
 test('a take drifting from the audible guide is not perfect even when its own pulse is steady', () => {
@@ -361,4 +388,17 @@ test('unguided rhythm does not carry a small offset into later bars, but still c
   assert.equal(stoppedResult.stops, 1);
   assert.equal(stoppedResult.events[25].status, 'late');
   assert.equal(stoppedResult.events[28].status, 'ok');
+});
+
+test('unguided phase centering cannot hide a compressed subdivision within each bar', () => {
+  const { compiled: c } = songMaterial(validateSong({ ...tiny, bpm: 60,
+    rh: Array(4).fill('C4e D4e E4e F4e G4e A4e B4e C5e').join(' | '), lh: '' }), settings());
+  const played = c.perf.map((e, i) => ({
+    midi: e.notes[0], t: (e.beat + (i % 8 >= 2 && i % 8 < 6 ? 0.32 : 0)) * 1000,
+  }));
+  const result = scorePerformance(c.perf, played, { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(c, false) });
+  assert.equal(result.pitchScore, 1);
+  assert.equal(result.events[2].status, 'late');
+  assert.equal(result.events[6].status, 'early');
+  assert.equal(result.pass, false);
 });

@@ -1175,7 +1175,7 @@ const trainer = {
     take.readyAt = q.readyAt = performance.now();
     if (take.song && take.mode === 'tempo') {
       take.entryTime = take.readyAt + (script.entryAt - script.responseAt) * 1000;
-      this.silenceTimer = setTimeout(() => {
+      if (!take.timing.manualFinish) this.silenceTimer = setTimeout(() => {
         if (tok === this.token && this.take === take && this.phase === 'answering') this.finishTake();
       }, (script.entryAt - script.responseAt + (take.timing.endBeat + 1.5) * 60 / take.bpm) * 1000);
     }
@@ -1183,7 +1183,8 @@ const trainer = {
     this.phase = 'answering';
     this.followClock(take);
     this.setPrompt(take.prompt ?? (take.mode === 'study' ? 'A tu ritmo: toca cada nota cuando la tengas clara · Enter termina'
-      : take.song ? 'Toca a tempo sin detenerte · Enter termina la toma'
+      : take.timing?.manualFinish ? 'Respeta el pulso entre calderones · pulsa Enter al acabar'
+        : take.song ? 'Toca a tempo sin detenerte · Enter termina la toma'
         : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar'));
     if (document.hidden) this.pause('La ventana dejó de estar visible.');
   },

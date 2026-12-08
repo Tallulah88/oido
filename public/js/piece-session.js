@@ -21,7 +21,7 @@ export const leadBeats = (c) => barLen(c, 0) + (c.pickup ? barLen(c, 0) - c.pick
 
 export function songTiming(c, guided) {
   const expression = guided ? [] : expressionWindows(c, { includeFermatas: true });
-  const steady = !c.expression?.length && !c.holds?.length;
+  const steady = !c.expression?.length && !c.holds?.length && !/\brubato\b/i.test(c.openingTempoText ?? '');
   const toPaced = guided && c.holds?.length ? (beat) => heldBeat(c, beat) : (beat) => pacedBeat(c, beat);
   const toWritten = guided && c.holds?.length ? (target) => {
     let extra = 0;
@@ -39,7 +39,10 @@ export function songTiming(c, guided) {
   const extra = guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0);
   // Don't close the input before a performance the evaluator can accept has reached the written end.
   const endBeat = guided ? referenceEnd : (referenceEnd + extra) / TEMPO_RANGE[0];
-  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression, endBeat };
+  // The release of an internal fermata can be longer than any automatic deadline.
+  const lastAttack = c.perf.at(-1)?.beat ?? 0;
+  const manualFinish = !guided && (c.holds ?? []).some((h) => h.end <= lastAttack + 1e-9);
+  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression, endBeat, manualFinish };
 }
 
 /**

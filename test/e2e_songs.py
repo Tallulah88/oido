@@ -35,6 +35,7 @@ EXPRESSION = {'title': 'Frase expresiva', 'level': 1, 'bpm': 120,
               'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q | D5q E5q F5q G5q',
               'expression': [{'kind': 'rit', 'from': 2, 'to': 3}]}
 SLOW = {'title': 'Toma sin guia', 'level': 1, 'bpm': 240, 'rh': ' | '.join(['C4q D4q E4q F4q'] * 8)}
+HOLD = {'title': 'Calderón de prueba', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q^ E4q F4q'}
 
 
 def song_ids(page):
@@ -164,6 +165,17 @@ def run(url, headed=False):
         page.keyboard.press('Enter')
         assert report(page)['title'].startswith('✓'), report(page)
         home(page)
+        choose_song(page, next(o['id'] for o in ids if 'Calderón de prueba' in o['text']))
+        start(page)
+        started = time.perf_counter()
+        for attack, offset in zip(take(page)['perf'], (0, 0.25, 3.5, 3.75), strict=True):
+            time.sleep(max(0, started + offset - time.perf_counter()))
+            assert phase(page) == 'answering', 'an internal fermata must outlast the ordinary song deadline'
+            press(page, attack['notes'], 25)
+        page.keyboard.press('Enter')
+        r = report(page)
+        assert r['title'].startswith('✓') and '100 %Ritmo' in r['kpis'], r
+        home(page)
         page.check('#card-songs [data-practice-setting="songClick"]')
 
         # Tempo mode with a pickup, at 70 %, both hands, click on: aligned and passed; the report offers the next tempo.
@@ -283,6 +295,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'larga.json').write_text(json.dumps(LONG, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'silencio.json').write_text(json.dumps(REST, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'tempo.json').write_text(json.dumps(TEMPO, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'hold.json').write_text(json.dumps(HOLD, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'toma-sin-guia.json').write_text(json.dumps(SLOW, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')

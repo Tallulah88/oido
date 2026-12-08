@@ -41,20 +41,24 @@ function expressionBounds(events, windows) {
     const key = from * events.length + to;
     if (cache.has(key)) return cache.get(key);
     const start = events[from].beat, end = events[to].beat;
-    let early = 0, late = 0, fermata = false;
+    let early = 0, late = 0, fermata = false, release = false;
     for (const w of windows) {
       const overlap = Math.max(0, Math.min(end, w.end) - Math.max(start, w.start));
       early += overlap * w.faster;
       late += overlap * w.slower;
-      if (overlap > 0 && w.fermata) fermata = true;
+      if (overlap > 0 && w.fermata) {
+        fermata = true;
+        // Only the gap between consecutive written attacks can be attributed to a fermata.
+        if (to === from + 1 && end >= w.end - 1e-9) release = true;
+      }
     }
-    const limits = early || late ? { early, late, fermata } : null;
+    const limits = early || late ? { early, late, fermata, release } : null;
     if (to - from <= WINDOW) cache.set(key, limits);
     return limits;
   };
 }
 
-const beyond = (dev, bounds) => Math.max(0, dev - bounds.late) + Math.min(0, dev + bounds.early);
+const beyond = (dev, bounds) => (bounds.release ? 0 : Math.max(0, dev - bounds.late)) + Math.min(0, dev + bounds.early);
 
 function align(E, P, spb, tol, wildcard, holds, bounds) {
   const n = E.length, m = P.length, INF = 1e9;
@@ -196,6 +200,9 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
         // Still check the interval over the barline so a misplaced downbeat isn't excused.
         localTiming.set(i, Math.abs(dev) > timingTolerance(i) ? dev : 0);
         if (dev < 1) segs.push([]);
+      } else if (localPulse && i === i0 + 1 && Math.abs(dev) > timingTolerance(i)) {
+        // Centering a bar must not hide a compressed or stretched written subdivision.
+        localTiming.set(i, dev);
       }
     }
     if (!segs.length) segs.push([]);

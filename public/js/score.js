@@ -239,7 +239,7 @@ function holdSpans(staves) {
   const out = [];
   for (const s of spans) {
     const last = out.at(-1);
-    if (last && s.beat <= last.end + 1e-9) last.end = Math.max(last.end, s.end);
+    if (last && s.beat < last.end - 1e-9) last.end = Math.max(last.end, s.end);
     else out.push({ ...s });
   }
   // The model lengthens a held note by three quarters of its value (at most two beats).
