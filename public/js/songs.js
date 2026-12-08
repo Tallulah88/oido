@@ -96,12 +96,19 @@ const str = (v, max, field, required = false) => {
   return v.trim().slice(0, max);
 };
 
-/** The piece model score.js understands: right hand in treble clef, left hand in bass clef (both overridable). */
+/**
+ * The piece model score.js understands: right hand in treble clef, left hand in bass clef (both overridable). rh2/lh2 are
+ * second voices written on the same staff; changes use printed bar numbers (the first full bar is 1).
+ */
 export function songPiece(song) {
   const staves = [];
   if (song.rh) staves.push({ clef: song.rhClef ?? 'treble', hand: 'right', voice: song.rh });
+  if (song.rh && song.rh2) staves.push({ clef: song.rhClef ?? 'treble', hand: 'right', voice: song.rh2, layer: 2 });
   if (song.lh) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh });
-  return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, ...(song.chords ? { chords: song.chords } : {}), staves };
+  if (song.lh && song.lh2) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh2, layer: 2 });
+  const first = song.pickup ? 0 : 1;
+  return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, ...(song.chords ? { chords: song.chords } : {}),
+    ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
 export const songHands = (song) => [...(song.rh ? ['right'] : []), ...(song.lh ? ['left'] : [])];
 
@@ -116,6 +123,7 @@ export function validateSong(raw) {
     source: str(raw.source, 200, 'source'), notes: str(raw.notes, 600, 'notes'),
     level: raw.level ?? 1, key: raw.key ?? 'C', time: raw.time ?? [4, 4], bpm: raw.bpm ?? 80, pickup: raw.pickup ?? 0,
     rh: str(raw.rh, 20000, 'rh'), lh: str(raw.lh, 20000, 'lh'), chords: str(raw.chords, 8000, 'chords'),
+    rh2: str(raw.rh2, 20000, 'rh2'), lh2: str(raw.lh2, 20000, 'lh2'),
   };
   if (!Number.isInteger(song.level) || song.level < 0 || song.level >= SONG_LEVELS.length) throw new Error(`«level» debe ser un número de 0 a ${SONG_LEVELS.length - 1}`);
   if (!(song.key in KEYS)) throw new Error(`Tonalidad no admitida: ${song.key}`);
@@ -128,6 +136,18 @@ export function validateSong(raw) {
     song[k] = raw[k];
   }
   if (!song.chords) delete song.chords;
+  for (const [k, hand] of [['rh2', 'rh'], ['lh2', 'lh']]) {
+    if (!song[k]) delete song[k];
+    else if (!song[hand]) throw new Error(`«${k}» es una segunda voz y necesita «${hand}»`);
+  }
+  if (raw.changes !== undefined) {
+    if (!Array.isArray(raw.changes) || raw.changes.length > 100) throw new Error('«changes» debe ser una lista (como mucho 100 cambios)');
+    song.changes = raw.changes.map((ch) => {
+      if (!ch || typeof ch !== 'object' || !Number.isInteger(ch.bar)) throw new Error('Cada cambio necesita «bar» (número de compás)');
+      if (ch.key === undefined && ch.time === undefined) throw new Error(`El cambio del compás ${ch.bar} no cambia nada («key» o «time»)`);
+      return { bar: ch.bar, ...(ch.key !== undefined ? { key: ch.key } : {}), ...(ch.time !== undefined ? { time: ch.time } : {}) };
+    });
+  }
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up
   if (!compiled.perf.length) throw new Error('La canción no tiene ninguna nota');
   song.bars = compiled.bars;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compilePiece, pieceSVG } from '../public/js/score.js';
 import { scorePerformance } from '../public/js/performance.js';
-import { pieceFeedback, statusMap, barExtract, pieceQuestionScript, countIn, expectedNames, silenceWait } from '../public/js/piece-session.js';
+import { pieceFeedback, statusMap, barExtract, pieceQuestionScript, countIn, expectedNames, silenceWait, pieceClicks } from '../public/js/piece-session.js';
 import { pieceSeed } from '../public/js/musical.js';
 import { pieceVariant, variantSeed } from '../public/js/pieces.js';
 import { recordAnswer, emptyExerciseState, masteryStatus, setLevel, recommendLevel, markMastered, placementRecommendation, trialKind, recordExposure } from '../public/js/progress.js';
@@ -164,4 +164,31 @@ test('placement that passes nothing recommends the progression, not the first pi
   assert.equal(placementRecommendation(st, 9, 4, [{ level: 4, ok: false }]).level, 2);
   assert.deepEqual(placementRecommendation(st, 9, 4, [{ level: 4, ok: true }, { level: 5, ok: false }]), { level: 5, passed: [4] });
   assert.equal(placementRecommendation(st, 9, 4, [4, 5, 6, 7, 8].map((level) => ({ level, ok: true }))).level, 8);
+});
+
+test('excerpts, clicks and extra keys follow metre changes', () => {
+  const c = compilePiece({ key: 'G', time: [3, 4], changes: [{ bar: 1, key: 'D', time: [2, 4] }], staves: [
+    { clef: 'treble', hand: 'right', voice: 'G4q A4q B4q | A4q D5q | E5e F#5e G5q' }] });
+  const b = barExtract(c, 1, 2);
+  assert.equal(b.barBeats, 2);
+  assert.equal(b.key, 'D');
+  assert.deepEqual(b.barStarts, [0, 2]);
+  assert.equal(b.totalBeats, 4);
+  assert.deepEqual(b.perf.map((e) => e.beat), [0, 1, 2, 2.5, 3]);
+  assert.doesNotThrow(() => pieceSVG(b, {}));
+  // One click per beat, accented on every downbeat: 3/4 then two bars of 2/4.
+  const clicks = pieceClicks(c, 60);
+  assert.deepEqual(clicks.map((k) => Math.round(k.t * 100) / 100), [0, 1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(clicks.map((k) => k.vel > 0.3), [true, false, false, true, false, true, false]);
+  // An extra key in the 2/4 bars is placed in the right bar and beat.
+  const played = c.perf.map((e) => ({ t: e.beat * 1000, midi: e.notes[0] }));
+  const r = scorePerformance(c.perf, [...played, { t: 6600, midi: 50 }], { bpm: 60, barBeats: 3, barStarts: c.barStarts });
+  assert.deepEqual(r.extras.map(({ bar, beat }) => ({ bar, beat })), [{ bar: 2, beat: 2.5 }]);
+});
+
+test('a half-beat pickup gets no stray click before the first downbeat', () => {
+  const c = compilePiece({ key: 'C', time: [3, 4], pickup: 0.5, staves: [{ clef: 'treble', hand: 'right', voice: 'G4e | C5h. | C5h.' }] });
+  const clicks = pieceClicks(c, 60);
+  assert.deepEqual(clicks.map((k) => k.t), [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]);
+  assert.equal(clicks[0].vel > 0.3, true);
 });

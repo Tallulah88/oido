@@ -7,7 +7,7 @@ const STEP_PC = [0, 2, 4, 5, 7, 9, 11];
 const STEP_NAMES = { es: ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'], en: [...STEPS] };
 /** Name as written (B♭ stays B♭ even though it is the A♯ key). */
 export const spelled = (n, sys = 'es') => STEP_NAMES[sys][STEPS.indexOf(n.step)] + ({ 1: '♯', [-1]: '♭', 2: '𝄪', 0: '' }[n.alter]);
-export const DUR = { w: 4, h: 2, q: 1, e: 0.5, s: 0.25 };
+export const DUR = { w: 4, h: 2, q: 1, e: 0.5, s: 0.25, t: 0.125 };
 export const KEYS = { C: 0, G: 1, D: 2, A: 3, E: 4, F: -1, Bb: -2, Eb: -3, Ab: -4,
   Am: 0, Em: 1, Bm: 2, 'F#m': 3, 'C#m': 4, Dm: -1, Gm: -2, Cm: -3, Fm: -4 };
 const KEY_NAMES = { C: 'Do mayor', G: 'Sol mayor', D: 'Re mayor', A: 'La mayor', E: 'Mi mayor', F: 'Fa mayor', Bb: 'Si♭ mayor',
@@ -30,22 +30,34 @@ export function parsePitch(text) {
   return { step: m[1], alter, octave, midi, d: 7 * octave + step };
 }
 
+// Duration: w h q e s t (thirty-second), then 3 for a triplet value (C4e3: a third of a quarter) and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s)(\.?)(~?)(?:\/([1-5]+))?(\^?)$/;
+// Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)$/;
 export function parseToken(token) {
   const m = TOKEN.exec(token);
   if (!m) throw new Error(`Símbolo no válido: ${token}`);
-  const dur = DUR[m[4]] * (m[5] ? 1.5 : 1), fermata = !!m[8];
+  const base = DUR[m[4]], tuplet = m[5] ? 3 : 0, dotted = !!m[6];
+  const dur = base * (tuplet ? 2 / 3 : 1) * (dotted ? 1.5 : 1), fermata = !!m[9];
+  const shape = { base, dotted, ...(tuplet ? { tuplet } : {}) };
   if (m[3]) {
-    if (m[6]) throw new Error('Un silencio no se liga');
-    if (m[7]) throw new Error('Un silencio no lleva digitación');
-    return { rest: true, dur, notes: [], fermata };
+    if (m[7]) throw new Error('Un silencio no se liga');
+    if (m[8]) throw new Error('Un silencio no lleva digitación');
+    return { rest: true, dur, ...shape, notes: [], fermata };
   }
-  const notes = (m[1] ? m[1].trim().split(/\s+/) : [m[2]]).map(parsePitch).sort((a, b) => a.d - b.d);
+  const parts = (m[1] ? m[1].trim().split(/\s+/) : [m[2]]).map((p) => {
+    const own = /~$/.test(p);
+    if (own && !m[1]) throw new Error(`Símbolo no válido: ${token}`);
+    return { ...parsePitch(own ? p.slice(0, -1) : p), own };
+  });
+  const notes = parts.sort((a, b) => a.d - b.d);
   if (new Set(notes.map((n) => n.midi)).size !== notes.length) throw new Error(`Nota repetida en un acorde: ${token}`);
-  if (m[7] && m[7].length !== notes.length) throw new Error(`La digitación de ${token} necesita un dedo por nota`);
-  return { rest: false, dur, fermata, notes: notes.map((n, i) => ({ ...n, tieOut: !!m[6], tieIn: false, ...(m[7] ? { finger: Number(m[7][i]) } : {}) })) };
+  if (m[8] && m[8].length !== notes.length) throw new Error(`La digitación de ${token} necesita un dedo por nota`);
+  return { rest: false, dur, ...shape, fermata, notes: notes.map(({ own, ...n }, i) => ({ ...n, tieOut: !!m[7] || own, tieIn: false, ...(m[8] ? { finger: Number(m[8][i]) } : {}) })) };
 }
+
+/** Staff directives written between notes: clef changes and octave lines (they change the drawing, never the pitch). */
+const DIRECTIVES = { '{treble}': { clef: 'treble' }, '{bass}': { clef: 'bass' }, '{8va}': { ott: 1 }, '{8vb}': { ott: -1 }, '{loco}': { ott: 0 } };
 
 // ───────────────────────────── chord symbols ─────────────────────────────
 const QUALITIES = ['', 'm', '7', 'maj7', 'm7', 'mmaj7', '6', 'm6', '9', 'add9', 'dim', 'dim7', 'm7b5', 'aug', 'sus2', 'sus4', '7sus4'];
@@ -65,13 +77,13 @@ export function chordLabel(ch, sys = 'es') {
 }
 
 /** One segment per bar («C | G7 | C F@3 | …»). Without @beat the symbols share the bar evenly. */
-function parseChords(text, bars, barBeats, shift) {
+function parseChords(text, bars, barLens, barStarts, shift) {
   const segs = String(text).trim().replace(/\|\s*$/, '').split('|');
   if (segs.length !== bars) throw new Error(`El cifrado tiene ${segs.length} compases y la pieza ${bars}`);
   const out = [];
   segs.forEach((seg, bar) => {
     const toks = seg.trim().split(/\s+/).filter((t) => t && t !== '%');
-    const start = bar === 0 ? shift : 0, step = (barBeats - start) / Math.max(1, toks.length);
+    const barBeats = barLens[bar], start = bar === 0 ? shift : 0, step = (barBeats - start) / Math.max(1, toks.length);
     toks.forEach((tok, k) => {
       const [sym, at] = tok.split('@');
       let inBar = start + k * step;
@@ -79,7 +91,7 @@ function parseChords(text, bars, barBeats, shift) {
         inBar = Number(at) - 1;
         if (!Number.isFinite(inBar) || inBar < start || inBar >= barBeats) throw new Error(`Pulso de cifrado no válido: ${tok}`);
       } else if (Math.abs(inBar * 2 - Math.round(inBar * 2)) > 1e-9) throw new Error(`Indica el pulso de ${tok} con @ (compás ${bar + 1})`);
-      out.push({ bar, inBar, beat: bar * barBeats + inBar - shift, ...parseChordSymbol(sym) });
+      out.push({ bar, inBar, beat: barStarts[bar] + inBar, ...parseChordSymbol(sym) });
     });
   });
   return out.sort((a, b) => a.beat - b.beat);
@@ -87,52 +99,103 @@ function parseChords(text, bars, barBeats, shift) {
 
 /** Bar label as printed: with a pickup (anacrusis) the first full bar is 1 and the pickup is 0. */
 export const barNo = (c, bar) => (c.firstBarNumber ?? 1) + bar;
+/** Length in beats of a bar (bars may change metre) and the bar holding a piece beat. */
+export const barLen = (c, bar) => c.barLens?.[bar] ?? c.barBeats;
+export function barOfBeat(c, beat) {
+  const starts = c.barStarts;
+  if (!starts) { const shift = c.pickup ? c.barBeats - c.pickup : 0; return Math.floor((beat + shift) / c.barBeats + 1e-9); }
+  let bar = 0;
+  while (bar + 1 < starts.length && starts[bar + 1] <= beat + 1e-9) bar++;
+  return bar;
+}
 
+const EPS = 1e-6;
 /**
  * Validate and time a piece. Beats are quarter notes. Performance events merge the attacks of all staves; tied
  * continuations are sustained, not played again, so they never become expected attacks.
+ * piece.changes: [{bar, key?, time?}] (bar = index from 0) changes key or metre from that bar on.
+ * A stave with layer: 2 is a second voice drawn on the previous stave of the same hand (stems down, own rhythm).
  */
 export function compilePiece(piece) {
   const fifths = KEYS[piece.key];
   if (fifths === undefined) throw new Error(`Tonalidad no admitida: ${piece.key}`);
   const [num, den] = piece.time ?? [4, 4];
-  if (![2, 3, 4].includes(num) || den !== 4) throw new Error('Compás no admitido');
+  if (!Number.isInteger(num) || num < 2 || num > 7 || den !== 4) throw new Error('Compás no admitido');
   const barBeats = num;
   const pickup = piece.pickup ?? 0;
   if (!(pickup === 0 || (pickup > 0 && pickup < barBeats && Number.isInteger(pickup * 4)))) throw new Error('Anacrusa no válida');
   // With a pickup, bar 0 holds only its last `pickup` beats: positions inside the bar stay musical (a quarter pickup in
   // 3/4 is on beat 3) and the piece's beat 0 is the first written attack.
   const shift = pickup ? barBeats - pickup : 0;
-  let bars = -1;
+  const texts = piece.staves.map((st) => st.voice.trim().replace(/\|\s*$/, '').split('|'));
+  const bars = texts[0]?.length ?? 0;
+  if (texts.some((t) => t.length !== bars)) throw new Error('Los pentagramas tienen distinto número de compases');
+  // Key and metre per bar.
+  const keyBars = Array(bars).fill(piece.key), barLens = Array(bars).fill(barBeats);
+  for (const ch of [...(piece.changes ?? [])].sort((a, b) => a.bar - b.bar)) {
+    if (!Number.isInteger(ch.bar) || ch.bar < 1 || ch.bar >= bars) throw new Error(`Cambio en un compás que no existe (${ch.bar})`);
+    if (ch.key !== undefined && KEYS[ch.key] === undefined) throw new Error(`Tonalidad no admitida: ${ch.key}`);
+    if (ch.time !== undefined && !(Array.isArray(ch.time) && Number.isInteger(ch.time[0]) && ch.time[0] >= 1 && ch.time[0] <= 7 && ch.time[1] === 4)) {
+      throw new Error('Cambio de compás no admitido (de 1/4 a 7/4)');
+    }
+    for (let b = ch.bar; b < bars; b++) { if (ch.key !== undefined) keyBars[b] = ch.key; if (ch.time) barLens[b] = ch.time[0]; }
+  }
+  const barStarts = [];
+  for (let b = 0, s = -shift; b < bars; b++) { barStarts.push(s); s += barLens[b]; }
+  let drawn = -1;
   const staves = piece.staves.map((st, si) => {
-    if (!['treble', 'bass', 'rhythm'].includes(st.clef)) throw new Error('Clave no válida');
-    const text = st.voice.trim().replace(/\|\s*$/, '');
-    const measures = text.split('|');
-    if (bars >= 0 && measures.length !== bars) throw new Error('Los pentagramas tienen distinto número de compases');
-    bars = measures.length;
-    const events = [];
-    measures.forEach((m, bar) => {
+    const layer = st.layer === 2 ? 2 : 1;
+    let clef = st.clef;
+    if (layer === 2) {
+      const parent = piece.staves.slice(0, si).reverse().find((p) => p.layer !== 2);
+      if (!parent || (parent.hand ?? null) !== (st.hand ?? null)) throw new Error('La segunda voz debe ir después del pentagrama de su mano');
+      clef = parent.clef;
+    } else drawn++;
+    if (!['treble', 'bass', 'rhythm'].includes(clef)) throw new Error('Clave no válida');
+    const events = [], marks = [];
+    texts[si].forEach((m, bar) => {
+      const beats = barLens[bar];
       let inBar = bar === 0 ? shift : 0;
       for (const tok of m.trim().match(/\[[^\]]*\]\S*|\S+/g) ?? []) {
+        if (tok.startsWith('{')) {
+          if (!DIRECTIVES[tok]) throw new Error(`Indicación no válida: ${tok}`);
+          if (clef === 'rhythm') throw new Error('Una línea de ritmo no admite cambios de clave ni de octava');
+          marks.push({ pos: barStarts[bar] + inBar, ...DIRECTIVES[tok] });
+          continue;
+        }
         const e = parseToken(tok);
-        events.push({ ...e, staff: si, bar, inBar, beat: bar * barBeats + inBar - shift, index: events.length });
+        events.push({ ...e, staff: si, bar, inBar, beat: barStarts[bar] + inBar, index: events.length });
         inBar += e.dur;
       }
-      if (Math.abs(inBar - barBeats) > 1e-9) {
+      if (Math.abs(inBar - beats) > EPS) {
         const label = pickup ? `${bar === 0 ? 'La anacrusa' : `El compás ${bar}`}` : `El compás ${bar + 1}`;
-        throw new Error(`${label} (pentagrama ${si + 1}) dura ${inBar - (bar === 0 ? shift : 0)} pulsos, no ${bar === 0 && pickup ? pickup : barBeats}`);
+        const got = Math.round((inBar - (bar === 0 ? shift : 0)) * 1000) / 1000;
+        throw new Error(`${label} (pentagrama ${si + 1}) dura ${got} pulsos, no ${bar === 0 && pickup ? pickup : beats}`);
       }
     });
     events.forEach((e, i) => {
       for (const n of e.notes) {
         if (!n.tieOut) continue;
         const next = events[i + 1]?.notes.find((x) => x.midi === n.midi);
-        if (!next) throw new Error(`Ligadura sin nota de destino en el compás ${e.bar + 1}`);
+        if (!next) throw new Error(`Ligadura sin nota de destino en el compás ${e.bar + (pickup ? 0 : 1)}`);
         next.tieIn = true;
       }
     });
-    return { clef: st.clef, hand: st.hand ?? (st.clef === 'bass' ? 'left' : 'right'), events };
+    return { clef, hand: st.hand ?? (clef === 'bass' ? 'left' : 'right'), layer, draw: drawn, events, marks };
   });
+  // Clef and octave line per event, shared by every voice drawn on the same staff.
+  for (let d = 0; d <= drawn; d++) {
+    const group = staves.filter((st) => st.draw === d);
+    const marks = group.flatMap((st) => st.marks).sort((a, b) => a.pos - b.pos);
+    for (const st of group) {
+      for (const e of st.events) {
+        let clef = st.clef, ott = 0;
+        for (const mk of marks) { if (mk.pos > e.beat + EPS) break; if (mk.clef) clef = mk.clef; if (mk.ott !== undefined) ott = mk.ott; }
+        e.clef = clef; e.ott = ott;
+      }
+      delete st.marks;
+    }
+  }
   const byBeat = new Map();
   for (const st of staves) for (const e of st.events) {
     const attacks = e.notes.filter((n) => !n.tieIn);
@@ -149,8 +212,10 @@ export function compilePiece(piece) {
   const holds = holdSpans(staves);
   // The attack after a fermata may come at any time later: the scorer must not call that wait a stop.
   for (const [k, p] of perf.entries()) if (k && holds.some((h) => h.end > perf[k - 1].beat + 1e-9 && h.end <= p.beat + 1e-9)) p.afterHold = true;
-  const chords = piece.chords ? parseChords(piece.chords, bars, barBeats, shift) : [];
-  return { ...piece, pickup, fifths, barBeats, bars, totalBeats: bars * barBeats - shift, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords };
+  const chords = piece.chords ? parseChords(piece.chords, bars, barLens, barStarts, shift) : [];
+  const total = bars ? barStarts[bars - 1] + barLens[bars - 1] : 0;
+  return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
+    barLens, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]) };
 }
 
 /** Fermata spans in beats, merged across staves (a fermata over both hands is one pause). */
@@ -215,16 +280,44 @@ const BOTTOM_REF = { treble: 30, bass: 18 };
 const SHARP_POS = { treble: [38, 35, 39, 36, 33, 37, 34], bass: [24, 21, 25, 22, 19, 23, 20] };
 const FLAT_POS = { treble: [34, 37, 33, 36, 32, 35, 31], bass: [20, 23, 19, 22, 18, 21, 17] };
 const slotWidth = (dur) => 14 + 30 * Math.sqrt(dur);
+const fifthsAt = (c, bar) => c.fifthsBars?.[bar] ?? c.fifths;
+const keyChangeAt = (c, b) => b > 0 && fifthsAt(c, b) !== fifthsAt(c, b - 1);
+const timeChangeAt = (c, b) => b > 0 && barLen(c, b) !== barLen(c, b - 1);
+const drawOf = (st, si) => st.draw ?? si;
+/** Written value of an event: base duration and dot (triplets keep the value they are written with). */
+const shapeOf = (e) => (e.base !== undefined ? { base: e.base, dotted: !!e.dotted }
+  : [0.75, 1.5, 3].includes(e.dur) ? { base: e.dur / 1.5, dotted: true } : { base: e.dur, dotted: false });
+const beamLevels = (e) => { const b = shapeOf(e).base; return b <= 0.125 + EPS ? 3 : b <= 0.25 + EPS ? 2 : 1; };
 
-/** Which accidentals are printed: key signature, then accidentals earlier in the same bar (per staff and octave). */
-function markAccidentals(compiled) {
-  for (const st of compiled.staves) {
+/** Naturals that cancel the old signature (only when going to C or dropping accidentals of the same kind). */
+function keySigChange(from, to) {
+  const n = (k) => Array.from({ length: k }, (_, i) => i);
+  if (to === 0) return n(Math.abs(from)).map((i) => ({ i, from }));
+  if (Math.sign(from) === Math.sign(to) && Math.abs(to) < Math.abs(from)) return n(Math.abs(from)).slice(Math.abs(to)).map((i) => ({ i, from }));
+  return [];
+}
+
+/** One list per drawn staff with the events of every voice written on it, in time order. */
+function staffEvents(c) {
+  const lists = [];
+  c.staves.forEach((st, si) => {
+    const d = drawOf(st, si);
+    while (lists.length <= d) lists.push([]);
+    for (const e of st.events) lists[d].push({ e, st });
+  });
+  for (const list of lists) list.sort((a, b) => a.e.beat - b.e.beat || (a.st.layer ?? 1) - (b.st.layer ?? 1));
+  return lists;
+}
+
+/** Which accidentals are printed: key signature, then accidentals earlier in the same bar on the same staff (any voice). */
+function markAccidentals(c, lists) {
+  for (const list of lists) {
     let bar = -1, state = new Map();
-    for (const e of st.events) {
+    for (const { e, st } of list) {
       if (e.bar !== bar) { bar = e.bar; state = new Map(); }
       for (const n of e.notes) {
         const k = `${n.step}${n.octave}`;
-        const current = state.has(k) ? state.get(k) : keyAlter(compiled.fifths, n.step);
+        const current = state.has(k) ? state.get(k) : keyAlter(fifthsAt(c, e.bar), n.step);
         n.show = !n.tieIn && n.alter !== current ? n.alter : null;
         if (st.clef === 'rhythm') n.show = null;
         state.set(k, n.alter);
@@ -233,31 +326,72 @@ function markAccidentals(compiled) {
   }
 }
 
-function layout(compiled, width, maxBars) {
-  const bars = Array.from({ length: compiled.bars }, (_, b) => {
-    const slots = new Map();
-    for (const st of compiled.staves) for (const e of st.events) {
-      if (e.bar !== b) continue;
-      const key = Math.round(e.inBar * 1000);
-      const s = slots.get(key) ?? { inBar: e.inBar, dur: Infinity, acc: 0 };
-      s.dur = Math.min(s.dur, e.dur);
-      s.acc = Math.max(s.acc, e.notes.filter((n) => n.show !== null).length);
-      slots.set(key, s);
+function layout(c, width, maxBars, lists, two) {
+  const rhythm = c.staves.every((st) => st.clef === 'rhythm');
+  const slotMaps = Array.from({ length: c.bars }, () => new Map());
+  const slotOf = (e) => {
+    const m = slotMaps[e.bar], key = Math.round(e.inBar * 1000);
+    if (!m.has(key)) m.set(key, { inBar: e.inBar, dur: Infinity, acc: 0, clefW: 0, shiftW: 0 });
+    return m.get(key);
+  };
+  for (const st of c.staves) for (const e of st.events) {
+    const s = slotOf(e);
+    s.dur = Math.min(s.dur, e.dur);
+    s.acc = Math.max(s.acc, e.notes.filter((n) => n.show !== null).length);
+  }
+  // Clef at the start of each bar and clef changes, per drawn staff.
+  const barClef = lists.map(() => []), clefChanges = [];
+  lists.forEach((list, d) => {
+    let prev = list[0]?.e.clef;
+    for (const { e } of list) {
+      if (barClef[d][e.bar] === undefined) barClef[d][e.bar] = e.clef;
+      if (e.clef !== prev && !clefChanges.some((ch) => ch.d === d && ch.bar === e.bar && Math.abs(ch.inBar - e.inBar) < EPS)) {
+        const first = list.find((x) => x.e.bar === e.bar).e.inBar;
+        clefChanges.push({ d, bar: e.bar, inBar: e.inBar, clef: e.clef, first, atStart: Math.abs(e.inBar - first) < EPS });
+        slotOf(e).clefW = 26;
+      }
+      prev = e.clef;
     }
-    const list = [...slots.values()].sort((a, b) => a.inBar - b.inBar);
-    for (const s of list) s.w = slotWidth(s.dur) + (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0);
-    return { slots: list, w: 18 + list.reduce((a, s) => a + s.w, 0) };
   });
-  const rhythm = compiled.staves.every((st) => st.clef === 'rhythm');
-  const keyW = rhythm ? 0 : Math.abs(compiled.fifths) * 15 + (compiled.fifths ? 10 : 0);
-  const header = (first) => (rhythm ? 14 : 52) + keyW + (first ? 40 : 6);
-  const systems = [];
+  // Two voices a second apart (or in unison) on one staff: the stem-up voice moves to the right.
+  lists.forEach((list, d) => {
+    if (!two[d].size) return;
+    const at = new Map();
+    for (const g of list) {
+      if (g.e.rest) continue;
+      const k = `${g.e.bar}:${Math.round(g.e.inBar * 1000)}`;
+      if (!at.has(k)) at.set(k, []);
+      at.get(k).push(g);
+    }
+    const steps = (g) => g.e.notes.map((n) => n.d - 7 * (g.e.ott ?? 0));
+    for (const group of at.values()) {
+      const v1 = group.filter((g) => g.st.layer !== 2), v2 = group.filter((g) => g.st.layer === 2);
+      if (!v1.length || !v2.length) continue;
+      if (v1.some((a) => v2.some((b) => steps(a).some((x) => steps(b).some((y) => Math.abs(x - y) <= 1))))) {
+        for (const g of v1) g.e.vshift = true;
+        slotOf(v1[0].e).shiftW = HEAD_W;
+      }
+    }
+  });
+  const keyW = (f) => (rhythm ? 0 : Math.abs(f) * 15 + (f ? 10 : 0));
+  const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 : 6);
+  const bars = slotMaps.map((m, b) => {
+    const list = [...m.values()].sort((x, y) => x.inBar - y.inBar);
+    for (const s of list) { s.accW = s.acc ? 12 + 8 * Math.min(2, s.acc) : 0; s.w = slotWidth(s.dur) + s.accW + s.clefW + s.shiftW; }
+    // Room for a key or metre change written inside a system.
+    const naturals = keyChangeAt(c, b) && !rhythm ? keySigChange(fifthsAt(c, b - 1), fifthsAt(c, b)).length : 0;
+    let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
+    // A clef change on the first beat of such a bar goes before the new key and metre, not after them.
+    if (pre && clefChanges.some((ch) => ch.bar === b && ch.atStart)) { pre += 26; if (list[0]) { list[0].w -= list[0].clefW; list[0].clefW = 0; } }
+    return { slots: list, w: 18 + list.reduce((a, s) => a + s.w, 0), pre };
+  });
+  const avail = width - 14, systems = [];
   // Greedy fit first, then rebalance so a lone bar is not left on the last line (8 bars → 4 + 4, not 3 + 3 + 2).
   const fit = (limit) => {
     const out = []; let b = 0;
     while (b < bars.length) {
-      const avail = width - 14 - header(!out.length), group = [b]; let sum = bars[b].w; b++;
-      while (b < bars.length && group.length < limit && sum + bars[b].w <= avail) { sum += bars[b].w; group.push(b); b++; }
+      const group = [b]; let used = header(b, !out.length) + bars[b].w; b++;
+      while (b < bars.length && group.length < limit && used + bars[b].pre + bars[b].w <= avail) { used += bars[b].pre + bars[b].w; group.push(b); b++; }
       out.push(group);
     }
     return out;
@@ -266,108 +400,151 @@ function layout(compiled, width, maxBars) {
   const even = Math.ceil(bars.length / groups.length);
   if (even < maxBars) { const balanced = fit(even); if (balanced.length === groups.length) groups = balanced; }
   for (const group of groups) {
-    const first = !systems.length, avail = width - 14 - header(first);
-    const sys = { first, bars: group, sum: group.reduce((a, i) => a + bars[i].w, 0) };
+    const first = !systems.length, head = header(group[0], first);
+    const pres = group.slice(1).reduce((a, i) => a + bars[i].pre, 0);
+    const sys = { first, bars: group, header: head, sum: group.reduce((a, i) => a + bars[i].w, 0) };
     const lastSystem = group.at(-1) === bars.length - 1;
-    sys.header = header(first);
-    sys.scale = Math.min(lastSystem ? 1.6 : 4, avail / sys.sum);
-    let x = 10 + sys.header;
-    for (const i of sys.bars) {
-      const bar = bars[i]; bar.x = x; bar.system = systems.length;
-      let sx = x + 14 * sys.scale;
-      for (const s of bar.slots) { s.x = sx + (s.acc ? (12 + 8 * Math.min(2, s.acc)) * sys.scale : 0); sx += s.w * sys.scale; }
-      x += bar.w * sys.scale; bar.end = x;
-    }
+    sys.scale = Math.min(lastSystem ? 1.6 : 4, (avail - head - pres) / sys.sum);
+    let x = 10 + head;
+    group.forEach((i, j) => {
+      const bar = bars[i]; bar.x = x; bar.system = systems.length; bar.lead = j ? bar.pre : 0;
+      let sx = x + bar.lead + 14 * sys.scale;
+      for (const s of bar.slots) { s.clefX = sx + 2; s.x = sx + (s.clefW + s.accW) * sys.scale; sx += s.w * sys.scale; }
+      x += bar.lead + bar.w * sys.scale; bar.end = x;
+    });
     sys.end = x;
     systems.push(sys);
   }
-  return { bars, systems, rhythm };
+  return { bars, systems, rhythm, barClef, clefChanges };
 }
+
+const keyGlyphs = (fifths, clef, x, t) => {
+  const pos = (fifths > 0 ? SHARP_POS : FLAT_POS)[clef];
+  let out = '';
+  for (let i = 0; i < Math.abs(fifths); i++) out += glyph(fifths > 0 ? 0xe262 : 0xe260, x + i * 15, t + 64 - 8 * (pos[i] - BOTTOM_REF[clef]));
+  return out;
+};
+const timeGlyphs = (beats, x, mid) => glyph(0xe080 + beats, x, mid - 16) + glyph(0xe084, x, mid + 16);
 
 /**
  * Engrave a compiled piece. statuses: {perfIndex: 'ok'|'wrong'|'missed'|'timing'|'extra'|'cursor'}.
  * Each attack group carries data-ev so the practice screen can mark it without re-engraving.
  */
 export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, title = '' } = {}) {
-  markAccidentals(compiled);
-  const { bars, systems, rhythm } = layout(compiled, width, maxBars);
-  const grand = compiled.staves.length === 2;
+  const c = compiled;
+  for (const st of c.staves) for (const e of st.events) { e.vshift = false; e.clef ??= st.clef; e.ott ??= 0; }
+  const lists = staffEvents(c);
+  const drawn = lists.map((list, d) => c.staves.find((st, si) => drawOf(st, si) === d && st.layer !== 2) ?? c.staves.find((st, si) => drawOf(st, si) === d));
+  // Bars where a second voice sounds: there the first voice has stems up and the second stems down.
+  const two = lists.map(() => new Set());
+  c.staves.forEach((st, si) => { if (st.layer === 2) for (const e of st.events) if (!e.rest) two[drawOf(st, si)].add(e.bar); });
+  markAccidentals(c, lists);
+  const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two);
+  const nDraw = lists.length, grand = nDraw === 2;
   const staffGap = labels ? 92 : 76;
-  const chordSpace = compiled.chords?.length ? 30 : 0;
+  const chordSpace = c.chords?.length ? 30 : 0;
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
   const top = (rhythm ? 34 : 46) + chordSpace;
   let out = '';
-  const xOf = (e) => bars[e.bar].slots.find((s) => Math.abs(s.inBar - e.inBar) < 1e-6).x;
-  const staffTop = (sysIndex, si) => sysIndex * sysH + top + (si === 1 ? 64 + staffGap : 0);
-  const yOf = (clef, n, t) => clef === 'rhythm' ? t + 32 : t + 64 - 8 * (n.d - BOTTOM_REF[clef]);
+  const slotAt = (bar, inBar) => bars[bar].slots.find((s) => Math.abs(s.inBar - inBar) < 1e-6);
+  const xOf = (e) => slotAt(e.bar, e.inBar).x + (e.vshift ? HEAD_W - 1 : 0);
+  const staffTop = (sysIndex, d) => sysIndex * sysH + top + (d === 1 ? 64 + staffGap : 0);
+  const yOf = (e, n, t) => (e.clef === 'rhythm' ? t + 32 : t + 64 - 8 * (n.d - 7 * e.ott - BOTTOM_REF[e.clef]));
   const highest = systems.map(() => Infinity); // per system: the top of what is printed above the upper staff
-  const upper = (si) => compiled.staves[si].clef !== 'bass';
+  const upperDraw = (d) => (grand ? d === 0 : drawn[d].clef !== 'bass');
   /** x of any position in a bar, between the written attacks when nothing starts there. */
   const xAt = (bar, inBar) => {
     const b = bars[bar], slots = b.slots;
     const exact = slots.find((s) => Math.abs(s.inBar - inBar) < 1e-6);
     if (exact) return exact.x;
     const prev = [...slots].reverse().find((s) => s.inBar < inBar), next = slots.find((s) => s.inBar > inBar);
-    const [x0, i0] = prev ? [prev.x, prev.inBar] : [b.x + 10, bar === 0 && compiled.pickup ? compiled.barBeats - compiled.pickup : 0];
-    const [x1, i1] = next ? [next.x, next.inBar] : [b.end - 8, compiled.barBeats];
+    const [x0, i0] = prev ? [prev.x, prev.inBar] : [b.x + b.lead + 10, bar === 0 && c.pickup ? barLen(c, 0) - c.pickup : 0];
+    const [x1, i1] = next ? [next.x, next.inBar] : [b.end - 8, barLen(c, bar)];
     return x0 + ((x1 - x0) * (inBar - i0)) / (i1 - i0 || 1);
   };
 
   systems.forEach((s, k) => {
-    const x0 = 10, x1 = s.end;
-    compiled.staves.forEach((st, si) => {
-      const t = staffTop(k, si);
+    const x0 = 10, x1 = s.end, b0 = s.bars[0];
+    drawn.forEach((st, d) => {
+      const t = staffTop(k, d);
       if (st.clef === 'rhythm') out += line(x0, t + 32, x1, t + 32);
       else for (let i = 0; i < 5; i++) out += line(x0, t + i * SP, x1, t + i * SP);
       let hx = x0 + 6;
       if (st.clef !== 'rhythm') {
-        out += glyph(st.clef === 'treble' ? 0xe050 : 0xe062, hx + 2, t + (st.clef === 'treble' ? 48 : 16));
+        const clef = barClef[d][b0] ?? st.clef, fifths = fifthsAt(c, b0);
+        out += glyph(clef === 'treble' ? 0xe050 : 0xe062, hx + 2, t + (clef === 'treble' ? 48 : 16));
         hx += 46;
-        const fifths = compiled.fifths, pos = (fifths > 0 ? SHARP_POS : FLAT_POS)[st.clef];
-        for (let i = 0; i < Math.abs(fifths); i++) out += glyph(fifths > 0 ? 0xe262 : 0xe260, hx + i * 15, t + 64 - 8 * (pos[i] - BOTTOM_REF[st.clef]));
+        out += keyGlyphs(fifths, clef, hx, t);
         hx += Math.abs(fifths) * 15 + (fifths ? 10 : 0);
       }
-      if (s.first) {
-        const mid = st.clef === 'rhythm' ? t + 32 : t + 32;
-        out += glyph(0xe080 + compiled.barBeats, hx + 4, mid - 16) + glyph(0xe084, hx + 4, mid + 16);
-      }
+      if (s.first || timeChangeAt(c, b0)) out += timeGlyphs(barLen(c, b0), hx + 4, t + 32);
     });
-    const yTop = staffTop(k, 0) + (rhythm ? 16 : 0), yBot = staffTop(k, compiled.staves.length - 1) + (rhythm ? 48 : 64);
+    const yTop = staffTop(k, 0) + (rhythm ? 16 : 0), yBot = staffTop(k, nDraw - 1) + (rhythm ? 48 : 64);
     if (grand) {
       out += line(x0, yTop, x0, yBot, 1.6);
       const h = yBot - yTop;
       out += `<text class="music-glyph" font-size="64" transform="translate(${x0 - 2} ${yBot}) scale(1 ${(h / 64).toFixed(3)})" text-anchor="end">${String.fromCodePoint(0xe000)}</text>`;
     }
-    if (!s.first) out += `<text class="bar-number" x="${x0 + 4}" y="${yTop - 14}" font-size="14">${barNo(compiled, s.bars[0])}</text>`;
+    if (!s.first) out += `<text class="bar-number" x="${x0 + 4}" y="${yTop - 14}" font-size="14">${barNo(c, b0)}</text>`;
     // Invisible system frame: lets a long score scroll to the line being played.
-    out += `<rect class="system-mark" data-system="${k}" data-from="${s.bars[0]}" data-to="${s.bars.at(-1)}" x="0" y="${k * sysH}" width="${width}" height="${sysH}" fill="none" stroke="none"/>`;
+    out += `<rect class="system-mark" data-system="${k}" data-from="${b0}" data-to="${s.bars.at(-1)}" x="0" y="${k * sysH}" width="${width}" height="${sysH}" fill="none" stroke="none"/>`;
     for (const b of s.bars) {
-      const last = b === compiled.bars - 1;
+      const last = b === c.bars - 1;
       const mark = barMarks[b];
       if (mark) out += `<rect class="bar-mark bar-${mark}" x="${bars[b].x.toFixed(1)}" y="${yTop - 22}" width="${(bars[b].end - bars[b].x).toFixed(1)}" height="${yBot - yTop + 44}" rx="6"/>`;
       if (last) out += line(bars[b].end - 7, yTop, bars[b].end - 7, yBot, 1.3) + line(bars[b].end - 2.5, yTop, bars[b].end - 2.5, yBot, 4.5);
+      else if (keyChangeAt(c, b + 1)) out += line(bars[b].end - 5, yTop, bars[b].end - 5, yBot, 1.3) + line(bars[b].end, yTop, bars[b].end, yBot, 1.3);
       else out += line(bars[b].end, yTop, bars[b].end, yBot, 1.3);
+      // Key or metre change inside the system, right after the barline.
+      if (b === b0 || !bars[b].lead) continue;
+      drawn.forEach((st, d) => {
+        const t = staffTop(k, d);
+        let hx = bars[b].x + 8;
+        const clefNow = clefChanges.find((ch) => ch.d === d && ch.bar === b && ch.atStart);
+        if (clefNow) out += glyph(clefNow.clef === 'treble' ? 0xe07a : 0xe07c, hx - 2, t + (clefNow.clef === 'treble' ? 48 : 16));
+        if (clefChanges.some((ch) => ch.bar === b && ch.atStart)) hx += 26;
+        if (st.clef !== 'rhythm' && keyChangeAt(c, b)) {
+          const clef = barClef[d][b] ?? st.clef, from = fifthsAt(c, b - 1), to = fifthsAt(c, b);
+          for (const { i } of keySigChange(from, to)) {
+            out += glyph(0xe261, hx, t + 64 - 8 * ((from > 0 ? SHARP_POS : FLAT_POS)[clef][i] - BOTTOM_REF[clef])); hx += 15;
+          }
+          out += keyGlyphs(to, clef, hx, t);
+          hx += Math.abs(to) * 15 + 6;
+        }
+        if (timeChangeAt(c, b)) out += timeGlyphs(barLen(c, b), hx + 2, t + 32);
+      });
     }
   });
+  // Clef changes inside a system (a change at the very start of a system is already in its header).
+  for (const ch of clefChanges) {
+    const b = bars[ch.bar], k = b.system;
+    if (ch.atStart && (ch.bar === systems[k].bars[0] || b.lead)) continue;
+    const t = staffTop(k, ch.d), x = slotAt(ch.bar, ch.inBar).clefX;
+    out += glyph(ch.clef === 'treble' ? 0xe07a : 0xe07c, x, t + (ch.clef === 'treble' ? 48 : 16));
+  }
 
-  for (const [si, st] of compiled.staves.entries()) {
-    const groups = beamGroups(st.events, compiled.barBeats);
-    const stemDir = new Map();
+  const tipY = new Map(), dirOf = new Map();
+  for (const [si, st] of c.staves.entries()) {
+    const d = drawOf(st, si), layer2 = st.layer === 2;
+    const isTwo = (e) => two[d].has(e.bar);
+    const groups = beamGroups(st.events, c);
+    const stemDir = new Map(), groupOf = new Map();
     for (const g of groups) {
-      const dir = st.clef === 'rhythm' ? -1 : directionFor(g.flatMap((e) => e.notes), st.clef);
-      for (const e of g) stemDir.set(e, dir);
+      const dir = st.clef === 'rhythm' ? -1 : isTwo(g[0]) ? (layer2 ? 1 : -1) : directionFor(g.flatMap((e) => e.notes.map((n) => n.d - 7 * e.ott)), g[0].clef);
+      for (const e of g) { stemDir.set(e, dir); groupOf.set(e, g); }
     }
     const tipOf = new Map();
     for (const g of groups) {
       if (g.length < 2) continue;
-      const k = bars[g[0].bar].system, t = staffTop(k, si), dir = stemDir.get(g[0]);
+      const k = bars[g[0].bar].system, t = staffTop(k, d), dir = stemDir.get(g[0]);
       const pts = g.map((e) => {
-        const ys = e.notes.map((n) => yOf(st.clef, n, t));
+        const ys = e.notes.map((n) => yOf(e, n, t));
         return { x: xOf(e) + (dir < 0 ? HEAD_W - 0.6 : 0.6), anchor: dir < 0 ? Math.min(...ys) : Math.max(...ys), e };
       });
+      const deepest = Math.max(...g.map(beamLevels));
       const dx = pts.at(-1).x - pts[0].x || 1;
       const slope = Math.max(-0.18, Math.min(0.18, (pts.at(-1).anchor - pts[0].anchor) / dx)) * 0.6;
-      const len = 3.3 * SP;
+      const len = 3.3 * SP + Math.max(0, deepest - 2) * 12;
       const y0 = dir < 0 ? Math.min(...pts.map((p) => p.anchor - len - slope * (p.x - pts[0].x)))
         : Math.max(...pts.map((p) => p.anchor + len - slope * (p.x - pts[0].x)));
       const yAt = (x) => y0 + slope * (x - pts[0].x);
@@ -377,26 +554,32 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         return `<path d="M${xa.toFixed(1)} ${ya.toFixed(1)}L${xb.toFixed(1)} ${yb.toFixed(1)}L${xb.toFixed(1)} ${(yb + th).toFixed(1)}L${xa.toFixed(1)} ${(ya + th).toFixed(1)}Z" fill="currentColor"/>`;
       };
       out += `<g class="beam">${beam(pts[0].x - (dir < 0 ? 0.7 : 0), pts.at(-1).x + (dir > 0 ? 0.7 : 0), 0)}`;
-      for (let i = 0; i < pts.length; i++) {
-        if (pts[i].e.dur > 0.25 + 1e-9) continue;
-        const nextS = pts[i + 1] && pts[i + 1].e.dur <= 0.25 + 1e-9, prevS = pts[i - 1] && pts[i - 1].e.dur <= 0.25 + 1e-9;
-        if (nextS) out += beam(pts[i].x, pts[i + 1].x, 12);
-        else if (!prevS) out += beam(i ? pts[i].x - 13 : pts[i].x, i ? pts[i].x : pts[i].x + 13, 12);
+      for (let lvl = 2; lvl <= deepest; lvl++) {
+        const off = (lvl - 1) * 12, has = (i) => pts[i] && beamLevels(pts[i].e) >= lvl;
+        for (let i = 0; i < pts.length; i++) {
+          if (!has(i)) continue;
+          if (has(i + 1)) out += beam(pts[i].x, pts[i + 1].x, off);
+          else if (!has(i - 1)) out += beam(i ? pts[i].x - 13 : pts[i].x, i ? pts[i].x : pts[i].x + 13, off);
+        }
       }
       out += '</g>';
     }
     for (const e of st.events) {
-      const k = bars[e.bar].system, t = staffTop(k, si), x = xOf(e);
+      const k = bars[e.bar].system, t = staffTop(k, d), x = xOf(e), { base, dotted } = shapeOf(e);
+      const above = layer2 ? false : isTwo(e) ? true : upperDraw(d);
       if (e.rest) {
-        out += restGlyph(e, x, t, st.clef);
-        if (e.fermata) out += upper(si) ? glyph(0xe4c0, x, t - 8) : glyph(0xe4c1, x, t + 64 + 10);
+        if (layer2 && !isTwo(e)) continue; // an idle second voice is not printed
+        const dy = isTwo(e) ? (layer2 ? 16 : -16) : 0;
+        out += restGlyph(e, x, t + dy, st.clef);
+        if (e.fermata) out += above ? glyph(0xe4c0, x, Math.min(t - 8, t + dy - 8)) : glyph(0xe4c1, x, Math.max(t + 64 + 10, t + dy + 64 + 10));
         continue;
       }
-      const dir = stemDir.get(e) ?? -1, ys = e.notes.map((n) => yOf(st.clef, n, t));
+      const dir = stemDir.get(e) ?? -1, ys = e.notes.map((n) => yOf(e, n, t));
+      dirOf.set(e, dir);
       const cls = ['score-event', ...(e.perf !== undefined && statuses[e.perf] ? [`ev-${statuses[e.perf]}`] : [])].join(' ');
       out += `<g class="${cls}"${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
-      if (st.clef !== 'rhythm') {
-        for (const [i, n] of e.notes.entries()) {
+      if (e.clef !== 'rhythm') {
+        for (const [i] of e.notes.entries()) {
           const y = ys[i];
           for (let ly = t + 64 + SP; ly <= y + 0.1; ly += SP) out += line(x - 6, ly, x + HEAD_W + 6, ly, 1.6);
           for (let ly = t - SP; ly >= y - 0.1; ly -= SP) out += line(x - 6, ly, x + HEAD_W + 6, ly, 1.6);
@@ -412,64 +595,115 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         column = lastAccD - n.d < 6 ? column + 1 : 0; lastAccD = n.d;
         out += glyph(ACC[n.show], x - 19 - column * 14, ys[i]);
       }
-      const head = e.dur >= 4 ? 0xe0a2 : e.dur >= 2 ? 0xe0a3 : 0xe0a4;
+      const head = base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
       e.notes.forEach((n, i) => { out += glyph(head, x + shift[i], ys[i]); });
-      if ([0.75, 1.5, 3].includes(e.dur)) {
+      if (dotted) {
         for (const y of ys) out += `<circle cx="${(x + HEAD_W + 7 + Math.max(0, ...shift)).toFixed(1)}" cy="${(Math.round((y - t) / 8) % 2 === 0 ? y - 8 : y).toFixed(1)}" r="2.8" fill="currentColor"/>`;
       }
       let stemTip = null;
-      if (e.dur < 4) {
+      if (base < 4) {
         const sx = x + (dir < 0 ? HEAD_W - 0.6 : 0.6);
         const from = dir < 0 ? Math.max(...ys) : Math.min(...ys);
         const far = dir < 0 ? Math.min(...ys) : Math.max(...ys);
-        const tip = tipOf.get(e) ?? (dir < 0 ? far - 3.4 * SP : far + 3.4 * SP);
+        const reach = (3.4 + (base <= 0.125 + EPS ? 0.8 : 0)) * SP;
+        const tip = tipOf.get(e) ?? (dir < 0 ? far - reach : far + reach);
         stemTip = tip;
         out += line(sx, from, sx, tip, 1.6);
-        if (!tipOf.has(e) && e.dur < 1) out += glyph(e.dur <= 0.25 + 1e-9 ? (dir < 0 ? 0xe242 : 0xe243) : (dir < 0 ? 0xe240 : 0xe241), sx - 0.8, tip);
+        if (!tipOf.has(e) && base < 1) {
+          const flag = base <= 0.125 + EPS ? 0xe244 : base <= 0.25 + EPS ? 0xe242 : 0xe240;
+          out += glyph(flag + (dir < 0 ? 0 : 1), sx - 0.8, tip);
+        }
       }
+      tipY.set(e, stemTip ?? (dir < 0 ? Math.min(...ys) : Math.max(...ys)));
       // Fingering and fermata go outside the staff: above the upper staff, below the lower one, clear of the stem.
-      if (st.clef !== 'rhythm' && (e.fermata || e.notes.some((n) => n.finger))) {
-        const above = upper(si), cx = x + HEAD_W / 2;
+      if (e.clef !== 'rhythm' && (e.fermata || e.notes.some((n) => n.finger))) {
+        const cx = x + HEAD_W / 2;
         const fingers = e.notes.filter((n) => n.finger && !n.tieIn).map((n) => n.finger);
         if (above) {
           let y = Math.min(t - 6, Math.min(...ys) - 12, stemTip !== null && dir < 0 ? stemTip - 6 : Infinity);
           for (const f of [...fingers].reverse()) { out += `<text class="fingering" x="${cx.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="15">${f}</text>`; y -= 14; }
           if (e.fermata) { out += glyph(0xe4c0, x - 3, y - (fingers.length ? 2 : 0)); y -= 22; }
-          highest[bars[e.bar].system] = Math.min(highest[bars[e.bar].system], y);
+          if (d === 0) highest[k] = Math.min(highest[k], y);
         } else {
           let y = Math.max(t + 64 + 18, Math.max(...ys) + 24, stemTip !== null && dir > 0 ? stemTip + 16 : -Infinity);
           for (const f of fingers) { out += `<text class="fingering" x="${cx.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="15">${f}</text>`; y += 14; }
           if (e.fermata) out += glyph(0xe4c1, x - 3, y - 6);
         }
-      } else if (upper(si)) {
-        highest[bars[e.bar].system] = Math.min(highest[bars[e.bar].system], Math.min(...ys) - 10, stemTip !== null && dir < 0 ? stemTip - 4 : Infinity);
+      } else if (d === 0 && upperDraw(0)) {
+        highest[k] = Math.min(highest[k], Math.min(...ys) - 10, stemTip !== null && dir < 0 ? stemTip - 4 : Infinity);
       }
       for (const [i, n] of e.notes.entries()) {
         if (!n.tieOut) continue;
         const next = st.events[e.index + 1], nb = bars[next.bar];
-        const tx = nb.system === bars[e.bar].system ? xOf(next) - 2 : systems[bars[e.bar].system].end - 4;
-        const side = dir < 0 ? 1 : -1, y = ys[i] + side * 9, fx = x + HEAD_W + 3;
+        const tx = nb.system === k ? xOf(next) - 2 : systems[k].end - 4;
+        const side = isTwo(e) ? (layer2 ? 1 : -1) : dir < 0 ? 1 : -1, y = ys[i] + side * 9, fx = x + HEAD_W + 3;
         out += `<path class="tie" d="M${fx.toFixed(1)} ${y.toFixed(1)}Q${((fx + tx) / 2).toFixed(1)} ${(y + side * 12).toFixed(1)} ${tx.toFixed(1)} ${y.toFixed(1)}Q${((fx + tx) / 2).toFixed(1)} ${(y + side * 8).toFixed(1)} ${fx.toFixed(1)} ${y.toFixed(1)}Z" fill="currentColor"/>`;
-        if (nb.system !== bars[e.bar].system) {
-          const nt = staffTop(nb.system, si), ny = yOf(st.clef, n, nt) + side * 9, nx = xOf(next);
+        if (nb.system !== k) {
+          const nt = staffTop(nb.system, d), ny = yOf(next, n, nt) + side * 9, nx = xOf(next);
           out += `<path class="tie" d="M${(nx - 26).toFixed(1)} ${ny.toFixed(1)}Q${(nx - 13).toFixed(1)} ${(ny + side * 10).toFixed(1)} ${(nx - 2).toFixed(1)} ${ny.toFixed(1)}Q${(nx - 13).toFixed(1)} ${(ny + side * 7).toFixed(1)} ${(nx - 26).toFixed(1)} ${ny.toFixed(1)}Z" fill="currentColor"/>`;
         }
       }
-      if (labels && st.clef !== 'rhythm') {
-        const ly = t + 64 + (grand && si === 0 ? 40 : 44);
+      if (labels && e.clef !== 'rhythm') {
+        const ly = t + 64 + (grand && d === 0 ? 40 : 44) + (layer2 ? 15 : 0);
         out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${ly}" text-anchor="middle" font-size="14">${e.notes.filter((n) => !n.tieIn).map((n) => escape(spelled(n, sys))).reverse().join('/')}</text>`;
       }
-      if (labels && st.clef === 'rhythm') out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${t + 74}" text-anchor="middle" font-size="14">${countLabel(e.inBar)}</text>`;
+      if (labels && e.clef === 'rhythm') out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${t + 74}" text-anchor="middle" font-size="14">${countLabel(e.inBar)}</text>`;
       out += '</g>';
     }
+    // Triplets: a «3» on the stem side, with a bracket unless one beam already joins the whole group.
+    let run = [], sum = 0, minBase = Infinity;
+    const reset = () => { run = []; sum = 0; minBase = Infinity; };
+    for (const e of st.events) {
+      if (!e.tuplet || (run.length && run[0].bar !== e.bar)) reset();
+      if (!e.tuplet) continue;
+      run.push(e); sum += e.dur; minBase = Math.min(minBase, shapeOf(e).base);
+      if (sum < 2 * minBase - EPS) continue;
+      const k = bars[run[0].bar].system, xs = xOf(run[0]), xe = xOf(run.at(-1)) + HEAD_W, mid = (xs + xe) / 2;
+      const sounding = run.filter((r) => !r.rest);
+      const dir = sounding.length ? dirOf.get(sounding[0]) ?? -1 : -1;
+      const tips = sounding.map((r) => tipY.get(r)).filter((v) => v !== undefined);
+      const t = staffTop(k, d);
+      const y = dir < 0 ? Math.min(t - 4, ...tips) - 8 : Math.max(t + 68, ...tips) + 18;
+      const beamed = sounding.length === run.length && groupOf.get(run[0])?.length > 1 && run.every((r) => groupOf.get(r) === groupOf.get(run[0]));
+      out += `<text class="tuplet" x="${mid.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="15" font-style="italic">3</text>`;
+      if (!beamed) {
+        const by = y - 5, hook = dir < 0 ? 6 : -6;
+        out += line(xs, by + hook, xs, by, 1.1) + line(xs, by, mid - 8, by, 1.1) + line(mid + 8, by, xe, by, 1.1) + line(xe, by, xe, by + hook, 1.1);
+      }
+      if (d === 0 && dir < 0) highest[k] = Math.min(highest[k], y - 14);
+      reset();
+    }
   }
-  for (const ch of compiled.chords ?? []) {
+  // Octave lines (8va above, 8vb below), split at system breaks.
+  lists.forEach((list, d) => {
+    let seg = [];
+    const flush = () => {
+      if (!seg.length) return;
+      const e0 = seg[0], k = bars[e0.bar].system, t = staffTop(k, d), up = e0.ott > 0;
+      const xs = Math.min(...seg.map(xOf)) - 4, xe = Math.max(...seg.map(xOf)) + HEAD_W + 4;
+      const ys = seg.flatMap((e) => [...e.notes.map((n) => yOf(e, n, t)), tipY.get(e)]).filter((v) => v !== undefined);
+      const y = up ? Math.min(t - 14, ...ys.map((v) => v - 12)) : Math.max(t + 64 + 24, ...ys.map((v) => v + 22));
+      out += `<g class="ottava"><text x="${xs.toFixed(1)}" y="${y.toFixed(1)}" font-size="15" font-style="italic" font-weight="600">${up ? '8va' : '8vb'}</text>`;
+      if (xe - xs > 40) out += `<path d="M${(xs + 30).toFixed(1)} ${(y - 5).toFixed(1)}H${xe.toFixed(1)}V${(y - 5 + (up ? 8 : -8)).toFixed(1)}" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>`;
+      out += '</g>';
+      if (up && d === 0) highest[k] = Math.min(highest[k], y - 16);
+      seg = [];
+    };
+    for (const { e, st } of list) {
+      if (st.layer === 2 && !two[d].has(e.bar)) continue;
+      if (!e.ott) { flush(); continue; }
+      if (seg.length && (seg[0].ott !== e.ott || bars[seg[0].bar].system !== bars[e.bar].system)) flush();
+      seg.push(e);
+    }
+    flush();
+  });
+  for (const ch of c.chords ?? []) {
     if (!bars[ch.bar]) continue;
     const k = bars[ch.bar].system, y = Math.min(staffTop(k, 0) - 22, highest[k] - 8);
     out += `<text class="chord-symbol" x="${xAt(ch.bar, ch.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="17" font-weight="600">${escape(chordLabel(ch, sys))}</text>`;
   }
   const height = systems.length * sysH + (rhythm ? 0 : 8);
-  const description = describePiece(compiled, title);
+  const description = describePiece(c, title);
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 0 ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }
 
@@ -479,37 +713,38 @@ export function countLabel(inBar) {
 }
 
 export function describePiece(c, title = '') {
-  const hands = c.staves.map((st) => st.clef === 'rhythm' ? 'ritmo en una línea' : `${st.clef === 'treble' ? 'clave de sol' : 'clave de fa'}`).join(' y ');
+  const hands = c.staves.filter((st) => st.layer !== 2).map((st) => st.clef === 'rhythm' ? 'ritmo en una línea' : `${st.clef === 'treble' ? 'clave de sol' : 'clave de fa'}`).join(' y ');
   const rhythm = c.staves.every((st) => st.clef === 'rhythm');
-  return `${title ? `${title}. ` : ''}${rhythm ? '' : `${keyName(c.key)}, `}compás ${c.barBeats}/4, ${c.bars} ${c.bars > 1 ? 'compases' : 'compás'}, ${hands}, ${c.perf.length} ataques.`;
+  const keys = new Set(c.keyBars ?? [c.key]), metres = new Set(c.barLens ?? [c.barBeats]);
+  return `${title ? `${title}. ` : ''}${rhythm ? '' : `${keyName(c.key)}${keys.size > 1 ? ' (con cambios de tonalidad)' : ''}, `}compás ${c.barBeats}/4${metres.size > 1 ? ' (con cambios de compás)' : ''}, ${c.bars} ${c.bars > 1 ? 'compases' : 'compás'}, ${hands}${c.staves.some((st) => st.layer === 2) ? ' (a dos voces)' : ''}, ${c.perf.length} ataques.`;
 }
 
-function directionFor(notes, clef) {
+function directionFor(steps, clef) {
   const mid = clef === 'treble' ? 34 : 22;
-  const hi = Math.max(...notes.map((n) => n.d)), lo = Math.min(...notes.map((n) => n.d));
+  const hi = Math.max(...steps), lo = Math.min(...steps);
   return hi - mid > mid - lo ? 1 : -1; // 1 = stem down
 }
 
-function beamGroups(events, barBeats) {
+function beamGroups(events, c) {
   const groups = [];
   let g = [];
   const flush = () => { if (g.length) groups.push(g); g = []; };
   for (const e of events) {
-    const beamable = !e.rest && e.dur < 1 - 1e-9;
-    const beat = Math.floor(e.inBar + 1e-9);
+    const beamable = !e.rest && shapeOf(e).base < 1 - EPS;
+    const beat = Math.floor(e.inBar + EPS);
     if (!beamable) { flush(); groups.push([e]); continue; }
-    if (g.length && (g[0].bar !== e.bar || Math.floor(g[0].inBar + 1e-9) !== beat)) flush();
+    if (g.length && (g[0].bar !== e.bar || Math.floor(g[0].inBar + EPS) !== beat)) flush();
     g.push(e);
-    if (e.inBar + e.dur >= beat + 1 - 1e-9 || e.inBar + e.dur >= barBeats - 1e-9) flush();
+    if (e.inBar + e.dur >= beat + 1 - EPS || e.inBar + e.dur >= barLen(c, e.bar) - EPS) flush();
   }
   flush();
   return groups.flatMap((grp) => grp.length > 1 ? [grp] : grp.map((e) => [e]));
 }
 
 function restGlyph(e, x, t, clef) {
-  const mid = clef === 'rhythm' ? t + 32 : t + 32;
-  const d = e.dur, dot = [0.75, 1.5, 3].includes(d), base = dot ? d / 1.5 : d;
-  const [code, y] = base >= 4 ? [0xe4e3, mid - 16] : base >= 2 ? [0xe4e4, mid] : base >= 1 ? [0xe4e5, mid] : base >= 0.5 ? [0xe4e6, mid] : [0xe4e7, mid];
+  const mid = t + 32, { base, dotted } = shapeOf(e);
+  const [code, y] = base >= 4 ? [0xe4e3, mid - 16] : base >= 2 ? [0xe4e4, mid] : base >= 1 ? [0xe4e5, mid] : base >= 0.5 ? [0xe4e6, mid]
+    : base >= 0.25 ? [0xe4e7, mid] : [0xe4e8, mid];
   const fullBar = e.inBar === 0 && base >= 4;
-  return `<g class="score-rest" data-bar="${e.bar + 1}">${glyph(code, x + (fullBar ? 4 : 2), y)}${dot ? `<circle cx="${x + 24}" cy="${mid - 8}" r="2.8" fill="currentColor"/>` : ''}</g>`;
+  return `<g class="score-rest" data-bar="${e.bar + 1}">${glyph(code, x + (fullBar ? 4 : 2), y)}${dotted ? `<circle cx="${x + 24}" cy="${mid - 8}" r="2.8" fill="currentColor"/>` : ''}</g>`;
 }

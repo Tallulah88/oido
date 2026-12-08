@@ -98,3 +98,17 @@ test('the progress model keeps song settings and library ids', () => {
   const v = normalizeProgress(JSON.parse(JSON.stringify(p)));
   assert.equal(v.exercises.songs.trials.length, 1, 'a library song absent right now is not dropped from the history');
 });
+
+test('a library song can carry a second voice per hand and key or metre changes by written bar number', () => {
+  const song = validateSong({ ...tiny, rh: 'C5h D5h | E5h. | F5w', rh2: 'E4h F4h | G4h. | A4w', lh: 'C3w | C3h. | F2w',
+    changes: [{ bar: 2, time: [3, 4] }, { bar: 3, key: 'F', time: [4, 4] }] });
+  const c = compilePiece(songPiece(song));
+  assert.deepEqual(c.barLens, [4, 3, 4]);
+  assert.deepEqual(c.keyBars, ['C', 'C', 'F']);
+  assert.deepEqual(c.perf.map((e) => e.notes.length), [3, 2, 3, 3]);
+  const m = songMaterial(song, { songHand: 'right', songMode: 'study' });
+  assert.deepEqual(m.compiled.perf.map((e) => e.notes.length), [2, 2, 2, 2]); // the right hand plays both of its voices
+  assert.throws(() => validateSong({ ...tiny, rh: undefined, rh2: 'C4w | C4w' }), /rh2/);
+  assert.throws(() => validateSong({ ...tiny, changes: [{ bar: 2 }] }), /no cambia nada/);
+  assert.throws(() => validateSong({ ...tiny, changes: [{ bar: 2, time: [3, 4] }] }), /compás|Compás/);
+});

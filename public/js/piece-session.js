@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold } from './score.js';
+import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen } from './score.js';
 import { noteName } from './theory.js';
 
 const click = (t, accent) => ({ t, notes: [accent ? 88 : 84], dur: 0.08, vel: accent ? 0.5 : 0.4 });
@@ -16,18 +16,21 @@ export function countIn(barBeats, bpm, { subdivide = false, at = 0, beats = barB
 }
 
 /** Beats of count-in before the first attack: a whole bar, plus the start of the pickup bar when there is one. */
-export const leadBeats = (c) => c.barBeats + (c.pickup ? c.barBeats - c.pickup : 0);
+export const leadBeats = (c) => barLen(c, 0) + (c.pickup ? barLen(c, 0) - c.pickup : 0);
 
 /**
- * Clicks on every beat of the piece itself (accent on each downbeat), silent inside a fermata and resuming after the
- * model's lengthened pause. t is relative to the piece's first beat.
+ * Clicks on every beat of the piece itself (accent on each downbeat, following metre changes), silent inside a fermata
+ * and resuming after the model's lengthened pause. t is relative to the piece's first beat.
  */
 export function pieceClicks(c, bpm) {
-  const beat = 60 / bpm, shift = c.pickup ? c.barBeats - c.pickup : 0, out = [];
-  for (let b = 0; b < c.totalBeats - 1e-9; b++) {
-    if (inHold(c, b)) continue;
-    const accent = (b + shift) % c.barBeats === 0;
-    out.push({ ...click(heldBeat(c, b) * beat, accent), vel: accent ? 0.34 : 0.24 });
+  const beat = 60 / bpm, out = [];
+  const starts = c.barStarts ?? Array.from({ length: c.bars }, (_, b) => b * c.barBeats - (c.pickup ? c.barBeats - c.pickup : 0));
+  for (let bar = 0; bar < c.bars; bar++) {
+    for (let j = 0; j < barLen(c, bar); j++) {
+      const b = starts[bar] + j;
+      if (b < -1e-9 || b > c.totalBeats - 1e-9 || inHold(c, b)) continue;
+      out.push({ ...click(heldBeat(c, b) * beat, j === 0), vel: j === 0 ? 0.34 : 0.24 });
+    }
   }
   return out;
 }
@@ -43,7 +46,7 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   const c = q.compiled, beat = 60 / q.bpm;
   if (q.mode === 'study' && !model) return { events: [], endAt: 0, responseAt: 0 };
   const lb = leadBeats(c), offset = lb * beat;
-  const lead = countIn(c.barBeats, q.bpm, { subdivide, beats: lb });
+  const lead = countIn(barLen(c, 0), q.bpm, { subdivide, beats: lb });
   const audible = model || !q.visualOnly;
   const along = [];
   if (!model && q.click) along.push(...pieceClicks(c, q.bpm));
@@ -63,9 +66,11 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
 export function barExtract(compiled, from, to = from) {
   const bb = compiled.barBeats, inRange = (e) => e.bar >= from && e.bar <= to;
   const shift = compiled.pickup ? bb - compiled.pickup : 0;
+  const starts = compiled.barStarts ?? Array.from({ length: compiled.bars }, (_, b) => b * bb - shift);
+  const lens = compiled.barLens ?? Array(compiled.bars).fill(bb);
   // A pickup only survives when the extract starts with it; otherwise the extract starts on a downbeat.
   const pickup = from === 0 ? compiled.pickup ?? 0 : 0;
-  const base = from === 0 ? 0 : from * bb - shift;
+  const base = from === 0 ? 0 : starts[from];
   const evMap = compiled.staves.map(() => new Map());
   // Every cross-reference (perf → staff event, staff event → perf) is renumbered, not only the positions.
   const staves = compiled.staves.map((st, s) => ({ ...st, events: st.events.filter(inRange)
@@ -85,12 +90,15 @@ export function barExtract(compiled, from, to = from) {
     const last = st.events.at(-1);
     if (last?.notes.some((n) => n.tieOut)) st.events[st.events.length - 1] = { ...last, notes: last.notes.map((n) => ({ ...n, tieOut: false })) };
   }
-  const totalBeats = (to - from + 1) * bb - (from === 0 ? shift : 0);
+  const totalBeats = starts[to] + lens[to] - base;
   const holds = (compiled.holds ?? []).filter((h) => h.beat >= base - 1e-9 && h.beat < base + totalBeats - 1e-9)
     .map((h) => ({ ...h, beat: h.beat - base, end: Math.min(totalBeats, h.end - base) }));
   const chords = (compiled.chords ?? []).filter(inRange).map((ch) => ({ ...ch, bar: ch.bar - from, beat: ch.beat - base }));
+  const slice = (arr) => arr?.slice(from, to + 1);
   return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, fromBar: (compiled.fromBar ?? 0) + from,
-    firstBarNumber: (compiled.firstBarNumber ?? 1) + from };
+    firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from],
+    ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
+    barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
 }
 
 /**

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter } from '../public/js/score.js';
+import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter, barOfBeat, barLen } from '../public/js/score.js';
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
 
 // Expected values below are written by hand from the notation, not produced by the compiler or the scorer.
@@ -178,4 +178,42 @@ test('fast alternating sixteenths on two keys are separate attacks, not chords',
   const r = scorePerformance(c.perf, played, { bpm: 160, barBeats: 2, wildcard: true });
   assert.equal(r.missed, 0);
   assert.ok(r.pass);
+});
+
+// Song notation: metre/key changes, triplets, 32nds, ties on one chord note, a second voice, clef changes and 8va/8vb.
+const ADV = { key: 'D', time: [3, 4], pickup: 1, changes: [{ bar: 3, key: 'F', time: [4, 4] }], staves: [
+  { clef: 'treble', hand: 'right', voice: 'A4q | D5e3 E5e3 F#5e3 G5h | [A4~ C#5]h. | A4q. Bb4t A4t G4s F4h | {8va} C6w' },
+  { clef: 'treble', hand: 'right', layer: 2, voice: 'rq | rh. | rh. | D4w | rw' },
+  { clef: 'bass', hand: 'left', voice: 'rq | D3h. | {treble} A4h. | {bass} D3w | {8vb} C2w' }] };
+
+test('song notation: tuplets, 32nds, metre and key changes, a second voice, clef and octave directives', () => {
+  const t = parseToken('D5e3');
+  assert.ok(Math.abs(t.dur - 1 / 3) < 1e-9);
+  assert.equal(t.tuplet, 3);
+  assert.equal(parseToken('C5t').dur, 0.125);
+  const c = compilePiece(ADV);
+  assert.deepEqual(c.barLens, [3, 3, 3, 4, 4]); // the pickup bar keeps the full 3/4 length, written from beat -2
+  assert.deepEqual(c.barStarts, [-2, 1, 4, 7, 11]);
+  assert.equal(c.totalBeats, 15);
+  assert.deepEqual(c.keyBars, ['D', 'D', 'D', 'F', 'F']);
+  assert.deepEqual([barOfBeat(c, 0), barOfBeat(c, 6.99), barOfBeat(c, 7), barOfBeat(c, 14.5)], [0, 2, 3, 4]);
+  assert.equal(barLen(c, 3), 4);
+  const onsets = c.perf.map((e) => [e.beat, ...e.notes]);
+  // Triplet eighths on 1, 1⅓, 1⅔; the tied A4 is not struck again in bar 4 but the second voice's D4 is.
+  assert.deepEqual(onsets.slice(1, 5).map(([b]) => Math.round(b * 3)), [3, 4, 5, 6]);
+  assert.deepEqual(onsets.find(([b]) => b === 7).slice(1).sort(), [50, 62]);
+  assert.deepEqual(onsets.filter(([b]) => b > 8 && b < 9).map(([b, n]) => [b, n]), [[8.5, 70], [8.625, 69], [8.75, 67]]);
+  // Pitches are the sounding ones: 8va and 8vb only move the written notes.
+  assert.deepEqual(onsets.at(-1).slice(1).sort(), [36, 84]);
+  const right = c.staves[0].events.at(-1), left = c.staves[2].events;
+  assert.equal(right.ott, 1);
+  assert.equal(left.at(-1).ott, -1);
+  assert.deepEqual(left.map((e) => e.clef), ['bass', 'bass', 'treble', 'bass', 'bass']);
+  assert.equal(c.staves[1].layer, 2);
+  assert.throws(() => compilePiece({ ...ADV, changes: [{ bar: 2, time: [4, 4] }] }), /dura 3 pulsos, no 4/);
+  const svg = pieceSVG(c, { width: 620, maxBars: 3 });
+  assert.equal((svg.match(/<svg/g) ?? []).length, 1);
+  assert.ok(!/NaN|undefined/.test(svg));
+  assert.ok(svg.includes('8va') && svg.includes('8vb'));
+  assert.ok(svg.includes(String.fromCodePoint(0xe07a))); // the treble clef change in the left hand
 });

@@ -70,9 +70,10 @@ export function toleranceBeats(perf, spb) {
 
 /**
  * Compare a continuous performance with the expected attacks.
- * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats for locating extras.
+ * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats (or barStarts, when the metre
+ * changes) for locating extras.
  */
-export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0 } = {}) {
+export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0, barStarts = null } = {}) {
   const E = perf.map((e) => ({ ...e, notes: wildcard ? [0] : e.notes }));
   // holds[i]: fermatas passed before attack i (prefix count), so "a fermata lies between i2 and i" is one comparison.
   const holds = new Int32Array(E.length);
@@ -84,7 +85,7 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
   const gap = Math.max(40, Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]));
   const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
-  if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange, holds, shift);
+  if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts);
   let bestRun = null;
   for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
     const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds);
@@ -94,7 +95,7 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const spb = estimateSpb(E, P, bestRun.pairs, holds) ?? bestRun.spb;
   const final = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds);
   const pairs = final.cost <= bestRun.cost + 1e-9 ? final.pairs : bestRun.pairs;
-  return finish(E, P, pairs, estimateSpb(E, P, pairs, holds) ?? spb, bpm, barBeats, wildcard, tempoRange, holds, shift);
+  return finish(E, P, pairs, estimateSpb(E, P, pairs, holds) ?? spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts);
 }
 
 function estimateSpb(E, P, pairs, holds) {
@@ -109,7 +110,7 @@ function estimateSpb(E, P, pairs, holds) {
   return median(ratios);
 }
 
-function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift) {
+function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts) {
   const n = E.length, tol = toleranceBeats(E, spb);
   const matchOf = new Map(pairs);
   const usedP = new Set(pairs.map(([, j]) => j));
@@ -164,7 +165,7 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, sh
         continue;
       }
     }
-    extras.push(locateExtra(g, E, P, pairs, spb, barBeats, shift));
+    extras.push(locateExtra(g, E, P, pairs, spb, barBeats, shift, barStarts));
   }
   const tempoRatio = pairs.length >= 3 ? (60000 / spb) / bpm : null;
   const tempoOk = tempoRatio !== null && tempoRatio >= tempoRange[0] && tempoRatio <= tempoRange[1];
@@ -182,12 +183,19 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, sh
     bpmPlayed: pairs.length >= 3 ? 60000 / spb : null, tolerance: tol };
 }
 
-function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0) {
+function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0, barStarts = null) {
   // Position from the nearest matched neighbour, so the report says "extra key in bar 3, beat 2".
   let ref = null;
   for (const [i, j] of pairs) if (!ref || Math.abs(P[j].t - g.t) < Math.abs(P[ref[1]].t - g.t)) ref = [i, j];
   if (!ref) return { t: g.t, notes: g.raw, bar: null, beat: null };
   const beat = E[ref[0]].beat + (g.t - P[ref[1]].t) / spb;
+  // With metre changes the bar comes from the bar starts (piece beats, bar 0 of a pickup starts before beat 0).
+  if (barStarts?.length) {
+    const pos = Math.round(Math.max(0, beat) * 2) / 2;
+    let bar = 0;
+    while (bar + 1 < barStarts.length && barStarts[bar + 1] <= pos + 1e-9) bar++;
+    return { t: g.t, notes: g.raw, bar, beat: pos - barStarts[bar] + 1 };
+  }
   // Written position from the start of bar 0 (a pickup bar starts `shift` beats before the first attack).
   const clamped = Math.max(0, Math.round(Math.max(0, beat) * 2) / 2) + shift;
   const bar = Math.floor(clamped / barBeats + 1e-9);

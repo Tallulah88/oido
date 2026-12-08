@@ -1,7 +1,7 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, keyName, barNo, compilePiece, heldBeat } from './score.js';
+import { pieceSVG, pieceScript, keyName, barNo, compilePiece, heldBeat, barOfBeat } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
@@ -1078,7 +1078,7 @@ const trainer = {
     q.mainSpec = { compiled: c, mode: q.mode, bpm: q.bpm, wildcard: !!q.wildcard, visualOnly: !!q.visualOnly, scored: true,
       purpose: q.apply ? 'both' : 'piece', hideScore: !!q.wildcard && !q.visualOnly,
       ...(q.song ? { song: true, click: !!q.click, accomp: q.accomp ?? null } : {}) };
-    const time = `${c.time?.[0] ?? c.barBeats}/${c.time?.[1] ?? 4}`;
+    const time = `${c.barBeats}/${c.time?.[1] ?? 4}`;
     q.context = q.song ? ex.contextText(q) : [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
       q.apply ? '' : q.mode === 'study' ? 'tempo libre' : `${q.bpm} pulsos/min`, q.delayed ? 'comprobación diferida' : ''].filter(Boolean).join(' · ');
     if (q.apply) return this.applyStep(0, tok);
@@ -1120,7 +1120,7 @@ const trainer = {
   followClock(t) {
     clearInterval(this.followTimer);
     if (!this.q?.song || t.mode === 'study') return;
-    const beat = 60 / t.bpm, c = t.compiled, shift = c.pickup ? c.barBeats - c.pickup : 0;
+    const beat = 60 / t.bpm, c = t.compiled;
     const start = t.readyAt + (beat - 0.12) * 1000;
     let last = -1;
     this.followTimer = setInterval(() => {
@@ -1129,7 +1129,7 @@ const trainer = {
       const elapsed = (performance.now() - start) / 1000 / beat + 1; // look one beat ahead
       let b = 0;
       while (b < c.totalBeats && heldBeat(c, b + 1) <= elapsed) b++;
-      const bar = Math.floor((b + shift) / c.barBeats);
+      const bar = barOfBeat(c, b);
       if (bar !== last) { last = bar; this.scrollToBar(Math.min(bar, c.bars - 1)); }
     }, 200);
   },
@@ -1216,7 +1216,7 @@ const trainer = {
       score = { mode: this.session.placement ? 'placement' : 'study', firstTry: fb.firstTry, pass: ok, delayed: !!q.delayed,
         missed: t.compiled.perf.length - f.i, attacks: t.compiled.perf.length, worstBar: fb.bars[0] ?? null };
     } else {
-      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard, pickup: t.compiled.pickup });
+      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard, pickup: t.compiled.pickup, barStarts: t.compiled.barStarts });
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };
