@@ -118,7 +118,7 @@ const EPS = 1e-6;
  */
 export function compilePiece(piece) {
   const fifths = KEYS[piece.key];
-  if (fifths === undefined) throw new Error(`Tonalidad no admitida: ${piece.key}`);
+  if (!Object.hasOwn(KEYS, piece.key)) throw new Error(`Tonalidad no admitida: ${piece.key}`);
   const [num, den] = piece.time ?? [4, 4];
   if (!Number.isInteger(num) || num < 2 || num > 7 || den !== 4) throw new Error('Compás no admitido');
   const barBeats = num;
@@ -134,7 +134,7 @@ export function compilePiece(piece) {
   const keyBars = Array(bars).fill(piece.key), barLens = Array(bars).fill(barBeats);
   for (const ch of [...(piece.changes ?? [])].sort((a, b) => a.bar - b.bar)) {
     if (!Number.isInteger(ch.bar) || ch.bar < 1 || ch.bar >= bars) throw new Error(`Cambio en un compás que no existe (${ch.bar})`);
-    if (ch.key !== undefined && KEYS[ch.key] === undefined) throw new Error(`Tonalidad no admitida: ${ch.key}`);
+    if (ch.key !== undefined && !Object.hasOwn(KEYS, ch.key)) throw new Error(`Tonalidad no admitida: ${ch.key}`);
     if (ch.time !== undefined && !(Array.isArray(ch.time) && Number.isInteger(ch.time[0]) && ch.time[0] >= 1 && ch.time[0] <= 7 && ch.time[1] === 4)) {
       throw new Error('Cambio de compás no admitido (de 1/4 a 7/4)');
     }
@@ -196,8 +196,18 @@ export function compilePiece(piece) {
       delete st.marks;
     }
   }
+  const holds = holdSpans(staves);
+  const perf = indexAttacks(staves, holds);
+  const chords = piece.chords ? parseChords(piece.chords, bars, barLens, barStarts, shift) : [];
+  const total = bars ? barStarts[bars - 1] + barLens[bars - 1] : 0;
+  return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
+    barLens, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]) };
+}
+
+export function indexAttacks(staves, holds) {
   const byBeat = new Map();
   for (const st of staves) for (const e of st.events) {
+    delete e.perf;
     const attacks = e.notes.filter((n) => !n.tieIn);
     if (!attacks.length) continue;
     const key = Math.round(e.beat * 1000);
@@ -209,13 +219,9 @@ export function compilePiece(piece) {
   }
   const perf = [...byBeat.values()].sort((a, b) => a.beat - b.beat).map((p, i) => ({ ...p, i, notes: p.notes.sort((a, b) => a - b) }));
   for (const p of perf) for (const [s, e] of p.refs) staves[s].events[e].perf = p.i;
-  const holds = holdSpans(staves);
   // The attack after a fermata may come at any time later: the scorer must not call that wait a stop.
   for (const [k, p] of perf.entries()) if (k && holds.some((h) => h.end > perf[k - 1].beat + 1e-9 && h.end <= p.beat + 1e-9)) p.afterHold = true;
-  const chords = piece.chords ? parseChords(piece.chords, bars, barLens, barStarts, shift) : [];
-  const total = bars ? barStarts[bars - 1] + barLens[bars - 1] : 0;
-  return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
-    barLens, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]) };
+  return perf;
 }
 
 /** Fermata spans in beats, merged across staves (a fermata over both hands is one pause). */
@@ -264,7 +270,7 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
       while (cur.tieOut && st.events[i + 1]) { i++; d += st.events[i].dur; cur = st.events[i].notes.find((x) => x.midi === n.midi) ?? { tieOut: false }; }
       return d;
     };
-    for (const n of notes) events.push({ t: at(e.beat), notes: [n.midi], dur: Math.max(0.12, (at(e.beat + durFor(n)) - at(e.beat)) * 0.92), vel: velocity });
+    for (const n of notes) events.push({ t: at(e.beat), notes: [n.midi], dur: (at(e.beat + durFor(n)) - at(e.beat)) * 0.92, vel: velocity });
   }
   return events.sort((a, b) => a.t - b.t);
 }
@@ -430,7 +436,7 @@ const timeGlyphs = (beats, x, mid) => glyph(0xe080 + beats, x, mid - 16) + glyph
  * Engrave a compiled piece. statuses: {perfIndex: 'ok'|'wrong'|'missed'|'timing'|'extra'|'cursor'}.
  * Each attack group carries data-ev so the practice screen can mark it without re-engraving.
  */
-export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, title = '' } = {}) {
+export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '' } = {}) {
   const c = compiled;
   for (const st of c.staves) for (const e of st.events) { e.vshift = false; e.clef ??= st.clef; e.ott ??= 0; }
   const lists = staffEvents(c);
@@ -451,6 +457,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const staffTop = (sysIndex, d) => sysIndex * sysH + top + (d === 1 ? 64 + staffGap : 0);
   const yOf = (e, n, t) => (e.clef === 'rhythm' ? t + 32 : t + 64 - 8 * (n.d - 7 * e.ott - BOTTOM_REF[e.clef]));
   const highest = systems.map(() => Infinity); // per system: the top of what is printed above the upper staff
+  let bottomY = systems.length * sysH + (rhythm ? 0 : 8);
   const upperDraw = (d) => (grand ? d === 0 : drawn[d].clef !== 'bass');
   /** x of any position in a bar, between the written attacks when nothing starts there. */
   const xAt = (bar, inBar) => {
@@ -491,7 +498,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     for (const b of s.bars) {
       const last = b === c.bars - 1;
       const mark = barMarks[b];
-      if (mark) out += `<rect class="bar-mark bar-${mark}" x="${bars[b].x.toFixed(1)}" y="${yTop - 22}" width="${(bars[b].end - bars[b].x).toFixed(1)}" height="${yBot - yTop + 44}" rx="6"/>`;
+      if (mark || trackBars) out += `<rect class="bar-mark${mark ? ` bar-${mark}` : ''}" data-score-bar="${b}" x="${bars[b].x.toFixed(1)}" y="${yTop - 22}" width="${(bars[b].end - bars[b].x).toFixed(1)}" height="${yBot - yTop + 44}" rx="6"/>`;
       if (last) out += line(bars[b].end - 7, yTop, bars[b].end - 7, yBot, 1.3) + line(bars[b].end - 2.5, yTop, bars[b].end - 2.5, yBot, 4.5);
       else if (keyChangeAt(c, b + 1)) out += line(bars[b].end - 5, yTop, bars[b].end - 5, yBot, 1.3) + line(bars[b].end, yTop, bars[b].end, yBot, 1.3);
       else out += line(bars[b].end, yTop, bars[b].end, yBot, 1.3);
@@ -581,6 +588,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         continue;
       }
       const dir = stemDir.get(e) ?? -1, ys = e.notes.map((n) => yOf(e, n, t));
+      bottomY = Math.max(bottomY, Math.max(...ys) + 14);
       dirOf.set(e, dir);
       const cls = ['score-event', ...(e.perf !== undefined && statuses[e.perf] ? [`ev-${statuses[e.perf]}`] : [])].join(' ');
       out += `<g class="${cls}"${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
@@ -621,6 +629,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         }
       }
       tipY.set(e, stemTip ?? (dir < 0 ? Math.min(...ys) : Math.max(...ys)));
+      if (stemTip !== null) bottomY = Math.max(bottomY, stemTip + 12);
       // Fingering and fermata go outside the staff: above the upper staff, below the lower one, clear of the stem.
       if (e.clef !== 'rhythm' && (e.fermata || e.notes.some((n) => n.finger))) {
         const cx = x + HEAD_W / 2;
@@ -634,6 +643,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
           let y = Math.max(t + 64 + 18, Math.max(...ys) + 24, stemTip !== null && dir > 0 ? stemTip + 16 : -Infinity);
           for (const f of fingers) { out += `<text class="fingering" x="${cx.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="15">${f}</text>`; y += 14; }
           if (e.fermata) out += glyph(0xe4c1, x - 3, y - 6);
+          bottomY = Math.max(bottomY, y + 18);
         }
       } else if (d === 0 && upperDraw(0)) {
         highest[k] = Math.min(highest[k], Math.min(...ys) - 10, stemTip !== null && dir < 0 ? stemTip - 4 : Infinity);
@@ -693,6 +703,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       if (xe - xs > 40) out += `<path d="M${(xs + 30).toFixed(1)} ${(y - 5).toFixed(1)}H${xe.toFixed(1)}V${(y - 5 + (up ? 8 : -8)).toFixed(1)}" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>`;
       out += '</g>';
       if (up && d === 0) highest[k] = Math.min(highest[k], y - 16);
+      if (!up) bottomY = Math.max(bottomY, y + 16);
       seg = [];
     };
     for (const { e, st } of list) {
@@ -711,7 +722,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     out += `<text class="chord-symbol" x="${xAt(ch.bar, ch.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="17" font-weight="600">${escape(chordLabel(ch, sys))}</text>`;
   }
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
-  const height = systems.length * sysH + (rhythm ? 0 : 8) + lift;
+  const height = Math.ceil(bottomY) + lift;
   const description = describePiece(c, title);
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }

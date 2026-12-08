@@ -73,7 +73,7 @@ export function toleranceBeats(perf, spb) {
  * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats (or barStarts, when the metre
  * changes) for locating extras.
  */
-export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0, barStarts = null } = {}) {
+export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0, barStarts = null, shortExcerpt = false } = {}) {
   const E = perf.map((e) => ({ ...e, notes: wildcard ? [0] : e.notes }));
   // holds[i]: fermatas passed before attack i (prefix count), so "a fermata lies between i2 and i" is one comparison.
   const holds = new Int32Array(E.length);
@@ -81,11 +81,19 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const shift = pickup ? barBeats - pickup : 0;
   const n = E.length, target = 60000 / bpm;
   // Keys closer than this are one chord. At fast tempos written sixteenths come closer than 90 ms, so the window
-  // shrinks to under half the shortest written interval (never below 40 ms, a tight human chord spread).
+  // shrinks to under half the shortest written interval, including 32nds at high tempos.
   const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
-  const gap = Math.max(40, Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]));
+  const gap = Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]);
   const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
-  if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts);
+  const report = (pairs, spb) => finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt);
+  if (!P.length || !n) return report([], target);
+  // A clean, in-order read needs no search over alternate alignments.
+  if (n === P.length && E.every((e, i) => pitchCost(e.notes, P[i].notes, wildcard) === 0)) {
+    const pairs = E.map((_, i) => [i, i]);
+    const spb = estimateSpb(E, P, pairs, holds) ?? target, tol = toleranceBeats(E, spb);
+    if (E.every((e, i) => !i || holds[i] !== holds[i - 1]
+      || Math.abs((P[i].t - P[i - 1].t) / spb - (e.beat - E[i - 1].beat)) <= tol)) return report(pairs, spb);
+  }
   let bestRun = null;
   for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
     const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds);
@@ -95,7 +103,7 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const spb = estimateSpb(E, P, bestRun.pairs, holds) ?? bestRun.spb;
   const final = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds);
   const pairs = final.cost <= bestRun.cost + 1e-9 ? final.pairs : bestRun.pairs;
-  return finish(E, P, pairs, estimateSpb(E, P, pairs, holds) ?? spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts);
+  return report(pairs, estimateSpb(E, P, pairs, holds) ?? spb);
 }
 
 function estimateSpb(E, P, pairs, holds) {
@@ -110,7 +118,7 @@ function estimateSpb(E, P, pairs, holds) {
   return median(ratios);
 }
 
-function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts) {
+function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt) {
   const n = E.length, tol = toleranceBeats(E, spb);
   const matchOf = new Map(pairs);
   const usedP = new Set(pairs.map(([, j]) => j));
@@ -167,20 +175,23 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, sh
     }
     extras.push(locateExtra(g, E, P, pairs, spb, barBeats, shift, barStarts));
   }
-  const tempoRatio = pairs.length >= 3 ? (60000 / spb) / bpm : null;
+  const measured = (pairs.length >= 3 && gaps > 0) || (shortExcerpt && n === 2 && gaps === 1);
+  const tempoRatio = measured ? (60000 / spb) / bpm : null;
   const tempoOk = tempoRatio !== null && tempoRatio >= tempoRange[0] && tempoRatio <= tempoRange[1];
   const denomP = n + (wildcard ? 0 : extras.length);
   const pitchScore = wildcard ? null : (denomP ? pitchOk / denomP : 0);
-  const rhythmScore = n ? timeOk / (n + (wildcard ? extras.length : 0)) : 0;
+  const rhythmScore = shortExcerpt && n === 1 ? null : n ? timeOk / (n + (wildcard ? extras.length : 0)) : 0;
   const continuity = gaps ? Math.max(0, 1 - (stops + 0.5 * hesitations) / gaps) : (pairs.length ? 1 : 0);
   const missed = events.filter((e) => e.status === 'missed').length;
-  const pass = (wildcard || pitchScore >= 0.9) && rhythmScore >= 0.85 && stops === 0 && tempoOk && missed <= Math.floor(n * 0.1);
+  const tooShort = shortExcerpt && n > 0 && pairs.length === n && gaps === 0;
+  const pass = (wildcard || pitchScore >= 0.9) && (rhythmScore === null || rhythmScore >= 0.85) && stops === 0
+    && (tempoOk || tooShort) && missed <= Math.floor(n * 0.1);
   const byBar = new Map();
   for (const e of events) if (e.status !== 'ok') byBar.set(e.bar, (byBar.get(e.bar) ?? 0) + 1);
   for (const x of extras) if (x.bar !== null) byBar.set(x.bar, (byBar.get(x.bar) ?? 0) + 1);
   const worstBar = [...byBar.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? null;
   return { events, extras, pitchScore, rhythmScore, continuity, stops, hesitations, tempoRatio, tempoOk, pass, worstBar, missed,
-    bpmPlayed: pairs.length >= 3 ? 60000 / spb : null, tolerance: tol };
+    bpmPlayed: measured ? 60000 / spb : null, tolerance: tol };
 }
 
 function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0, barStarts = null) {
@@ -207,7 +218,11 @@ function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0, barStarts = null)
  * otherwise ignored; a chord counts when every note has been pressed since the cursor arrived.
  */
 export class StudyFollower {
-  constructor(perf) { this.perf = perf; this.i = 0; this.got = new Set(); this.errors = perf.map(() => 0); }
+  constructor(perf, { holdChord = false } = {}) {
+    this.perf = perf; this.i = 0; this.got = new Set(); this.errors = perf.map(() => 0); this.holdChord = holdChord;
+  }
+  release(midi) { if (this.holdChord) this.got.delete(midi); }
+  resetChord() { this.got.clear(); }
   get done() { return this.i >= this.perf.length; }
   get current() { return this.perf[this.i]; }
   press(midi) {
@@ -221,6 +236,6 @@ export class StudyFollower {
     }
     return { type: 'partial', i: this.i };
   }
-  get firstTry() { return this.errors.filter((x) => x === 0).length / Math.max(1, this.perf.length); }
+  get firstTry() { return this.errors.slice(0, this.i).filter((x) => x === 0).length / Math.max(1, this.perf.length); }
   barsWithErrors() { return [...new Set(this.perf.filter((e, i) => this.errors[i] > 0).map((e) => e.bar))]; }
 }

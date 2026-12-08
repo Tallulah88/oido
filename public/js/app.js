@@ -1,11 +1,11 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, keyName, barNo, compilePiece, heldBeat, barOfBeat } from './score.js';
+import { pieceSVG, pieceScript, keyName, barNo, heldBeat } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
-import { registerLibrary, songById, songSections, songHands, songPiece, SONG_LEVELS, SONG_TEMPOS, allSongs, currentSong } from './songs.js';
+import { registerLibrary, songById, songMaterial, songHands, SONG_LEVELS, SONG_TEMPOS, allSongs, currentSong } from './songs.js';
 import { dueItems, practiceScope, masteryScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
 import { scoreSVG } from './notation.js';
 import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio.js';
@@ -382,10 +382,10 @@ function songRecord(es, song) {
 }
 function songSetup(es) {
   syncSongLevel();
-  const s = S(), song = currentSong(s), hands = songHands(song);
-  const sections = songSections(song, compilePiece(songPiece(song)));
+  const s = S(), song = currentSong(s);
+  const { hands, sections, section } = songMaterial(song, s);
   const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
-  const select = (key, label, options, attrs = '') => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(s[key]) === String(v))).join('')}</select></label>`;
+  const select = (key, label, options, attrs = '', value = s[key]) => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(value) === String(v))).join('')}</select></label>`;
   const groups = SONG_LEVELS.map((name, level) => {
     const list = allSongs().filter((x) => x.level === level).sort((a, b) => Number(!a.builtin) - Number(!b.builtin) || a.id - b.id);
     return list.length ? `<optgroup label="${level + 1}. ${escapeHtml(name)}">${list.map((x) => opt(x.id, `${x.title}${x.builtin ? '' : ' · biblioteca'}`, x.id === song.id)).join('')}</optgroup>` : '';
@@ -394,7 +394,7 @@ function songSetup(es) {
     select('songMode', 'Modalidad', [['study', 'A mi ritmo (espera cada nota)'], ['tempo', 'Con ritmo']])];
   if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((song.bpm * p) / 100)} pulsos/min${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
   if (hands.length === 2) controls.push(select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
-  if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name])));
+  if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name]), '', section.id));
   if (s.songMode === 'tempo') {
     const check = (key, label) => `<label class="card-option check"><input type="checkbox" data-practice-setting="${key}" data-bool ${s[key] ? 'checked' : ''}> ${label}</label>`;
     controls.push(check('songClick', 'Metrónomo'));
@@ -402,7 +402,10 @@ function songSetup(es) {
   }
   const errors = songLibrary.errors.length ? `<details class="small song-errors"><summary>⚠ ${songLibrary.errors.length} ${songLibrary.errors.length === 1 ? 'archivo' : 'archivos'} de la biblioteca con errores</summary><ul>${songLibrary.errors.map((e) => `<li><b>${escapeHtml(e.file)}</b> ${escapeHtml(e.error)}</li>`).join('')}</ul></details>` : '';
   const credit = [song.composer, song.arranger && `arr. ${song.arranger}`, song.source].filter(Boolean).join(' · ');
+  const modeHelp = s.songMode === 'study' ? 'Sin reloj. Mantén juntas las teclas de cada acorde para avanzar.'
+    : 'La cuenta marca la entrada. Sigue tocando aunque falles; la corrección llega al final.';
   return `<div class="card-setup">${controls.join('')}</div>
+    <p class="small muted">${modeHelp}</p>
     <p class="small muted level-detail">${escapeHtml(`${keyName(song.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
     <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${errors}`;
 }
@@ -869,6 +872,7 @@ const trainer = {
   onRelease(n) {
     this.lessonNotes?.delete(n);
     this.chordNotes?.delete(n);
+    this.take?.follower?.release(n);
     if (!this.chordNotes?.size) this.chordLocked = false;
   },
   async answer(n) {
@@ -1087,7 +1091,7 @@ const trainer = {
 
   makeTake(spec) {
     const t = { ...spec, spec, played: [], statuses: {}, barMarks: {}, done: false, readyAt: Infinity };
-    if (t.mode === 'study') { t.follower = new StudyFollower(t.compiled.perf); t.statuses[0] = 'cursor'; }
+    if (t.mode === 'study') { t.follower = new StudyFollower(t.compiled.perf, { holdChord: t.song }); t.statuses[0] = 'cursor'; }
     return t;
   },
   retake(t) { return this.makeTake(t.spec); },
@@ -1097,12 +1101,21 @@ const trainer = {
     const hidden = !!t?.hideScore && !t.done, box = $('#p-score');
     box.classList.toggle('hidden', hidden); box.classList.add('piece');
     box.classList.toggle('song', !!q.song);
-    box.innerHTML = hidden ? '' : pieceSVG(t?.compiled ?? q.compiled, { width: 920, maxBars: 4, labels: !!t?.labels,
+    box.innerHTML = hidden ? '' : pieceSVG(t?.compiled ?? q.compiled, { width: 920, maxBars: 4, labels: !!t?.labels, trackBars: !!q.song && t?.mode === 'tempo' && !t.done,
       sys: S().notation, statuses: t?.statuses ?? {}, barMarks: t?.barMarks ?? {} });
     if (q.song && t && !hidden) {
-      if (t.mode === 'study' && !t.done) this.scrollToBar(t.compiled.perf[t.follower.i]?.bar ?? 0);
-      else if (t.done) this.scrollToBar(Number(Object.keys(t.barMarks)[0] ?? 0), true);
+      t.eventNodes = Array.from({ length: t.compiled.perf.length }, () => []);
+      for (const el of box.querySelectorAll('[data-ev]')) t.eventNodes[Number(el.dataset.ev)].push(el);
+      this.scrollToBar(t.done ? Number(Object.keys(t.barMarks)[0] ?? 0) : t.compiled.perf[t.follower?.i ?? 0]?.bar ?? 0, true);
     }
+  },
+
+  markAttack(t, i, status) {
+    for (const el of t.eventNodes?.[i] ?? []) {
+      if (t.statuses[i]) el.classList.remove(`ev-${t.statuses[i]}`);
+      el.classList.add(`ev-${status}`);
+    }
+    t.statuses[i] = status;
   },
 
   /** Long songs scroll inside the score box: the system with the bar being played stays in view. */
@@ -1121,17 +1134,21 @@ const trainer = {
     clearInterval(this.followTimer);
     if (!this.q?.song || t.mode === 'study') return;
     const beat = 60 / t.bpm, c = t.compiled;
-    const start = t.readyAt + (beat - 0.12) * 1000;
-    let last = -1;
+    const marks = [...$('#p-score').querySelectorAll('[data-score-bar]')];
+    let last = -1, bar = 0;
     this.followTimer = setInterval(() => {
       if (this.take !== t || t.done || !this.active) { clearInterval(this.followTimer); return; }
-      if (this.phase === 'paused') return;
-      const elapsed = (performance.now() - start) / 1000 / beat + 1; // look one beat ahead
-      let b = 0;
-      while (b < c.totalBeats && heldBeat(c, b + 1) <= elapsed) b++;
-      const bar = barOfBeat(c, b);
-      if (bar !== last) { last = bar; this.scrollToBar(Math.min(bar, c.bars - 1)); }
-    }, 200);
+      if (this.phase !== 'answering') return;
+      const elapsed = (performance.now() - t.entryTime) / 1000 / beat;
+      if (elapsed < 0) return;
+      while (bar + 1 < c.bars && heldBeat(c, c.barStarts[bar + 1]) <= elapsed) bar++;
+      if (bar !== last) {
+        marks[last]?.classList.remove('bar-current');
+        marks[bar]?.classList.add('bar-current');
+        last = bar;
+        this.scrollToBar(bar);
+      }
+    }, 100);
   },
 
   async runTake(take, tok = ++this.token) {
@@ -1147,11 +1164,17 @@ const trainer = {
     if (script.events.length) {
       this.setPrompt(take.visualOnly ? 'Escucha la entrada y prepárate…' : 'Escucha…');
       // With a click or the other hand going on under the take, answering starts at the downbeat, not when the sound ends.
-      try { if (!(await this.play(script.events, tok, script.responseAt, script.continues ? script.responseAt : null))) return; }
+      try { if (!(await this.play(script.events, tok, script.responseAt, script.entryAt !== undefined ? script.responseAt : null))) return; }
       catch (e) { this.playbackFailed(tok, e, 'answering'); return; }
     }
     if (tok !== this.token || !this.active || this.take !== take) return;
     take.readyAt = q.readyAt = performance.now();
+    if (take.song && take.mode === 'tempo') {
+      take.entryTime = take.readyAt + (script.entryAt - script.responseAt) * 1000;
+      this.silenceTimer = setTimeout(() => {
+        if (tok === this.token && this.take === take && this.phase === 'answering') this.finishTake();
+      }, (script.scoreEndAt - script.responseAt + 90 / take.bpm) * 1000);
+    }
     q.t0 ??= q.readyAt;
     this.phase = 'answering';
     this.followClock(take);
@@ -1165,12 +1188,13 @@ const trainer = {
     if (t.done) return;
     if (t.mode !== 'study') {
       t.played.push({ t: time, midi: n }); if (t.played.length > 3000) t.played.shift();
-      return this.armSilence();
+      if (!t.song) this.armSilence();
+      return;
     }
     const r = t.follower.press(n);
     kb.clearMarks();
     if (r.type === 'wrong') {
-      t.statuses[r.i] = 'wrong';
+      this.markAttack(t, r.i, 'wrong');
       kb.mark(n, 'wrong');
       // The aid fades in only when needed: the written name appears after a second miss on the same attack.
       if (r.errors >= 2) {
@@ -1180,11 +1204,13 @@ const trainer = {
     } else if (r.type === 'partial') kb.mark(n, 'ok');
     else if (r.type === 'advance' || r.type === 'done') {
       kb.mark(n, 'ok'); this.setFeedback('');
-      t.statuses[r.i] = r.clean ? 'ok' : 'partial';
+      this.markAttack(t, r.i, r.clean ? 'ok' : 'partial');
       if (r.type === 'done') return this.finishTake();
-      t.statuses[t.follower.i] = 'cursor';
+      this.markAttack(t, t.follower.i, 'cursor');
+      const bar = t.compiled.perf[t.follower.i].bar;
+      if (t.song && bar !== t.compiled.perf[r.i].bar) this.scrollToBar(bar);
     }
-    this.renderPiece();
+    if (!t.song) this.renderPiece();
   },
 
   armSilence() {
@@ -1206,8 +1232,8 @@ const trainer = {
     let ok, rep, score;
     if (t.mode === 'study') {
       const f = t.follower, completed = f.done;
-      for (let i = f.i; i < t.compiled.perf.length; i++) { f.errors[i] = Math.max(1, f.errors[i]); t.statuses[i] = 'missed'; }
       const fb = studyFeedback(f, t);
+      for (let i = f.i; i < t.compiled.perf.length; i++) t.statuses[i] = 'missed';
       ok = completed && fb.firstTry >= STUDY_PASS;
       t.barMarks = Object.fromEntries(fb.bars.map((b) => [b, 'focus']));
       const problems = fb.bars.map((b) => ({ text: `compás ${barNo(t.compiled, b)}: hizo falta más de un intento` }));
@@ -1216,7 +1242,8 @@ const trainer = {
       score = { mode: this.session.placement ? 'placement' : 'study', firstTry: fb.firstTry, pass: ok, delayed: !!q.delayed,
         missed: t.compiled.perf.length - f.i, attacks: t.compiled.perf.length, worstBar: fb.bars[0] ?? null };
     } else {
-      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard, pickup: t.compiled.pickup, barStarts: t.compiled.barStarts });
+      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard,
+        pickup: t.compiled.pickup, barStarts: t.compiled.barStarts, shortExcerpt: !!t.song });
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };
@@ -1260,7 +1287,8 @@ const trainer = {
     const listen = { label: '♫ Escuchar', fn: () => this.listenModel() };
     // Offered whenever a bar is located, so the suggested next action always has its control; it leads only on a failed take.
     const practise = bar !== null && bar !== undefined && t.compiled.bars > 1
-      ? { label: `Practicar compás ${bar + 1}`, fn: () => this.practiceBar(bar) } : null;
+      && barExtract(t.compiled, bar, bar, { restartTies: !!t.song }).perf.length
+      ? { label: barNo(t.compiled, bar) === 0 ? 'Practicar anacrusa' : `Practicar compás ${barNo(t.compiled, bar)}`, fn: () => this.practiceBar(bar) } : null;
     let list;
     if (t.purpose === 'bar') {
       list = [{ label: 'Otra vez', fn: () => this.runTake(this.retake(t)), primary: !rep.ok },
@@ -1307,9 +1335,12 @@ const trainer = {
 
   practiceBar(bar) {
     const main = this.take?.spec ?? this.q.mainSpec, src = this.q.mainSpec.compiled;
-    const bpm = main.mode === 'study' ? main.bpm : Math.max(40, Math.round(main.bpm * 0.8));
-    this.runTake(this.makeTake({ ...main, compiled: barExtract(src, bar), bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
-      ...(main.song ? { accomp: main.accomp ? barExtract(main.accomp, bar) : null } : {}),
+    const bpm = main.mode === 'study' ? main.bpm : Math.max(main.song ? 12 : 40, Math.round(main.bpm * 0.8));
+    const cut = (piece) => barExtract(piece, bar, bar, { restartTies: !!main.song });
+    const compiled = cut(src);
+    if (!compiled.perf.length) return;
+    this.runTake(this.makeTake({ ...main, compiled, bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
+      ...(main.song ? { accomp: main.accomp ? cut(main.accomp) : null, model: cut(this.q.material.model) } : {}),
       context: `Compás ${barNo(src, bar)} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,
       prompt: main.mode === 'study' ? 'Mira el compás entero antes de tocar' : 'Cuenta la subdivisión en voz alta y toca el compás' }));
   },
@@ -1324,7 +1355,8 @@ const trainer = {
     this.phase = 'playing';
     if (src.hideScore) { $('#p-score').classList.remove('hidden'); $('#p-score').innerHTML = pieceSVG(src.compiled, { width: 920, maxBars: 4, sys: S().notation }); }
     this.setPrompt('Escucha el modelo…');
-    const script = pieceQuestionScript({ ...src, mode: 'tempo', accomp: src.accomp ?? (q.song && src.purpose !== 'bar' ? q.material.accomp : null) },
+    const songModel = q.song && (src.model ?? q.material.model);
+    const script = pieceQuestionScript({ ...src, mode: 'tempo', ...(songModel ? { compiled: songModel, accomp: null } : {}) },
       { model: true, subdivide: !!src.subdivide });
     try { if (!(await this.play(script.events, tok, script.endAt))) return; }
     catch (e) { this.playbackFailed(tok, e, fromIdle ? 'idle' : 'answering'); return; }
@@ -1511,6 +1543,7 @@ const trainer = {
     if (this.phase === 'paused') return reason ? undefined : this.resumeQuestion();
     this.resumePhase = this.phase === 'playing' ? this.resumePhase : this.phase;
     this.q.responseNotes = [];
+    this.take?.follower?.resetChord();
     this.clearTake();
     this.renderSequence();
     this.token++; this.phase = 'paused'; clearTimeout(this.chordTimer); clearTimeout(this.pedalTimer); this.chordNotes?.clear();

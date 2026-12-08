@@ -2,7 +2,7 @@
 // for the player's own transcriptions. A song is practised whole or by sections, with either hand or both, in two ways:
 //   study («A mi ritmo»): the score waits as long as needed for each note or chord (StudyFollower);
 //   tempo («Con ritmo»): count-in, optional metronome and the other hand as accompaniment, scored by performance.js.
-import { compilePiece, handPiece, keyName, barNo, KEYS } from './score.js';
+import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks } from './score.js';
 import { barExtract } from './piece-session.js';
 
 export const SONG_LEVELS = ['Iniciación · mano derecha', 'Dos manos · bajos sencillos', 'Acompañamiento con acordes', 'Avanzado'];
@@ -91,9 +91,12 @@ export const BUILTIN_SONGS = [
 ];
 
 const str = (v, max, field, required = false) => {
-  if (v === undefined || v === null || v === '') { if (required) throw new Error(`Falta «${field}»`); return ''; }
+  if (v === undefined || v === null) v = '';
   if (typeof v !== 'string') throw new Error(`«${field}» debe ser texto`);
-  return v.trim().slice(0, max);
+  const text = v.trim();
+  if (required && !text) throw new Error(`Falta «${field}»`);
+  if (text.length > max) throw new Error(`«${field}» admite como máximo ${max} caracteres`);
+  return text;
 };
 
 /**
@@ -110,7 +113,7 @@ export function songPiece(song) {
   return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, ...(song.chords ? { chords: song.chords } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
-export const songHands = (song) => [...(song.rh ? ['right'] : []), ...(song.lh ? ['left'] : [])];
+export const songHands = (song) => ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
 
 /**
  * Check a song (built-in or from the local library) and return a clean copy. Every problem is a Spanish message that
@@ -126,7 +129,7 @@ export function validateSong(raw) {
     rh2: str(raw.rh2, 20000, 'rh2'), lh2: str(raw.lh2, 20000, 'lh2'),
   };
   if (!Number.isInteger(song.level) || song.level < 0 || song.level >= SONG_LEVELS.length) throw new Error(`«level» debe ser un número de 0 a ${SONG_LEVELS.length - 1}`);
-  if (!(song.key in KEYS)) throw new Error(`Tonalidad no admitida: ${song.key}`);
+  if (!Object.hasOwn(KEYS, song.key)) throw new Error(`Tonalidad no admitida: ${song.key}`);
   if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [pulsos, 4], por ejemplo [3, 4]');
   if (!Number.isFinite(song.bpm) || song.bpm < 30 || song.bpm > 260) throw new Error('«bpm» debe estar entre 30 y 260');
   song.bpm = Math.round(song.bpm);
@@ -153,9 +156,9 @@ export function validateSong(raw) {
   song.bars = compiled.bars;
   song.sections = [];
   if (raw.sections !== undefined) {
-    if (!Array.isArray(raw.sections)) throw new Error('«sections» debe ser una lista');
+    if (!Array.isArray(raw.sections) || raw.sections.length > 40) throw new Error('«sections» debe ser una lista (como mucho 40 secciones)');
     const first = compiled.firstBarNumber, last = first + compiled.bars - 1;
-    for (const s of raw.sections.slice(0, 40)) {
+    for (const s of raw.sections) {
       const name = str(s?.name, 60, 'sections.name', true);
       if (!Number.isInteger(s.from) || !Number.isInteger(s.to) || s.from < first || s.to > last || s.from > s.to) {
         throw new Error(`La sección «${name}» debe ir de un compás a otro entre ${first} y ${last}`);
@@ -163,13 +166,33 @@ export function validateSong(raw) {
       song.sections.push({ name, from: s.from - first, to: s.to - first });
     }
   }
+  compiledSongs.set(song, { both: compiled });
   return song;
 }
 
+const compiledSongs = new WeakMap();
+function compiledSong(song, hand = 'both') {
+  const parts = compiledSongs.get(song) ?? {};
+  if (!parts.both) parts.both = compilePiece(songPiece(song));
+  if (!parts[hand]) {
+    const c = compilePiece(handPiece(songPiece(song), hand));
+    c.holds = parts.both.holds;
+    c.perf = indexAttacks(c.staves, c.holds);
+    parts[hand] = c;
+  }
+  compiledSongs.set(song, parts);
+  return parts[hand];
+}
+
 /** Practice sections: the whole song, the written ones, or phrases of 4 bars (8 in long songs; a pickup joins the first). */
-export function songSections(song, compiled = compilePiece(songPiece(song))) {
+export function songSections(song, compiled = compiledSong(song)) {
   const all = { id: 'all', name: 'Toda la canción', from: 0, to: compiled.bars - 1 };
-  const label = (from, to) => `Compases ${Math.max(1, barNo(compiled, from))}–${barNo(compiled, to)}`;
+  const label = (from, to) => {
+    const first = barNo(compiled, from), last = barNo(compiled, to);
+    if (last === 0) return 'Anacrusa';
+    if (first === last) return `Compás ${first}`;
+    return `${first === 0 ? 'Anacrusa y compases 1' : `Compases ${first}`}–${last}`;
+  };
   let list = song.sections?.length ? song.sections.map((s) => ({ ...s, name: `${s.name} (${label(s.from, s.to).toLowerCase()})` })) : [];
   if (!list.length && compiled.bars > 8) {
     const p = compiled.pickup ? 1 : 0, n = compiled.bars - p, size = n > 24 ? 8 : 4;
@@ -188,7 +211,7 @@ export function songSections(song, compiled = compilePiece(songPiece(song))) {
 const SONGS = new Map();
 const BUILTIN_LEVELS = SONG_LEVELS.map(() => []);
 for (const raw of BUILTIN_SONGS) {
-  const song = { ...validateSong(raw), id: raw.id, builtin: true };
+  const song = Object.assign(validateSong(raw), { id: raw.id, builtin: true });
   SONGS.set(song.id, song); BUILTIN_LEVELS[song.level].push(song.id);
 }
 export const songById = (id) => SONGS.get(Number(id)) ?? null;
@@ -216,7 +239,7 @@ export function registerLibrary(entries = []) {
   const added = [], errors = [];
   for (const { file = '', song: raw } of entries) {
     try {
-      const song = { ...validateSong(raw), id: libraryId(file, raw, SONGS), file, builtin: false };
+      const song = Object.assign(validateSong(raw), { id: libraryId(file, raw, SONGS), file, builtin: false });
       SONGS.set(song.id, song); levels[song.level].push(song.id); added.push(song.id);
     } catch (e) { errors.push({ file, error: e.message }); }
   }
@@ -235,21 +258,22 @@ export function currentSong(settings, level) {
  * Everything one take needs: the played hand(s) of the chosen section, the other hand as accompaniment, tempo and mode.
  */
 export function songMaterial(song, settings) {
-  const hands = songHands(song), piece = songPiece(song);
+  const hands = songHands(song);
   const hand = hands.length === 1 ? hands[0] : hands.includes(settings.songHand) ? settings.songHand : 'both';
-  const full = compilePiece(hand === 'both' ? piece : handPiece(piece, hand));
-  const other = hand !== 'both' && hands.length === 2 ? compilePiece(handPiece(piece, hand === 'right' ? 'left' : 'right')) : null;
-  const sections = songSections(song, full);
-  let section = sections.find((s) => s.id === String(settings.songSection)) ?? sections[0];
-  const cut = (c) => (section.id === 'all' ? c : barExtract(c, section.from, section.to));
-  let compiled = cut(full);
-  // A section where the chosen hand only rests has nothing to play: fall back to the whole song.
-  if (!compiled.perf.length) { section = sections[0]; compiled = full; }
+  const full = compiledSong(song, hand);
+  const other = hand !== 'both' && hands.length === 2 ? compiledSong(song, hand === 'right' ? 'left' : 'right') : null;
+  const cut = (c, s) => s.id === 'all' ? c : barExtract(c, s.from, s.to, { restartTies: true });
+  // Preserve section ids when filtering so saved takes still refer to the same section.
+  const sections = songSections(song).filter((s) => s.id === 'all' || full.perf.some((e) => e.bar >= s.from && e.bar <= s.to)
+    || full.staves.some((st) => st.events.find((e) => e.bar === s.from)?.notes.some((n) => n.tieIn)));
+  const section = sections.find((s) => s.id === String(settings.songSection)) ?? sections[0];
+  const compiled = cut(full, section);
   const tempo = SONG_TEMPOS.includes(settings.songTempo) ? settings.songTempo : 100;
   const mode = settings.songMode === 'tempo' ? 'tempo' : 'study';
   return { song, hand, hands, sections, section, compiled, mode, tempo,
-    bpm: Math.max(20, Math.round((song.bpm * tempo) / 100)),
-    accomp: other && settings.songAccomp !== false ? cut(other) : null,
+    bpm: Math.round((song.bpm * tempo) / 100),
+    accomp: other && settings.songAccomp !== false ? cut(other, section) : null,
+    model: hand === 'both' ? compiled : cut(compiledSong(song), section),
     click: settings.songClick !== false };
 }
 
@@ -275,15 +299,15 @@ export const songs = {
   },
   pieceIntro(item, level, settings) {
     const song = settings ? currentSong(settings, level) : songById(item);
-    const full = compilePiece(songPiece(song));
+    const full = compiledSong(song);
     return { compiled: barExtract(full, 0, Math.min(full.bars - 1, (full.pickup ? 1 : 0) + 3)), bpm: song.bpm,
       text: 'Elige la canción, la mano y la sección en la tarjeta. <b>A mi ritmo</b>: la partitura espera todo lo que necesites en cada nota o acorde y te muestra el nombre si fallas dos veces. <b>Con ritmo</b>: hay una cuenta previa, metrónomo opcional y, si tocas una sola mano, la otra suena de acompañamiento; puedes bajar o subir el tempo. Lo que más ayuda: primero manos separadas a tu ritmo, después juntas despacio y, al final, subir poco a poco hacia el tempo recomendado.' };
   },
   lessonQuestion: () => null,
   describe: (q) => `${q.material.song.title} · ${keyName(q.material.song.key)}`,
   contextText(q) {
-    const m = q.material, c = m.song.time ?? [4, 4];
-    return [m.song.title, keyName(m.song.key), `${c[0]}/${c[1]}`, HAND_LABEL[m.hand], m.section.id === 'all' ? `${m.compiled.bars} compases` : m.section.name,
+    const m = q.material, c = m.compiled;
+    return [m.song.title, keyName(c.key), `${c.barBeats}/4`, HAND_LABEL[m.hand], m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}` : m.section.name,
       m.mode === 'study' ? 'a mi ritmo' : `${m.bpm} pulsos/min (${m.tempo} %)`].join(' · ');
   },
   questionScript: () => ({ events: [], endAt: 0 }),

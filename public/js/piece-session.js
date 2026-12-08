@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen } from './score.js';
+import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks } from './score.js';
 import { noteName } from './theory.js';
 
 const click = (t, accent) => ({ t, notes: [accent ? 88 : 84], dur: 0.08, vel: accent ? 0.5 : 0.4 });
@@ -10,7 +10,7 @@ export function countIn(barBeats, bpm, { subdivide = false, at = 0, beats = barB
   const beat = 60 / bpm, events = [];
   for (let i = 0; i < beats; i++) {
     events.push(click(at + i * beat, i % barBeats === 0));
-    if (subdivide) events.push({ t: at + (i + 0.5) * beat, notes: [84], dur: 0.05, vel: 0.22 });
+    if (subdivide && i + 0.5 < beats) events.push({ t: at + (i + 0.5) * beat, notes: [84], dur: 0.05, vel: 0.22 });
   }
   return events;
 }
@@ -55,15 +55,16 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   const end = offset + heldBeat(c, c.totalBeats) * beat;
   const shifted = along.map((e) => ({ ...e, t: e.t + offset }));
   if (!audible) {
-    const responseAt = (lb - 1) * beat + 0.12;
-    return { events: [...lead, ...shifted], endAt: along.length ? end : lb * beat, responseAt, continues: along.length > 0 };
+    const responseAt = Math.min(lead.at(-1).t + 0.12, offset - beat * 0.08);
+    return { events: [...lead, ...shifted], endAt: along.length ? end : offset, responseAt, continues: along.length > 0,
+      entryAt: offset, scoreEndAt: end };
   }
   const notes = pieceScript(c, q.bpm).map((e) => ({ ...e, t: e.t + offset, notes: q.wildcard ? [60] : e.notes }));
   return { events: [...lead, ...notes, ...shifted], endAt: end, responseAt: end };
 }
 
 /** One bar (or a few) as a stand-alone exercise, rebased to start at beat 0: the correction loop's material. */
-export function barExtract(compiled, from, to = from) {
+export function barExtract(compiled, from, to = from, { restartTies = false } = {}) {
   const bb = compiled.barBeats, inRange = (e) => e.bar >= from && e.bar <= to;
   const shift = compiled.pickup ? bb - compiled.pickup : 0;
   const starts = compiled.barStarts ?? Array.from({ length: compiled.bars }, (_, b) => b * bb - shift);
@@ -71,28 +72,20 @@ export function barExtract(compiled, from, to = from) {
   // A pickup only survives when the extract starts with it; otherwise the extract starts on a downbeat.
   const pickup = from === 0 ? compiled.pickup ?? 0 : 0;
   const base = from === 0 ? 0 : starts[from];
-  const evMap = compiled.staves.map(() => new Map());
-  // Every cross-reference (perf → staff event, staff event → perf) is renumbered, not only the positions.
-  const staves = compiled.staves.map((st, s) => ({ ...st, events: st.events.filter(inRange)
-    .map((e, k) => { evMap[s].set(e.index ?? st.events.indexOf(e), k); return { ...e, index: k, bar: e.bar - from, beat: e.beat - base }; }) }));
-  const perfMap = new Map();
-  const perf = compiled.perf.filter(inRange).map((e, i) => {
-    perfMap.set(e.i, i);
-    return { ...e, i, bar: e.bar - from, beat: e.beat - base, ...(i === 0 ? { afterHold: false } : {}),
-      ...(e.refs ? { refs: e.refs.map(([s, k]) => [s, evMap[s].get(k)]).filter(([, k]) => k !== undefined) } : {}) };
+  // Songs can rearticulate notes tied in from outside the excerpt; outgoing ties always end at the cut.
+  const staves = compiled.staves.map((st) => {
+    const events = st.events.filter(inRange);
+    return { ...st, events: events.map((e, index) => ({ ...e, index, bar: e.bar - from, beat: e.beat - base,
+      notes: index === 0 || index === events.length - 1 ? e.notes.map((n) => ({ ...n,
+        tieIn: (index > 0 || !restartTies) && n.tieIn, tieOut: index < events.length - 1 && n.tieOut })) : e.notes })) };
   });
-  for (const st of staves) for (const e of st.events) {
-    if (e.perf === undefined) continue;
-    if (perfMap.has(e.perf)) e.perf = perfMap.get(e.perf); else delete e.perf;
-  }
-  // A tie that leaves the extract has nothing to land on: the excerpt ends with the note's written length.
-  for (const st of staves) {
-    const last = st.events.at(-1);
-    if (last?.notes.some((n) => n.tieOut)) st.events[st.events.length - 1] = { ...last, notes: last.notes.map((n) => ({ ...n, tieOut: false })) };
-  }
   const totalBeats = starts[to] + lens[to] - base;
-  const holds = (compiled.holds ?? []).filter((h) => h.beat >= base - 1e-9 && h.beat < base + totalBeats - 1e-9)
-    .map((h) => ({ ...h, beat: h.beat - base, end: Math.min(totalBeats, h.end - base) }));
+  const holds = (compiled.holds ?? []).filter((h) => h.end > base + 1e-9 && h.beat < base + totalBeats - 1e-9)
+    .map((h) => {
+      const start = Math.max(base, h.beat), end = Math.min(base + totalBeats, h.end);
+      return { beat: start - base, end: end - base, extra: h.extra * (end - start) / (h.end - h.beat) };
+    });
+  const perf = indexAttacks(staves, holds);
   const chords = (compiled.chords ?? []).filter(inRange).map((ch) => ({ ...ch, bar: ch.bar - from, beat: ch.beat - base }));
   const slice = (arr) => arr?.slice(from, to + 1);
   return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, fromBar: (compiled.fromBar ?? 0) + from,
@@ -167,7 +160,7 @@ export function pieceFeedback(result, q, sys = 'es') {
   const focusBar = result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
   let action, kind;
   const nothing = !result.events.some((e) => e.status !== 'missed');
-  if (nothing) { kind = 'listen'; action = 'No se reconoció la pieza. Escucha la entrada, cuenta un compás y empieza en el primer pulso.'; }
+  if (nothing) { kind = 'listen'; action = 'No se reconocieron ataques. Escucha la entrada y empieza donde suene la primera nota del modelo.'; }
   else if (result.stops) {
     kind = 'slower';
     action = `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. Repite a ${Math.max(40, q.bpm - 12)} pulsos/min y sigue adelante aunque falles una nota: la continuidad se entrena así.`;
@@ -191,7 +184,8 @@ export function studyFeedback(follower, q) {
   return { firstTry: follower.firstTry, bars,
     text: `${pct} % de los ataques a la primera${bars.length ? ` · revisa ${bars.length === 1 ? 'el compás' : 'los compases'} ${bars.map((b) => barNo(q.compiled, b)).join(', ')}` : ''}`,
     action: bars.length ? `Toca otra vez ${bars.length === 1 ? `el compás ${barNo(q.compiled, bars[0])}` : `los compases ${bars.map((b) => barNo(q.compiled, b)).join(', ')}`} mirando antes de tocar, y luego prueba la pieza a tempo.`
-      : q.mode === 'study' ? 'Lectura limpia. Prueba ahora la lectura continua a tempo.' : '' };
+      : !follower.done ? 'Quedaron notas sin tocar. Repite la toma o elige una sección más corta.'
+        : q.mode === 'study' ? 'Lectura limpia. Prueba ahora la lectura continua a tempo.' : '' };
 }
 
 /** A study read counts as independent success when almost every attack was right first time. */

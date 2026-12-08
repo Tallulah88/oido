@@ -27,6 +27,7 @@ LONG = {
     'chords': ' | '.join(['C', 'C', 'F', 'G'] * 8),
     'sections': [{'name': 'Primera mitad', 'from': 1, 'to': 16}, {'name': 'Segunda mitad', 'from': 17, 'to': 32}],
 }
+REST = {'title': 'Silencio escrito', 'level': 1, 'bpm': 260, 'rh': 'C4q rh. | ' + 'rw | ' * 5 + 'D4w'}
 
 
 def song_ids(page):
@@ -85,13 +86,13 @@ def run(url, headed=False):
         start(page)
         t = take(page)
         assert t['mode'] == 'study' and t['bars'] == 12, t
-        page.wait_for_timeout(3000)
+        page.wait_for_timeout(5100)
         assert phase(page) == 'answering', 'study mode waits as long as needed'
         assert page.evaluate('oido.trainer.take.follower.i') == 0
         play_study(page, t, wrong_at=3)
         r = report(page)
         assert any('Probar con ritmo' in b for b in r['buttons']), r
-        print('study (Estrellita): waited 3 s untouched, then', r['title'], r['kpis'])
+        print('study (Estrellita): waited 5.1 s untouched, then', r['title'], r['kpis'])
         page.screenshot(path=OUT / 'songs-study-report.png')
         # «Probar con ritmo» switches the saved mode and starts the song at tempo.
         page.click('#p-report button:has-text("Probar con ritmo")')
@@ -102,6 +103,16 @@ def run(url, headed=False):
         wait_phase(page, 'answering')
         assert page.evaluate('oido.store.data.settings.songMode') == 'tempo'
         assert take(page)['mode'] == 'tempo'
+        home(page)
+
+        # The next attack follows a written silence longer than the old inactivity timer.
+        choose_song(page, next(o['id'] for o in ids if 'Silencio escrito' in o['text']))
+        start(page)
+        t = take(page)
+        play_tempo(page, t)
+        assert phase(page) == 'answering', 'the written last note and the rest of its bar are still in progress'
+        page.wait_for_selector(f'#p-score .bar-current[data-score-bar="{t["bars"] - 1}"]')
+        assert report(page)['title'].startswith('✓')
         home(page)
 
         # Tempo mode with a pickup, at 70 %, both hands, click on: aligned and passed; the report offers the next tempo.
@@ -155,9 +166,16 @@ def run(url, headed=False):
         assert 'song' in box['cls'] and box['sh'] > box['ch'] + 50, box
         page.screenshot(path=OUT / 'songs-long-start.png')
         half = len(t['perf']) // 2
+        svg = page.locator('#p-score svg').element_handle()
+        first = t['perf'][0]['notes']
+        assert len(first) == 2
+        press(page, first[:1])
+        press(page, first[1:])
+        assert page.evaluate('oido.trainer.take.follower.i') == 0, 'released notes cannot complete a chord'
         for pf in t['perf'][:half]:
             press(page, pf['notes'])
             page.wait_for_timeout(60)
+        assert svg.evaluate('(el) => el === document.querySelector("#p-score svg")'), 'study updates marks without rebuilding the score'
         page.wait_for_timeout(700)
         scrolled = page.evaluate('document.querySelector("#p-score").scrollTop')
         assert scrolled > 0, 'the score followed the cursor down'
@@ -212,6 +230,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='oido-e2e-songs-') as data:
         (Path(data) / 'songs').mkdir()
         (Path(data) / 'songs' / 'larga.json').write_text(json.dumps(LONG, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'silencio.json').write_text(json.dumps(REST, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')
         extra = []
         if not fixtures.private_assets_present():

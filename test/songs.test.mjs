@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
-import { compilePiece } from '../public/js/score.js';
+import { compilePiece, pieceScript, pieceSVG } from '../public/js/score.js';
 import { pieceQuestionScript } from '../public/js/piece-session.js';
-import { scorePerformance } from '../public/js/performance.js';
+import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
 
 const settings = (o = {}) => ({ songHand: 'both', songSection: 'all', songMode: 'study', songTempo: 100, songClick: true, songAccomp: true, ...o });
@@ -111,4 +111,84 @@ test('a library song can carry a second voice per hand and key or metre changes 
   assert.throws(() => validateSong({ ...tiny, rh: undefined, rh2: 'C4w | C4w' }), /rh2/);
   assert.throws(() => validateSong({ ...tiny, changes: [{ bar: 2 }] }), /no cambia nada/);
   assert.throws(() => validateSong({ ...tiny, changes: [{ bar: 2, time: [3, 4] }] }), /compás|Compás/);
+});
+
+test('library rejects invalid or truncated source fields instead of changing the written score', () => {
+  assert.throws(() => validateSong({ ...tiny, title: '  ' }), /title/);
+  assert.throws(() => validateSong({ ...tiny, rh: 'C4q '.repeat(5010) }), /20000 caracteres/);
+  assert.throws(() => validateSong({ ...tiny, changes: [{ bar: 2, key: 'constructor' }] }), /Tonalidad/);
+});
+
+test('hand selection keeps original section ids, hides empty passages and restarts an incoming tie only in an excerpt', () => {
+  const song = validateSong({ ...tiny, rh: 'C#4w~ | C#4w | rw', lh: 'C3w | G2w | E3w',
+    sections: [{ name: 'Sostenido', from: 2, to: 2 }, { name: 'Bajo solo', from: 3, to: 3 }] });
+  const m = songMaterial(song, settings({ songHand: 'right', songSection: '0' }));
+  assert.deepEqual(m.sections.map((s) => s.id), ['all', '0']);
+  assert.deepEqual(m.compiled.perf.map((e) => [e.beat, e.notes]), [[0, [61]]]);
+  assert.deepEqual(m.model.perf[0].notes, [43, 61]);
+  assert.match(pieceSVG(m.compiled), /data-ev="0"/);
+  assert.deepEqual(songMaterial(song, settings({ songHand: 'right' })).compiled.perf.map((e) => e.beat), [0]);
+  assert.equal(songMaterial(song, settings({ songHand: 'left', songSection: '1' })).section.id, '1');
+  assert.deepEqual(songMaterial(validateSong({ ...tiny, rh: 'rw | rw' }), settings({ songHand: 'right' })).hands, ['left']);
+});
+
+test('separate hands and metronome use the same fermata clock as the original', () => {
+  const song = validateSong({ ...tiny, rh: 'C4h^ D4h | E4w', lh: 'C3h G3h | F3w',
+    sections: [{ name: 'Inicio', from: 1, to: 1 }] });
+  const m = songMaterial(song, settings({ songHand: 'left', songSection: '0', songMode: 'tempo', songAccomp: false }));
+  assert.equal(m.accomp, null);
+  assert.equal(m.compiled.perf[1].afterHold, true);
+  const [left, right] = [55, 62].map((n) => pieceScript(m.model, 60).find((e) => e.notes[0] === n).t);
+  assert.equal(left, 3.5);
+  assert.equal(right, left);
+  assert.equal(pieceScript(m.compiled, 60)[1].t, left);
+  const script = pieceQuestionScript({ ...m, visualOnly: true, click: false });
+  assert.equal(script.entryAt, 4 * 60 / m.bpm);
+  assert.ok(Math.abs(script.scoreEndAt - script.entryAt - 5.5 * 60 / m.bpm) < 1e-9);
+});
+
+test('study chords require held notes but never expire; an unfinished take counts only completed attacks', () => {
+  const f = new StudyFollower([{ notes: [60, 64], bar: 0 }, { notes: [67], bar: 1 }], { holdChord: true });
+  assert.equal(f.press(60).type, 'partial');
+  f.release(60);
+  assert.equal(f.press(64).type, 'partial');
+  assert.equal(f.press(60).type, 'advance');
+  assert.equal(f.firstTry, 0.5);
+  assert.deepEqual(f.barsWithErrors(), []);
+});
+
+test('one- and two-attack song excerpts are attainable without claiming rhythm that was not measured', () => {
+  const played = [{ t: 100, midi: 60 }, { t: 1100, midi: 62 }];
+  const perf = [{ beat: 0, notes: [60], bar: 0 }, { beat: 1, notes: [62], bar: 0 }];
+  const options = { bpm: 60, shortExcerpt: true };
+  const single = scorePerformance(perf.slice(0, 1), played.slice(0, 1), options);
+  assert.equal(single.pass, true);
+  assert.equal(single.rhythmScore, null);
+  assert.equal(single.bpmPlayed, null);
+  assert.equal(scorePerformance(perf, played, options).pass, true);
+  assert.equal(scorePerformance(perf, played, { ...options, bpm: 90 }).pass, false);
+  assert.equal(scorePerformance(perf, played.slice(0, 1), options).pass, false);
+});
+
+test('fast alternating thirty-seconds sound as separate notes and score as separate attacks', () => {
+  const c = compilePiece(songPiece({ ...tiny, lh: '', rh: 'C4t D4t E4t F4t C4h. C4e' }));
+  const events = pieceScript(c, 240);
+  assert.ok(events[0].dur < events[1].t);
+  const played = events.map(({ t, notes }) => ({ t: t * 1000, midi: notes[0] }));
+  assert.equal(scorePerformance(c.perf, played, { bpm: 240 }).pass, true);
+});
+
+test('low notes, fingering and the octave line remain within the SVG', () => {
+  const c = compilePiece(songPiece({ ...tiny, rhClef: 'bass', lh: '', rh: '{8vb} A0w/5^' }));
+  const svg = pieceSVG(c);
+  const [, top, height] = svg.match(/viewBox="0 (-?\d+) \d+ (\d+)"/);
+  const ys = [...svg.matchAll(/<text [^>]*\by="(-?[\d.]+)"/g)].map((m) => Number(m[1]));
+  assert.ok(Math.max(...ys) + 10 < Number(top) + Number(height));
+});
+
+test('a fast fractional pickup opens input after the final count-in click but before the first written note', () => {
+  const compiled = compilePiece(songPiece({ ...tiny, bpm: 240, pickup: 0.75, rh: 'C4e. | D4w', lh: '' }));
+  const script = pieceQuestionScript({ compiled, bpm: 240, mode: 'tempo', visualOnly: true }, { subdivide: true });
+  assert.ok(script.events.at(-1).t < script.responseAt);
+  assert.ok(script.responseAt < script.entryAt);
 });
