@@ -11,6 +11,7 @@ export function practiceScope(id, settings, level = 0) {
     : id === 'melodies' ? [level]
     : id === 'reading' ? [s.readingClef, ...(EXERCISES.reading.levels[level]?.piece && s.readingMode === 'study' ? ['study'] : [])]
     : id === 'rhythm' ? [s.rhythmMode, s.rhythmBpm]
+    : id === 'songs' ? [s.songMode, s.songHand]
     : [s.range, s.exactOctave, s.wash];
   return [id, ...detail, `level:${level}`].join('|');
 }

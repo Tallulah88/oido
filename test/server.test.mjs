@@ -308,3 +308,30 @@ test('a public clone without rendered samples or room IRs starts cleanly; --asse
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('GET /api/songs reads data/songs/*.json, validates each file and reports the broken ones by name', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-songs-')), songsDir = path.join(dir, 'songs');
+  fs.mkdirSync(songsDir, { recursive: true });
+  const good = { title: 'Noche', key: 'C', time: [3, 4], bpm: 75, rh: 'G4h. | E4h.', lh: 'C3h. | C3h.' };
+  fs.writeFileSync(path.join(songsDir, 'b-buena.json'), '\uFEFF' + JSON.stringify(good));
+  fs.writeFileSync(path.join(songsDir, 'a-rota.json'), '{ "title": ');
+  fs.writeFileSync(path.join(songsDir, 'c-mal-compas.json'), JSON.stringify({ ...good, rh: 'G4q | E4h.' }));
+  fs.writeFileSync(path.join(songsDir, 'notas.txt'), 'ignored');
+  const proc = spawn(process.execPath, [path.join(root, 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', dir], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const url = await new Promise((resolve, reject) => {
+      let text = '';
+      const timeout = setTimeout(() => reject(new Error('Server startup timed out')), 10000);
+      proc.stdout.on('data', (s) => { text += s; const m = text.match(/Oído at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(timeout); resolve(`http://127.0.0.1:${m[1]}`); } });
+    });
+    const lib = await (await fetch(url + '/api/songs')).json();
+    assert.deepEqual(lib.songs.map((s) => s.file), ['b-buena.json']);
+    assert.equal(lib.songs[0].song.title, 'Noche');
+    assert.deepEqual(lib.errors.map((e) => e.file), ['a-rota.json', 'c-mal-compas.json']);
+    assert.match(lib.errors[0].error, /JSON no válido/);
+  } finally {
+    proc.kill();
+    await new Promise((r) => proc.once('exit', r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

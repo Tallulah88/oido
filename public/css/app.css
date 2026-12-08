@@ -264,6 +264,13 @@ button.primary kbd { color: var(--on-accent); border-color: color-mix(in srgb, v
   .row .bar { grid-column: 1 / -1; grid-row: 2; }
 }
 .musical-practice .score.piece, .overlay-card .score.piece { max-height: min(44vh, 360px); }
+/* Songs keep the engraving at full size and scroll the systems inside the box; the system being played is kept in view. */
+#p-score.song { max-height: min(54vh, 480px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.musical-practice #p-score.song .score.piece { max-height: none; }
+.card-setup .card-option.check { display: flex; justify-content: flex-start; gap: .5rem; cursor: pointer; }
+.card-setup .card-option.check input { width: auto; margin: 0; }
+.song-errors { margin: .35rem 0 0; color: var(--bad, #b3261e); }
+.song-errors ul { margin: .3rem 0 0; padding-left: 1.1rem; }
 
 /* Progreso */
 .stats-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }

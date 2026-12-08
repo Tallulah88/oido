@@ -33,7 +33,7 @@ function timeCost(dev, tol) {
 }
 
 const WINDOW = 10;
-function align(E, P, spb, tol, wildcard) {
+function align(E, P, spb, tol, wildcard, holds) {
   const n = E.length, m = P.length, INF = 1e9;
   const dp = Array.from({ length: n }, () => new Float64Array(m).fill(INF));
   const from = Array.from({ length: n }, () => new Int32Array(m).fill(-1));
@@ -43,7 +43,9 @@ function align(E, P, spb, tol, wildcard) {
     for (let i2 = Math.max(0, i - WINDOW); i2 < i; i2++) for (let j2 = Math.max(0, j - WINDOW); j2 < j; j2++) {
       if (dp[i2][j2] >= INF) continue;
       const dev = (P[j].t - P[j2].t) / spb - (E[i].beat - E[i2].beat);
-      const c = dp[i2][j2] + (i - i2 - 1) + (j - j2 - 1) + pc + timeCost(dev, tol);
+      // After a fermata the next attack may come at any later time.
+      const held = holds[i] > holds[i2] && dev > -tol;
+      const c = dp[i2][j2] + (i - i2 - 1) + (j - j2 - 1) + pc + (held ? 0 : timeCost(dev, tol));
       if (c < best) { best = c; arg = i2 * m + j2; }
     }
     dp[i][j] = best; from[i][j] = arg;
@@ -70,40 +72,44 @@ export function toleranceBeats(perf, spb) {
  * Compare a continuous performance with the expected attacks.
  * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats for locating extras.
  */
-export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12] } = {}) {
+export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0 } = {}) {
   const E = perf.map((e) => ({ ...e, notes: wildcard ? [0] : e.notes }));
+  // holds[i]: fermatas passed before attack i (prefix count), so "a fermata lies between i2 and i" is one comparison.
+  const holds = new Int32Array(E.length);
+  for (let i = 1; i < E.length; i++) holds[i] = holds[i - 1] + (E[i].afterHold ? 1 : 0);
+  const shift = pickup ? barBeats - pickup : 0;
   const n = E.length, target = 60000 / bpm;
   // Keys closer than this are one chord. At fast tempos written sixteenths come closer than 90 ms, so the window
   // shrinks to under half the shortest written interval (never below 40 ms, a tight human chord spread).
   const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
   const gap = Math.max(40, Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]));
   const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
-  if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange);
+  if (!P.length) return finish(E, P, [], target, bpm, barBeats, wildcard, tempoRange, holds, shift);
   let bestRun = null;
   for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
-    const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard);
+    const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds);
     if (!bestRun || run.cost < bestRun.cost - 1e-9) bestRun = { ...run, spb };
   }
   // Refine the tempo from what was matched, then realign once with it.
-  const spb = estimateSpb(E, P, bestRun.pairs) ?? bestRun.spb;
-  const final = align(E, P, spb, toleranceBeats(E, spb), wildcard);
+  const spb = estimateSpb(E, P, bestRun.pairs, holds) ?? bestRun.spb;
+  const final = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds);
   const pairs = final.cost <= bestRun.cost + 1e-9 ? final.pairs : bestRun.pairs;
-  return finish(E, P, pairs, estimateSpb(E, P, pairs) ?? spb, bpm, barBeats, wildcard, tempoRange);
+  return finish(E, P, pairs, estimateSpb(E, P, pairs, holds) ?? spb, bpm, barBeats, wildcard, tempoRange, holds, shift);
 }
 
-function estimateSpb(E, P, pairs) {
+function estimateSpb(E, P, pairs, holds) {
   const ratios = [];
   for (let k = 1; k < pairs.length; k++) {
     const [i0, j0] = pairs[k - 1], [i1, j1] = pairs[k];
     const db = E[i1].beat - E[i0].beat, dt = P[j1].t - P[j0].t;
-    if (db > 0 && dt > 0) ratios.push(dt / db);
+    if (db > 0 && dt > 0 && holds[i1] === holds[i0]) ratios.push(dt / db);
   }
   if (!ratios.length) return null;
   // The median ignores a pause that is much longer than the written interval.
   return median(ratios);
 }
 
-function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange) {
+function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange, holds, shift) {
   const n = E.length, tol = toleranceBeats(E, spb);
   const matchOf = new Map(pairs);
   const usedP = new Set(pairs.map(([, j]) => j));
@@ -116,6 +122,8 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange) {
     if (k) {
       const [i0, j0] = pairs[k - 1];
       const dev = (P[j].t - P[j0].t) / spb - (E[i].beat - E[i0].beat);
+      // A written pause (fermata) restarts the timing reference without counting as a stop.
+      if (holds[i] > holds[i0]) { segs.push([[i, j]]); continue; }
       gaps++;
       if (dev >= 1) { stops++; segs.push([]); }
       else if (dev >= 0.5) hesitations++;
@@ -156,7 +164,7 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange) {
         continue;
       }
     }
-    extras.push(locateExtra(g, E, P, pairs, spb, barBeats));
+    extras.push(locateExtra(g, E, P, pairs, spb, barBeats, shift));
   }
   const tempoRatio = pairs.length >= 3 ? (60000 / spb) / bpm : null;
   const tempoOk = tempoRatio !== null && tempoRatio >= tempoRange[0] && tempoRatio <= tempoRange[1];
@@ -174,14 +182,16 @@ function finish(E, P, pairs, spb, bpm, barBeats, wildcard, tempoRange) {
     bpmPlayed: pairs.length >= 3 ? 60000 / spb : null, tolerance: tol };
 }
 
-function locateExtra(g, E, P, pairs, spb, barBeats) {
+function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0) {
   // Position from the nearest matched neighbour, so the report says "extra key in bar 3, beat 2".
   let ref = null;
   for (const [i, j] of pairs) if (!ref || Math.abs(P[j].t - g.t) < Math.abs(P[ref[1]].t - g.t)) ref = [i, j];
   if (!ref) return { t: g.t, notes: g.raw, bar: null, beat: null };
   const beat = E[ref[0]].beat + (g.t - P[ref[1]].t) / spb;
-  const clamped = Math.max(0, Math.round(Math.max(0, beat) * 2) / 2);
-  return { t: g.t, notes: g.raw, bar: Math.floor(clamped / barBeats + 1e-9), beat: clamped - Math.floor(clamped / barBeats + 1e-9) * barBeats + 1 };
+  // Written position from the start of bar 0 (a pickup bar starts `shift` beats before the first attack).
+  const clamped = Math.max(0, Math.round(Math.max(0, beat) * 2) / 2) + shift;
+  const bar = Math.floor(clamped / barBeats + 1e-9);
+  return { t: g.t, notes: g.raw, bar, beat: clamped - bar * barBeats + 1 };
 }
 
 /**

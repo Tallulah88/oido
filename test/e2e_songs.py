@@ -1,0 +1,234 @@
+"""Songs (repertoire) in real Edge: the card, the local library (valid and broken files), study mode that waits forever,
+tempo mode at a reduced tempo with click and the other hand sounding, sections, pause/resume keeping progress, the scrolling
+score of a long song and the report's next steps. Isolated server without Pianoteq, synthetic MIDI answers.
+python test/e2e_songs.py [--headed]
+"""
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import fixtures
+from e2e_pieces import phase, wait_phase, take, press, play_tempo, play_study, report, set_select
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / 'test' / 'out'
+OUT.mkdir(exist_ok=True)
+sys.stdout.reconfigure(encoding='utf-8')
+
+# A long library song (32 bars, two hands, written sections) and a broken file: both must reach the card.
+LONG = {
+    'title': 'Canción larga de prueba', 'composer': 'Prueba', 'arranger': 'Oído', 'level': 1, 'key': 'C', 'time': [4, 4], 'bpm': 90,
+    'rh': ' | '.join(['C4q D4q E4q F4q', 'G4h G4h', 'A4q G4q F4q E4q', 'D4w'] * 8),
+    'lh': ' | '.join(['C3w', 'C3w', 'F3w', 'G3w'] * 8),
+    'chords': ' | '.join(['C', 'C', 'F', 'G'] * 8),
+    'sections': [{'name': 'Primera mitad', 'from': 1, 'to': 16}, {'name': 'Segunda mitad', 'from': 17, 'to': 32}],
+}
+
+
+def song_ids(page):
+    return page.evaluate('[...document.querySelectorAll("[data-song] option")].map(o => ({id: +o.value, text: o.textContent}))')
+
+
+def choose_song(page, song_id):
+    page.select_option('[data-song]', str(song_id))
+    page.wait_for_timeout(150)
+
+
+def start(page):
+    page.click('[data-start="songs"]')
+    for _ in range(60):
+        if phase(page) == 'answering':
+            return
+        if phase(page) == 'overlay':
+            page.keyboard.press('Enter')
+        page.wait_for_timeout(150)
+    wait_phase(page, 'answering')
+
+
+def home(page):
+    page.keyboard.press('Escape')
+    page.wait_for_selector('#home.active')
+
+
+def run(url, headed=False):
+    errors = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
+        ctx = browser.new_context(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page = ctx.new_page()
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.goto(url)
+        page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
+        page.wait_for_function('() => window.oido.sound.samples?.ready')
+        page.wait_for_function('() => window.oido.midi.status !== "init"')
+        page.evaluate('''() => { const m=oido.midi; for (const port of m.inputs) port.onmidimessage=null; if(m.access) m.access.onstatechange=null; }''')
+
+        # The card: built-ins grouped by level, the library song marked, the broken file reported by name.
+        card = page.locator('#card-songs')
+        assert card.count() == 1
+        card.scroll_into_view_if_needed()
+        ids = song_ids(page)
+        assert len(ids) >= 13, ids
+        assert any('biblioteca' in o['text'] for o in ids), ids
+        assert page.locator('#card-songs .song-errors').count() == 1
+        assert 'rota.json' in page.locator('#card-songs .song-errors').text_content()
+        assert page.locator('#card-songs [data-practice-setting="songTempo"]').count() == 0, 'study mode has no tempo choice'
+        card.screenshot(path=OUT / 'songs-card.png')
+
+        # Study mode: nothing happens while you think; a wrong key is marked, the right one moves on.
+        choose_song(page, 1)
+        start(page)
+        t = take(page)
+        assert t['mode'] == 'study' and t['bars'] == 12, t
+        page.wait_for_timeout(3000)
+        assert phase(page) == 'answering', 'study mode waits as long as needed'
+        assert page.evaluate('oido.trainer.take.follower.i') == 0
+        play_study(page, t, wrong_at=3)
+        r = report(page)
+        assert any('Probar con ritmo' in b for b in r['buttons']), r
+        print('study (Estrellita): waited 3 s untouched, then', r['title'], r['kpis'])
+        page.screenshot(path=OUT / 'songs-study-report.png')
+        # «Probar con ritmo» switches the saved mode and starts the song at tempo.
+        page.click('#p-report button:has-text("Probar con ritmo")')
+        for _ in range(40):
+            if phase(page) == 'answering':
+                break
+            page.wait_for_timeout(150)
+        wait_phase(page, 'answering')
+        assert page.evaluate('oido.store.data.settings.songMode') == 'tempo'
+        assert take(page)['mode'] == 'tempo'
+        home(page)
+
+        # Tempo mode with a pickup, at 70 %, both hands, click on: aligned and passed; the report offers the next tempo.
+        choose_song(page, 12)
+        set_select(page, '#card-songs [data-practice-setting="songTempo"]', '70')
+        assert page.locator('#card-songs [data-practice-setting="songClick"]').is_checked()
+        start(page)
+        t = take(page)
+        assert t['mode'] == 'tempo' and t['bpm'] == 70, t
+        play_tempo(page, t)
+        r = report(page)
+        assert r['title'].startswith('✓'), r
+        assert any(b.startswith('Subir tempo (80 %)') for b in r['buttons']), r
+        print('tempo with pickup (Cumpleaños feliz 70 %):', r['title'], r['kpis'])
+        # Subir tempo: next take at 80 %.
+        page.click('#p-report button:has-text("Subir tempo")')
+        wait_phase(page, 'answering')
+        assert take(page)['bpm'] == 80
+        assert page.evaluate('oido.store.data.settings.songTempo') == 80
+        home(page)
+
+        # One hand while the other sounds, on a section: only that hand's notes are expected.
+        choose_song(page, 10)
+        set_select(page, '#card-songs [data-practice-setting="songHand"]', 'left')
+        assert page.locator('#card-songs [data-practice-setting="songAccomp"]').count() == 1
+        sections = page.evaluate('[...document.querySelectorAll("#card-songs [data-practice-setting=songSection] option")].map(o => o.value)')
+        assert len(sections) > 2, sections
+        set_select(page, '#card-songs [data-practice-setting="songSection"]', sections[1])
+        set_select(page, '#card-songs [data-practice-setting="songTempo"]', '100')
+        start(page)
+        t = take(page)
+        assert all(n < 60 for pf in t['perf'] for n in pf['notes']), 'left hand only'
+        assert page.evaluate('!!oido.trainer.take.spec.accomp'), 'the right hand sounds as accompaniment'
+        play_tempo(page, t)
+        r = report(page)
+        assert r['title'].startswith('✓'), r
+        assert r['buttons'][0].startswith('Siguiente:'), r
+        print('left hand with the right sounding, section', sections[1], '->', r['buttons'][0])
+        home(page)
+
+        # A long library song in study mode: the score scrolls inside its box and follows the cursor; pausing keeps progress.
+        long_id = next(o['id'] for o in ids if 'larga' in o['text'])
+        choose_song(page, long_id)
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'study')
+        set_select(page, '#card-songs [data-practice-setting="songHand"]', 'both')
+        set_select(page, '#card-songs [data-practice-setting="songSection"]', 'all')
+        start(page)
+        t = take(page)
+        assert t['bars'] == 32
+        box = page.evaluate('(() => { const b=document.querySelector("#p-score"); return {cls:b.className, sh:b.scrollHeight, ch:b.clientHeight, top:b.scrollTop}; })()')
+        assert 'song' in box['cls'] and box['sh'] > box['ch'] + 50, box
+        page.screenshot(path=OUT / 'songs-long-start.png')
+        half = len(t['perf']) // 2
+        for pf in t['perf'][:half]:
+            press(page, pf['notes'])
+            page.wait_for_timeout(60)
+        page.wait_for_timeout(700)
+        scrolled = page.evaluate('document.querySelector("#p-score").scrollTop')
+        assert scrolled > 0, 'the score followed the cursor down'
+        page.keyboard.press('p')
+        page.wait_for_function('oido.trainer.phase === "paused"')
+        page.keyboard.press('p')
+        wait_phase(page, 'answering')
+        assert page.evaluate('oido.trainer.take.follower.i') == half, 'resuming a study take keeps its progress'
+        for pf in t['perf'][half:]:
+            press(page, pf['notes'])
+            page.wait_for_timeout(60)
+        r = report(page)
+        assert r['title'].startswith('✓'), r
+        print('long library song: score scrolled to', scrolled, 'px; pause/resume kept the cursor; ', r['title'])
+        home(page)
+
+        # Long song at tempo: the view follows the beat on its own.
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'tempo')
+        set_select(page, '#card-songs [data-practice-setting="songTempo"]', '125')
+        start(page)
+        t = take(page)
+        started = time.perf_counter()
+        play_tempo(page, t)
+        r = report(page)
+        assert r['title'].startswith('✓'), r
+        print(f'long song at 125 % ({t["bpm"]} bpm, {len(t["perf"])} attacks) played and scored in {time.perf_counter() - started:.1f} s:', r['kpis'])
+        home(page)
+
+        # Screenshots: both themes, wide and narrow; no horizontal overflow.
+        for theme in ('light', 'dark'):
+            page.evaluate('(t) => { oido.store.data.settings.theme = t; document.documentElement.dataset.theme = t; }', theme)
+            for width in (1280, 400):
+                page.set_viewport_size({'width': width, 'height': 900})
+                page.wait_for_timeout(200)
+                page.locator('#card-songs').screenshot(path=OUT / f'songs-card-{theme}-{width}.png')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'home overflows at {width}'
+                start(page)
+                page.wait_for_timeout(300)
+                page.screenshot(path=OUT / f'songs-practice-{theme}-{width}.png')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'practice overflows at {width}'
+                home(page)
+        browser.close()
+    unexpected = [e for e in errors if 'favicon' not in e]
+    assert not unexpected, unexpected
+    print('SONGS E2E OK: simulated MIDI on real Edge; no console errors')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--headed', action='store_true')
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='oido-e2e-songs-') as data:
+        (Path(data) / 'songs').mkdir()
+        (Path(data) / 'songs' / 'larga.json').write_text(json.dumps(LONG, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')
+        extra = []
+        if not fixtures.private_assets_present():
+            fixtures.make_assets(Path(data) / 'assets')
+            extra = ['--assets-dir', str(Path(data) / 'assets')]
+        server = subprocess.Popen(['node', str(ROOT / 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', data, *extra],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+        try:
+            url = None
+            for _ in range(20):
+                line = server.stdout.readline()
+                if 'Oído at ' in line:
+                    url = line.strip().split('Oído at ')[1]
+                    break
+            if not url:
+                raise RuntimeError('Isolated server did not start')
+            run(url, options.headed)
+        finally:
+            server.terminate()
+            server.wait(10)

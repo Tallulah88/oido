@@ -1,10 +1,11 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, keyName } from './score.js';
+import { pieceSVG, pieceScript, keyName, barNo, compilePiece, heldBeat } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
+import { registerLibrary, songById, songSections, songHands, songPiece, SONG_LEVELS, SONG_TEMPOS, allSongs, currentSong } from './songs.js';
 import { dueItems, practiceScope, masteryScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
 import { scoreSVG } from './notation.js';
 import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio.js';
@@ -354,8 +355,61 @@ const TEMPOS = [40, 50, 60, 66, 72, 80, 90, 100, 110, 120, 140, 160];
 const tempoOptions = (value, min, max) => [...new Set([...TEMPOS.filter((t) => t >= min && t <= max), value])].sort((a, b) => a - b)
   .map((t) => `<option value="${t}" ${t === value ? 'selected' : ''}>${t} pulsos/min</option>`).join('');
 
+// ───────────────────────── songs (card controls + local library) ─────────────────────────
+const songLibrary = { errors: [], dir: '' };
+async function loadSongLibrary() {
+  try {
+    const r = await fetch('/api/songs', { signal: AbortSignal.timeout(6000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const lib = await r.json();
+    const res = registerLibrary(lib.songs ?? []);
+    songLibrary.errors = [...(lib.errors ?? []), ...res.errors];
+    songLibrary.dir = lib.dir ?? '';
+  } catch (e) { songLibrary.errors = [{ file: '', error: `No se pudo leer la biblioteca local: ${e.message}` }]; }
+}
+/** The level of the songs exercise follows the chosen song (levels group the catalogue; they are not a path). */
+function syncSongLevel() {
+  const es = store.data.exercises.songs, song = currentSong(S());
+  if (S().song !== song.id) S().song = song.id;
+  if (es.level !== song.level) setLevel(es, song.level);
+}
+function songRecord(es, song) {
+  const takes = (es.trials ?? []).filter((t) => t.item === song.id && t.score);
+  const whole = takes.filter((t) => t.ok && t.score.mode === 'tempo' && t.variant.startsWith(`${songHands(song).length === 2 ? 'both' : songHands(song)[0]}|all|`));
+  const best = whole.length ? Math.max(...whole.map((t) => t.score.bpm)) : 0;
+  return !takes.length ? 'Todavía sin tocar'
+    : `${takes.length} ${takes.length === 1 ? 'intento' : 'intentos'}${best ? ` · entera con ritmo a ${best} pulsos/min${best >= song.bpm ? ' ✓' : ` (recomendado ${song.bpm})`}` : ''}`;
+}
+function songSetup(es) {
+  syncSongLevel();
+  const s = S(), song = currentSong(s), hands = songHands(song);
+  const sections = songSections(song, compilePiece(songPiece(song)));
+  const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
+  const select = (key, label, options, attrs = '') => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(s[key]) === String(v))).join('')}</select></label>`;
+  const groups = SONG_LEVELS.map((name, level) => {
+    const list = allSongs().filter((x) => x.level === level).sort((a, b) => Number(!a.builtin) - Number(!b.builtin) || a.id - b.id);
+    return list.length ? `<optgroup label="${level + 1}. ${escapeHtml(name)}">${list.map((x) => opt(x.id, `${x.title}${x.builtin ? '' : ' · biblioteca'}`, x.id === song.id)).join('')}</optgroup>` : '';
+  }).join('');
+  const controls = [`<label class="card-option song-pick">Canción <select data-song aria-label="Canción">${groups}</select></label>`,
+    select('songMode', 'Modalidad', [['study', 'A mi ritmo (espera cada nota)'], ['tempo', 'Con ritmo']])];
+  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((song.bpm * p) / 100)} pulsos/min${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
+  if (hands.length === 2) controls.push(select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
+  if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name])));
+  if (s.songMode === 'tempo') {
+    const check = (key, label) => `<label class="card-option check"><input type="checkbox" data-practice-setting="${key}" data-bool ${s[key] ? 'checked' : ''}> ${label}</label>`;
+    controls.push(check('songClick', 'Metrónomo'));
+    if (hands.length === 2 && s.songHand !== 'both') controls.push(check('songAccomp', 'La otra mano suena'));
+  }
+  const errors = songLibrary.errors.length ? `<details class="small song-errors"><summary>⚠ ${songLibrary.errors.length} ${songLibrary.errors.length === 1 ? 'archivo' : 'archivos'} de la biblioteca con errores</summary><ul>${songLibrary.errors.map((e) => `<li><b>${escapeHtml(e.file)}</b> ${escapeHtml(e.error)}</li>`).join('')}</ul></details>` : '';
+  const credit = [song.composer, song.arranger && `arr. ${song.arranger}`, song.source].filter(Boolean).join(' · ');
+  return `<div class="card-setup">${controls.join('')}</div>
+    <p class="small muted level-detail">${escapeHtml(`${keyName(song.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
+    <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${errors}`;
+}
+
 /** Setup controls that belong to one exercise: level (with evidence marks), mode and tempo, right where you choose. */
 function cardSetup(ex, es, sys) {
+  if (ex.id === 'songs') return songSetup(es);
   const mastered = new Set(es.masteredLevels ?? []);
   const reco = recommendLevel(es, ex.levels.length);
   const piece = !!ex.levels[es.level].piece;
@@ -407,18 +461,20 @@ function renderHome() {
     const all = ex.allItems;
     const chips = all.length > 15 ? items : all;
     const due = piece ? 0 : dueItems(es, items, scope).length;
-    const hasPieces = ex.levels.some((l) => l.piece) && ex.id !== 'apply';
+    const hasPieces = ex.levels.some((l) => l.piece) && ex.id !== 'apply' && ex.id !== 'songs';
+    const meta = ex.id === 'songs' ? `${allSongs().length} canciones · ${ms.answered}/${ms.needed} interpretaciones limpias de esta`
+      : ms.answered ? `${ms.answered}/${ms.needed} ${piece ? 'piezas' : 'respuestas'} sin ayuda en este nivel` : 'Nivel sin practicar';
     return `<div class="card" id="card-${ex.id}">
-      <span class="tag">${i === 0 ? 'Recomendado para empezar' : ex.id === 'absolute' ? 'Memoria de notas · opcional' : ex.id === 'reading' ? 'Lectura a primera vista' : ex.id === 'rhythm' ? 'Pulso y ritmo' : ex.id === 'apply' ? 'Piezas · une las habilidades' : ex.id === 'progressions' ? 'Armonía · funciones y cadencias' : 'Oído y teclado'}</span>
+      <span class="tag">${i === 0 ? 'Recomendado para empezar' : ex.id === 'absolute' ? 'Memoria de notas · opcional' : ex.id === 'reading' ? 'Lectura a primera vista' : ex.id === 'rhythm' ? 'Pulso y ritmo' : ex.id === 'apply' ? 'Piezas · une las habilidades' : ex.id === 'songs' ? 'Repertorio · canciones populares' : ex.id === 'progressions' ? 'Armonía · funciones y cadencias' : 'Oído y teclado'}</span>
       <h2>${ex.title}</h2>
       <p>${ex.subtitle}</p>
       ${cardSetup(ex, es, sys)}
       ${piece ? '' : `<div class="chips">${[...chips].sort((a, b) => a - b).map((it) => `<span class="chip ${items.includes(it) ? '' : 'locked'}">${ex.itemLabel(it, sys)}</span>`).join('')}</div>`}
-      <div class="meta"><span>${ms.answered ? `${ms.answered}/${ms.needed} ${piece ? 'piezas' : 'respuestas'} sin ayuda en este nivel` : 'Nivel sin practicar'}</span><span>${es.total ? `${pct(es.correct / es.total)} global` : 'Sin empezar'}</span></div>
+      <div class="meta"><span>${meta}</span><span>${es.total ? `${pct(es.correct / es.total)} global` : 'Sin empezar'}</span></div>
       <div class="bar" title="Preparación del nivel actual" role="progressbar" aria-label="Preparación del nivel de ${escapeHtml(ex.title)}" aria-valuenow="${Math.round(ms.progress * 100)}" aria-valuemin="0" aria-valuemax="100"><div style="width:${Math.round(ms.progress * 100)}%"></div></div>
       ${due ? `<p class="small">${due} elementos para repasar en este contexto</p>` : ''}
       <div class="actions"><button class="primary" data-start="${ex.id}">${es.total ? 'Continuar' : 'Empezar'}</button>
-      <button data-learn="${ex.id}">${piece ? 'Ver la introducción' : 'Aprender / recordar'}</button>
+      <button data-learn="${ex.id}">${ex.id === 'songs' ? 'Cómo funciona' : piece ? 'Ver la introducción' : 'Aprender / recordar'}</button>
       ${hasPieces ? `<button data-placement="${ex.id}" title="Una pieza por nivel avanzado a tempo libre; se detiene en la primera que no salga limpia">Prueba de nivel</button>` : ''}
       ${ex.id === 'functional' && es.total ? '<button id="btn-transfer">Probar otra tonalidad</button>' : ''}</div>
     </div>`;
@@ -434,8 +490,12 @@ function renderHome() {
   });
   document.querySelectorAll('[data-practice-setting]').forEach((el) => el.onchange = () => {
     const key = el.dataset.practiceSetting;
-    S()[key] = 'number' in el.dataset ? Number(el.value) : el.value; store.save(); renderHome();
+    S()[key] = 'bool' in el.dataset ? el.checked : 'number' in el.dataset ? Number(el.value) : el.value; store.save(); renderHome();
     $(`[data-practice-setting="${key}"]`)?.focus({ preventScroll: true });
+  });
+  document.querySelectorAll('[data-song]').forEach((el) => el.onchange = () => {
+    S().song = Number(el.value); S().songSection = 'all'; syncSongLevel(); store.save(true); renderHome();
+    $('[data-song]')?.focus({ preventScroll: true });
   });
   const transfer = $('#btn-transfer');
   if (transfer) transfer.onclick = () => trainer.start('functional', { transfer: true, limit: 6 });
@@ -526,7 +586,7 @@ const trainer = {
     this.q = null; this.session = null;
     this.active = true; this.phase = 'playing';
     try {
-      if (['reading', 'rhythm', 'apply'].includes(id)) {
+      if (['reading', 'rhythm', 'apply', 'songs'].includes(id)) {
         const fonts = await document.fonts.load('64px OidoMusic');
         if (!fonts.length) throw new Error('No se pudo cargar la fuente musical local. Reabre Oído o comprueba public\\fonts\\Bravura.otf.');
       }
@@ -534,8 +594,9 @@ const trainer = {
     } catch (e) { if (tok === this.token) { this.active = false; notice('#sound-notice', e.message); } return; }
     if (tok !== this.token) return;
     updatePills();
+    if (id === 'songs') syncSongLevel();
     this.ex = EXERCISES[id]; this.es = store.data.exercises[id];
-    $('#practice').classList.toggle('musical-practice', ['reading', 'rhythm', 'apply'].includes(id));
+    $('#practice').classList.toggle('musical-practice', ['reading', 'rhythm', 'apply', 'songs'].includes(id));
     this.es.introduced ??= [];
     this.plan = options.plan ?? null;
     const settings = { ...S(), ...(options.transfer ? { keyMode: 'random', keyChangeEvery: 1 } : {}),
@@ -549,7 +610,7 @@ const trainer = {
       notice('#home-plan-note', 'El repaso pendiente cambió. Vuelve a iniciar tu práctica para actualizar los bloques.');
       return;
     }
-    const pieceLimit = this.ex.levels[level].piece ? Math.min(6, S().sessionLength) : S().sessionLength;
+    const pieceLimit = this.ex.levels[level].piece && id !== 'songs' ? Math.min(6, S().sessionLength) : S().sessionLength;
     const limit = options.limit ?? pieceLimit;
     this.session = { started: Date.now(), n: 0, ok: 0, independentN: 0, independentOk: 0, answers: [], lastItems: [],
       rts: [], levelStart: level, settings, limit: options.review ? Math.min(limit, known.length) : limit,
@@ -564,13 +625,15 @@ const trainer = {
     $('#btn-pause').textContent = 'Pausa · P';
     $('#btn-context').classList.toggle('hidden', !this.ex.hasContext);
     $('#p-sequence').classList.toggle('hidden', !['sequence', 'rhythm'].includes(this.ex.inputMode));
-    $('#p-item-panel').open = !['reading', 'rhythm', 'apply'].includes(id);
+    $('#p-item-panel').open = !['reading', 'rhythm', 'apply', 'songs'].includes(id);
     this.setControlLabels();
     kb.clearMarks();
     this.renderHead();
     if (options.placement) { if (this.active && this.session === session) this.next(); return; }
     if (this.pieceLevel) {
-      if (options.teach || !(this.es.trials ?? []).some((t) => [this.scope, masteryScope(this.ex.id, this.settings, this.level)].includes(t.scope))) await this.introducePiece(false);
+      const seen = this.ex.introOnce ? (this.es.trials ?? []).length > 0
+        : (this.es.trials ?? []).some((t) => [this.scope, masteryScope(this.ex.id, this.settings, this.level)].includes(t.scope));
+      if (options.teach || !seen) await this.introducePiece(false);
       if (this.active && this.session === session) this.next();
       return;
     }
@@ -901,7 +964,7 @@ const trainer = {
   },
 
   async checkLevelUp() {
-    if (this.session.mode !== 'practice' || this.plan) return false;
+    if (this.session.mode !== 'practice' || this.plan || this.ex.manualLevels) return false;
     // A level chosen again after mastering it is deliberate review: never move the player on by itself.
     if (this.es.masteredLevels?.includes(this.es.level)) return false;
     const ms = masteryStatus(this.es, this.items, masteryScope(this.ex.id, this.settings, this.es.level), this.ex.masteryRule?.(this.es.level));
@@ -1002,7 +1065,7 @@ const trainer = {
   // ───────────── Pieces: multi-bar reading, rhythm phrases and the musical-application path ─────────────
 
   endPiece() {
-    clearTimeout(this.silenceTimer); this.silenceTimer = null;
+    clearTimeout(this.silenceTimer); this.silenceTimer = null; clearInterval(this.followTimer);
     this.take = null; this.reportNext = null;
     $('#p-report').classList.add('hidden'); $('#p-report').innerHTML = '';
     $('#p-choices').classList.add('hidden'); $('#p-choices').innerHTML = '';
@@ -1013,9 +1076,10 @@ const trainer = {
     $('#p-sequence').classList.add('hidden');
     if (!this.session.placement) { recordExposure(this.es, q.item, this.scope); store.save(); }
     q.mainSpec = { compiled: c, mode: q.mode, bpm: q.bpm, wildcard: !!q.wildcard, visualOnly: !!q.visualOnly, scored: true,
-      purpose: q.apply ? 'both' : 'piece', hideScore: !!q.wildcard && !q.visualOnly };
+      purpose: q.apply ? 'both' : 'piece', hideScore: !!q.wildcard && !q.visualOnly,
+      ...(q.song ? { song: true, click: !!q.click, accomp: q.accomp ?? null } : {}) };
     const time = `${c.time?.[0] ?? c.barBeats}/${c.time?.[1] ?? 4}`;
-    q.context = [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
+    q.context = q.song ? ex.contextText(q) : [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
       q.apply ? '' : q.mode === 'study' ? 'tempo libre' : `${q.bpm} pulsos/min`, q.delayed ? 'comprobación diferida' : ''].filter(Boolean).join(' · ');
     if (q.apply) return this.applyStep(0, tok);
     return this.runTake(this.makeTake(q.mainSpec), tok);
@@ -1030,10 +1094,44 @@ const trainer = {
 
   renderPiece() {
     const t = this.take, q = this.q; if (!q) return;
-    const hidden = !!t?.hideScore && !t.done;
-    $('#p-score').classList.toggle('hidden', hidden); $('#p-score').classList.add('piece');
-    $('#p-score').innerHTML = hidden ? '' : pieceSVG(t?.compiled ?? q.compiled, { width: 920, maxBars: 4, labels: !!t?.labels,
+    const hidden = !!t?.hideScore && !t.done, box = $('#p-score');
+    box.classList.toggle('hidden', hidden); box.classList.add('piece');
+    box.classList.toggle('song', !!q.song);
+    box.innerHTML = hidden ? '' : pieceSVG(t?.compiled ?? q.compiled, { width: 920, maxBars: 4, labels: !!t?.labels,
       sys: S().notation, statuses: t?.statuses ?? {}, barMarks: t?.barMarks ?? {} });
+    if (q.song && t && !hidden) {
+      if (t.mode === 'study' && !t.done) this.scrollToBar(t.compiled.perf[t.follower.i]?.bar ?? 0);
+      else if (t.done) this.scrollToBar(Number(Object.keys(t.barMarks)[0] ?? 0), true);
+    }
+  },
+
+  /** Long songs scroll inside the score box: the system with the bar being played stays in view. */
+  scrollToBar(bar, instant = false) {
+    const box = $('#p-score');
+    if (box.scrollHeight <= box.clientHeight + 2) return;
+    const mark = [...box.querySelectorAll('.system-mark')].find((r) => bar >= +r.dataset.from && bar <= +r.dataset.to);
+    if (!mark) return;
+    const top = mark.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const target = Math.max(0, top - box.clientHeight * 0.12);
+    if (Math.abs(box.scrollTop - target) > 4) box.scrollTo({ top: target, behavior: instant || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  },
+
+  /** At tempo the score cannot follow the keys (wrong notes are allowed): it follows the clock from the downbeat. */
+  followClock(t) {
+    clearInterval(this.followTimer);
+    if (!this.q?.song || t.mode === 'study') return;
+    const beat = 60 / t.bpm, c = t.compiled, shift = c.pickup ? c.barBeats - c.pickup : 0;
+    const start = t.readyAt + (beat - 0.12) * 1000;
+    let last = -1;
+    this.followTimer = setInterval(() => {
+      if (this.take !== t || t.done || !this.active) { clearInterval(this.followTimer); return; }
+      if (this.phase === 'paused') return;
+      const elapsed = (performance.now() - start) / 1000 / beat + 1; // look one beat ahead
+      let b = 0;
+      while (b < c.totalBeats && heldBeat(c, b + 1) <= elapsed) b++;
+      const bar = Math.floor((b + shift) / c.barBeats);
+      if (bar !== last) { last = bar; this.scrollToBar(Math.min(bar, c.bars - 1)); }
+    }, 200);
   },
 
   async runTake(take, tok = ++this.token) {
@@ -1048,13 +1146,15 @@ const trainer = {
     const script = pieceQuestionScript(take, { subdivide: !!take.subdivide });
     if (script.events.length) {
       this.setPrompt(take.visualOnly ? 'Escucha la entrada y prepárate…' : 'Escucha…');
-      try { if (!(await this.play(script.events, tok, script.responseAt))) return; }
+      // With a click or the other hand going on under the take, answering starts at the downbeat, not when the sound ends.
+      try { if (!(await this.play(script.events, tok, script.responseAt, script.continues ? script.responseAt : null))) return; }
       catch (e) { this.playbackFailed(tok, e, 'answering'); return; }
     }
     if (tok !== this.token || !this.active || this.take !== take) return;
     take.readyAt = q.readyAt = performance.now();
     q.t0 ??= q.readyAt;
     this.phase = 'answering';
+    this.followClock(take);
     this.setPrompt(take.prompt ?? (take.mode === 'study' ? 'A tu ritmo: toca cada nota cuando la tengas clara · Enter termina'
       : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar'));
     if (document.hidden) this.pause('La ventana dejó de estar visible.');
@@ -1064,7 +1164,7 @@ const trainer = {
     const t = this.take, sys = S().notation;
     if (t.done) return;
     if (t.mode !== 'study') {
-      t.played.push({ t: time, midi: n }); if (t.played.length > 400) t.played.shift();
+      t.played.push({ t: time, midi: n }); if (t.played.length > 3000) t.played.shift();
       return this.armSilence();
     }
     const r = t.follower.press(n);
@@ -1103,8 +1203,6 @@ const trainer = {
     t.done = true; this.token++;
     this.phase = 'idle'; this.resumePhase = 'idle';
     kb.clearMarks(); this.setFeedback('');
-    const off = t.compiled.fromBar ?? 0;
-    const shift = (text) => (off ? text.replace(/compás (\d+)/g, (_, b) => `compás ${+b + off}`).replace(/compases ([\d, ]+)/g, (_, l) => `compases ${l.split(',').map((b) => +b + off).join(', ')}`) : text);
     let ok, rep, score;
     if (t.mode === 'study') {
       const f = t.follower, completed = f.done;
@@ -1112,13 +1210,13 @@ const trainer = {
       const fb = studyFeedback(f, t);
       ok = completed && fb.firstTry >= STUDY_PASS;
       t.barMarks = Object.fromEntries(fb.bars.map((b) => [b, 'focus']));
-      const problems = fb.bars.map((b) => ({ text: `compás ${b + 1}: hizo falta más de un intento` }));
+      const problems = fb.bars.map((b) => ({ text: `compás ${barNo(t.compiled, b)}: hizo falta más de un intento` }));
       rep = { ok, scores: [{ label: 'A la primera', value: fb.firstTry }], tempo: completed ? 'Tempo libre' : 'Tempo libre · terminada antes del final',
         problems, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action: fb.action, focusBar: fb.bars[0] ?? null };
       score = { mode: this.session.placement ? 'placement' : 'study', firstTry: fb.firstTry, pass: ok, delayed: !!q.delayed,
         missed: t.compiled.perf.length - f.i, attacks: t.compiled.perf.length, worstBar: fb.bars[0] ?? null };
     } else {
-      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard });
+      const r = scorePerformance(t.compiled.perf, t.played, { bpm: t.bpm, barBeats: t.compiled.barBeats, wildcard: t.wildcard, pickup: t.compiled.pickup });
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };
@@ -1128,8 +1226,7 @@ const trainer = {
         tempo: r.tempoRatio, bpm: t.bpm, pass: r.pass, delayed: !!q.delayed, stops: r.stops, extras: r.extras.length, missed: r.missed,
         attacks: t.compiled.perf.length, worstBar: r.worstBar };
     }
-    for (const p of rep.problems) p.text = shift(p.text);
-    rep.action = shift(rep.action ?? '');
+    if (t.accomp || t.click) sound.stop();
     this.renderPiece();
     if (t.scored && this.session.placement) return this.placementStep(ok, rep);
     if (t.scored) this.record(ok, q.item, null, null, score);
@@ -1141,7 +1238,7 @@ const trainer = {
     const q = this.q, el = $('#p-report'), esc = escapeHtml;
     const v = (x) => (x === null || x === undefined ? '–' : `${Math.round(x * 100)} %`);
     const buttons = this.reportButtons(rep, t);
-    const title = !t.scored ? (t.purpose === 'bar' ? `Compás ${(t.compiled.fromBar ?? 0) + 1}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
+    const title = !t.scored ? (t.purpose === 'bar' ? `Compás ${barNo(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
       : rep.ok ? '✓ Superada' : 'Todavía no';
     el.innerHTML = `<h3>${esc(title)}${t.scored && q.assisted ? ' <span class="muted small">· con ayuda</span>' : ''}</h3>
       <div class="report-kpis">${rep.scores.map((s) => `<div class="kpi"><b>${v(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div>
@@ -1167,8 +1264,10 @@ const trainer = {
     let list;
     if (t.purpose === 'bar') {
       list = [{ label: 'Otra vez', fn: () => this.runTake(this.retake(t)), primary: !rep.ok },
-        { label: 'Volver a la pieza', fn: () => this.runTake(this.makeTake(q.mainSpec)), primary: rep.ok }, listen, next];
-    } else if (t.purpose === 'right' || t.purpose === 'left') {
+        { label: q.song ? 'Volver a la canción' : 'Volver a la pieza', fn: () => this.runTake(this.makeTake(q.mainSpec)), primary: rep.ok }, listen,
+        ...(q.song ? [] : [next])];
+    } else if (q.song) list = this.songButtons(rep, t, { practise, again, listen });
+    else if (t.purpose === 'right' || t.purpose === 'left') {
       list = [{ label: 'Repetir esta mano', fn: () => this.runTake(this.retake(t)) },
         { label: t.purpose === 'right' ? 'Mano izquierda' : 'Las dos manos', fn: () => this.applyStep(q.step + 1), primary: true }];
     } else {
@@ -1184,11 +1283,34 @@ const trainer = {
     this.next();
   },
 
+  /**
+   * After a song take: the next step stays inside the song. Not yet: the located bar, the same again, or slower.
+   * Passed: the next section, then the next tempo step, then the next way of playing it.
+   */
+  songButtons(rep, t, { practise, again, listen }) {
+    const m = this.q.material, s = S();
+    const change = (patch) => { Object.assign(s, patch); store.save(true); this.session.settings = { ...this.session.settings, ...patch }; this.next(); };
+    const tempoIdx = SONG_TEMPOS.indexOf(m.tempo);
+    const slower = m.mode === 'tempo' && tempoIdx > 0 ? { label: `Más despacio (${SONG_TEMPOS[tempoIdx - 1]} %)`, fn: () => change({ songTempo: SONG_TEMPOS[tempoIdx - 1] }) } : null;
+    const faster = m.mode === 'tempo' && m.tempo < 100 ? { label: `Subir tempo (${SONG_TEMPOS[tempoIdx + 1]} %)`, fn: () => change({ songTempo: SONG_TEMPOS[tempoIdx + 1] }) } : null;
+    const secIdx = m.sections.indexOf(m.section);
+    const nextSection = m.section.id !== 'all' ? m.sections[secIdx + 1] ?? m.sections[0] : null;
+    const toSection = nextSection ? { label: nextSection.id === 'all' ? 'Toda la canción' : `Siguiente: ${nextSection.name}`, fn: () => change({ songSection: nextSection.id }) } : null;
+    const withRhythm = m.mode === 'study' && rep.ok ? { label: 'Probar con ritmo', fn: () => change({ songMode: 'tempo' }) } : null;
+    const home = { label: 'Elegir otra canción', fn: () => { this.finish(); show('home'); $('#card-songs')?.scrollIntoView({ block: 'center' }); } };
+    const repeat = { ...again, label: 'Repetir', fn: () => this.next() };
+    if (!rep.ok) return [...(practise ? [{ ...practise, primary: true }] : []), { ...repeat, primary: !practise }, ...(slower ? [slower] : []), listen, home];
+    const lead = toSection ?? faster ?? withRhythm;
+    return [...(lead ? [{ ...lead, primary: true }] : []), ...[toSection, faster, withRhythm].filter((b) => b && b !== lead),
+      { ...repeat, primary: !lead }, listen, home];
+  },
+
   practiceBar(bar) {
     const main = this.take?.spec ?? this.q.mainSpec, src = this.q.mainSpec.compiled;
     const bpm = main.mode === 'study' ? main.bpm : Math.max(40, Math.round(main.bpm * 0.8));
     this.runTake(this.makeTake({ ...main, compiled: barExtract(src, bar), bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
-      context: `Compás ${bar + 1} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,
+      ...(main.song ? { accomp: main.accomp ? barExtract(main.accomp, bar) : null } : {}),
+      context: `Compás ${barNo(src, bar)} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,
       prompt: main.mode === 'study' ? 'Mira el compás entero antes de tocar' : 'Cuenta la subdivisión en voz alta y toca el compás' }));
   },
 
@@ -1202,7 +1324,8 @@ const trainer = {
     this.phase = 'playing';
     if (src.hideScore) { $('#p-score').classList.remove('hidden'); $('#p-score').innerHTML = pieceSVG(src.compiled, { width: 920, maxBars: 4, sys: S().notation }); }
     this.setPrompt('Escucha el modelo…');
-    const script = pieceQuestionScript({ ...src, mode: 'tempo' }, { model: true, subdivide: !!src.subdivide });
+    const script = pieceQuestionScript({ ...src, mode: 'tempo', accomp: src.accomp ?? (q.song && src.purpose !== 'bar' ? q.material.accomp : null) },
+      { model: true, subdivide: !!src.subdivide });
     try { if (!(await this.play(script.events, tok, script.endAt))) return; }
     catch (e) { this.playbackFailed(tok, e, fromIdle ? 'idle' : 'answering'); return; }
     if (fromIdle) { this.phase = 'idle'; this.setPrompt('Enter o pedal central: siguiente paso'); return; }
@@ -1322,7 +1445,7 @@ const trainer = {
 
   async introducePiece(levelUp) {
     const ex = this.ex, sys = S().notation, level = this.level, tok = ++this.token;
-    const intro = ex.pieceIntro(this.items[0], level);
+    const intro = ex.pieceIntro(this.items[0], level, this.settings);
     this.phase = 'overlay';
     overlay(`<h2>${levelUp ? '¡Nivel superado!' : 'Antes de empezar'}</h2>
       <p><b>Nivel ${level + 1} · ${escapeHtml(ex.levelLabel(level, sys))}</b></p>
@@ -1416,6 +1539,12 @@ const trainer = {
       if (tok !== this.token || !this.active) return;
       $('#btn-pause').textContent = 'Pausa · P';
       if (q.apply && (q.step < 2 || !this.take)) return this.applyStep(q.step, tok);
+      // A study take waits for the player anyway: keep its progress (switching windows pauses it).
+      if (this.take?.mode === 'study' && !this.take.done && phase === 'answering') {
+        this.take.readyAt = performance.now(); this.phase = 'answering';
+        this.setPrompt('A tu ritmo: toca cada nota cuando la tengas clara · Enter termina');
+        return;
+      }
       if (this.take) return this.runTake(this.retake(this.take), tok);
       return this.next();
     }
@@ -2191,6 +2320,7 @@ async function recoverSound() {
 }
 async function boot() {
   await store.load();
+  await loadSongLibrary();
   window.oidoSetTheme?.(S().theme);
   let heartbeatActive = false;
   const heartbeat = async () => {

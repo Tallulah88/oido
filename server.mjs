@@ -12,6 +12,7 @@ import { normalizeProfile, candidates, dbToGain, GAIN_DB } from './public/js/aud
 import { validateIr } from './lib/wav.mjs';
 import { LiveHost, liveEvents } from './lib/live-host.mjs';
 import { applyPreset, presetCatalog, validPreset } from './lib/pianoteq-presets.mjs';
+import { validateSong } from './public/js/songs.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -30,6 +31,29 @@ const PT_AUDIO_STOPPED = 'La salida de audio de Pianoteq está detenida. Elige o
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
 fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
+// ───────────────────────────── local song library ─────────────────────────────
+// data/songs/*.json: the player's own transcriptions (not in the repository). Each file is checked with the same
+// validator the app uses, so a mistake is reported with its file name instead of breaking the exercise.
+const SONGS_DIR = path.join(DATA, 'songs');
+fs.mkdirSync(SONGS_DIR, { recursive: true });
+async function songLibrary() {
+  const songs = [], errors = [];
+  let files = [];
+  try { files = (await fs.promises.readdir(SONGS_DIR)).filter((f) => /\.json$/i.test(f)).sort((a, b) => a.localeCompare(b)); }
+  catch { return { songs, errors, dir: SONGS_DIR }; }
+  for (const file of files.slice(0, 300)) {
+    try {
+      const full = path.join(SONGS_DIR, file);
+      if ((await fs.promises.stat(full)).size > 512 * 1024) throw new Error('El archivo ocupa más de 512 KB');
+      let raw;
+      try { raw = JSON.parse((await fs.promises.readFile(full, 'utf8')).replace(/^\uFEFF/, '')); }
+      catch (e) { throw new Error(`JSON no válido: ${e.message}`); }
+      validateSong(raw);
+      songs.push({ file, song: raw });
+    } catch (e) { errors.push({ file, error: e.message }); }
+  }
+  return { songs, errors, dir: SONGS_DIR };
+}
 
 // ───────────────────────────── Pianoteq bridge ─────────────────────────────
 const agent = new http.Agent({ keepAlive: true, maxSockets: 4 });
@@ -523,6 +547,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/shutdown' && req.method === 'POST') { send(res, 200, { ok: true }); return shutdown(); }
+    if (url.pathname === '/api/songs') return send(res, 200, await songLibrary());
     if (url.pathname === '/api/ir') return await handleIr(req, res, url);
     if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'API desconocida' });
 

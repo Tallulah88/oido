@@ -13,6 +13,7 @@ export const DEFAULTS = {
   strictLatency: true, midiIn: '',
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
   readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80, readingMode: 'study', readingBpm: 60,
+  song: 0, songMode: 'study', songTempo: 100, songHand: 'both', songSection: 'all', songClick: true, songAccomp: true,
   pianoteqPreset: null, // {name, bank} chosen in Sonido for the standalone engine; null = the default SK-EX Warm
   latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
 };
@@ -26,7 +27,7 @@ function normalizeScore(v) {
     tempo: Number.isFinite(v.tempo) ? Math.round(bounded(v.tempo, 0, 400, 0)) : null, bpm: Math.round(bounded(v.bpm, 0, 400, 0)),
     mode: ['study', 'tempo', 'placement'].includes(v.mode) ? v.mode : 'tempo', pass: !!v.pass, delayed: !!v.delayed,
     stops: count(v.stops, 999), extras: count(v.extras, 999), missed: count(v.missed, 999), attacks: count(v.attacks, 999),
-    worstBar: Number.isInteger(v.worstBar) && v.worstBar >= 0 && v.worstBar < 64 ? v.worstBar : null };
+    worstBar: Number.isInteger(v.worstBar) && v.worstBar >= 0 && v.worstBar < 1000 ? v.worstBar : null };
 }
 
 /** Speaker gain a v6 file at its old 0.2 cap moves to: the old 0.25 sample ceiling clipped ff playing (see PHASE7). */
@@ -81,13 +82,16 @@ export function normalizeProgress(raw) {
     notation: ['es', 'en'], theme: ['system', 'light', 'dark'], keyMode: ['fixed', 'random'], contextMode: ['always', 'keychange'],
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
     readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'], readingMode: ['study', 'tempo'],
+    songMode: ['study', 'tempo'], songHand: ['right', 'left', 'both'], songTempo: [50, 60, 70, 80, 90, 100, 110, 125],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
-  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency']) {
+  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency', 'songClick', 'songAccomp']) {
     if (typeof s[k] !== 'boolean') s[k] = DEFAULTS[k];
   }
   s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';
+  s.song = Number.isInteger(s.song) && s.song >= 0 && s.song < 1e6 ? s.song : DEFAULTS.song;
+  s.songSection = typeof s.songSection === 'string' && /^(all|\d{1,2})$/.test(s.songSection) ? s.songSection : 'all';
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
   s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));
@@ -104,11 +108,14 @@ export function normalizeProgress(raw) {
   for (const [id, ex] of Object.entries(EXERCISES)) {
     const old = object(raw.exercises?.[id]) ? raw.exercises[id] : {};
     const st = emptyExerciseState();
+    // Songs from the local library may not be loaded yet: their ids are kept when the exercise says they are valid.
+    const known = (it) => ex.allItems.includes(it) || !!ex.validItem?.(it);
     st.level = Math.round(bounded(old.level, 0, ex.levels.length - 1, 0));
     st.maxLevel = Math.round(bounded(old.maxLevel, st.level, ex.levels.length - 1, st.level));
     st.total = count(old.total); st.correct = Math.min(st.total, count(old.correct));
-    st.introduced = Array.isArray(old.introduced) ? [...new Set(old.introduced.filter((it) => ex.allItems.includes(it)))] : [];
-    const repairItems = (items) => Object.fromEntries(ex.allItems.filter((it) => object(items?.[it])).map((it) => {
+    st.introduced = Array.isArray(old.introduced) ? [...new Set(old.introduced.filter(known))] : [];
+    const itemKeys = (items) => object(items) ? [...new Set([...ex.allItems, ...Object.keys(items).map(Number).filter((it) => Number.isInteger(it) && known(it))])] : [];
+    const repairItems = (items) => Object.fromEntries(itemKeys(items).filter((it) => object(items?.[it])).map((it) => {
       const v = items[it];
       return [it, {
         n: count(v.n), ok: Math.min(count(v.n), count(v.ok)),
@@ -131,10 +138,10 @@ export function normalizeProgress(raw) {
     };
     st.confusions = Object.fromEntries(Object.entries(object(old.confusions) ? old.confusions : {})
       .filter(([k, v]) => /^-?\d+>-?\d+$/.test(k) && Number.isInteger(v) && v > 0).slice(0, 512));
-    st.recent = Array.isArray(old.recent) ? old.recent.filter((r) => object(r) && ex.allItems.includes(r.item) && [0, 1].includes(r.ok))
+    st.recent = Array.isArray(old.recent) ? old.recent.filter((r) => object(r) && known(r.item) && [0, 1].includes(r.ok))
       .slice(-Math.min(200, Math.max(120, 5 * ex.allItems.length))).map((r) => ({ item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 ? r.rt : null, assisted: !!r.assisted,
         scope: scoped(r.scope, st.level), variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '' })) : [];
-    st.trials = Array.isArray(old.trials) ? old.trials.filter((r) => object(r) && ex.allItems.includes(r.item) &&
+    st.trials = Array.isArray(old.trials) ? old.trials.filter((r) => object(r) && known(r.item) &&
       [0, 1].includes(r.ok) && Number.isFinite(r.at) && r.at > 0).slice(-500).map((r) => ({
         item: r.item, ok: r.ok, rt: Number.isFinite(r.rt) && r.rt >= 0 && r.rt < 600000 ? r.rt : null, assisted: !!r.assisted,
         scope: scoped(r.scope, r.level), variant: typeof r.variant === 'string' ? r.variant.slice(0, 200) : '',
@@ -167,7 +174,7 @@ export function normalizeProgress(raw) {
         .filter(([scope, ctx]) => scope.startsWith(`${id}|`) && scope.length <= 200 && object(ctx))
         .sort(([, a], [, b]) => count(b.lastAt, 1e14) - count(a.lastAt, 1e14)).slice(0, CONTEXT_LIMIT)
         .map(([scope, ctx]) => [scope, { items: repairItems(ctx.items),
-          introduced: Array.isArray(ctx.introduced) ? [...new Set(ctx.introduced.filter((it) => ex.allItems.includes(it)))] : [],
+          introduced: Array.isArray(ctx.introduced) ? [...new Set(ctx.introduced.filter(known))] : [],
           lastAt: count(ctx.lastAt, 1e14) }]));
     } else restoreContexts(st, (scope) => scope.startsWith(`${id}|`) && /\|level:\d+$/.test(scope));
     exercises[id] = st;

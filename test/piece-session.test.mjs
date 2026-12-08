@@ -133,7 +133,8 @@ test('a bar extract after the first keeps its cross-references: written names an
   // Last attack omitted: reported with its written names, not a crash.
   const r = scorePerformance(b.perf, [[0, [41, 69]], [1, [67]], [2, [48, 65]]].flatMap(([bt, ms]) => ms.map((midi) => ({ t: 500 + bt * beat, midi }))), { bpm, barBeats: 4 });
   const fb = pieceFeedback(r, { compiled: b, bpm, wildcard: false });
-  assert.deepEqual(fb.problems.map((p) => p.text), ['compás 1, pulso 4: falta Mi4']);
+  // Bars are named as printed in the whole piece (the extract starts at bar 2), so the report never needs renumbering.
+  assert.deepEqual(fb.problems.map((p) => p.text), ['compás 2, pulso 4: falta Mi4']);
   const svg = pieceSVG(b, { statuses: statusMap(r) });
   assert.equal((svg.match(/ev-ok/g) ?? []).length, 5); // three right-hand notes and two left-hand notes marked ok
   assert.match(svg, /ev-missed/);

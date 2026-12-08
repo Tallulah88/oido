@@ -7,6 +7,7 @@
 import { pc, pcName, DEGREES, cadence, minorCadence, resolution, noteName, MAJOR } from './theory.js';
 import { reading, rhythm } from './musical.js';
 import { apply } from './apply.js';
+import { songs } from './songs.js';
 
 const ev = (t, notes, dur, vel = 1) => ({ t, notes: [].concat(notes), dur, vel });
 
@@ -448,7 +449,7 @@ export const progressions = {
   prompt: 'Toca el bajo de cada acorde, en orden (cualquier octava)',
 };
 
-export const EXERCISES = { functional, intervals, chords, progressions, melodies, reading, rhythm, apply, absolute };
+export const EXERCISES = { functional, intervals, chords, progressions, melodies, reading, rhythm, apply, songs, absolute };
 
 // Every item any level can ask (pieces add items that are not in the last level).
 for (const ex of Object.values(EXERCISES)) ex.allItems = [...new Set(ex.levels.flatMap((l) => l.items))].sort((a, b) => a - b);

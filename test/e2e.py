@@ -101,7 +101,7 @@ def run(url, headed=False):
         assert page.evaluate('window.cardsBeforeAudio')
         print('Input discovery:', page.inner_text('#pill-midi'), '| audio:', page.inner_text('#pill-sound'))
         page.screenshot(path=OUT / 'home.png')
-        assert page.locator('[data-start]').count() == 9
+        assert page.locator('[data-start]').count() == 10
         page.evaluate('oido.store.data.settings.rhythmBpm = 160')
         page.evaluate('document.querySelector("#home").scrollTop = 200')
         assert page.evaluate('document.querySelector("#home").scrollTop') > 0

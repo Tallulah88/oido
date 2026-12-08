@@ -47,11 +47,33 @@ La aplicación utiliza un perfil propio de Edge y un servidor local. El arranque
 | **Partitura y piano** | Ocho niveles: referencias, líneas/espacios, líneas adicionales y frases de tres notas; después **fragmentos originales de cuatro compases**, tonalidades con armadura, alteraciones y puntillos, **doble pentagrama** con ambas manos y ocho compases a dos manos. En las piezas eliges **estudio** (tempo libre, cada nota espera a la correcta) o **lectura a tempo** (claqueta de entrada, sin detenerse, corrección al final con **alturas, ritmo y continuidad por separado** y cada error localizado por compás y pulso). **La pregunta no reproduce la respuesta**; escuchar el modelo cuenta como ayuda. |
 | **Pulso y ritmo** | Del compás de 4/4 a **frases de varios compases** con subdivisiones, silencios, síncopas, ligaduras y semicorcheas. Imitar de oído o leer sin oír el modelo; tempo de 40–160/min. La corrección distingue tempo, ataques omitidos o añadidos y colocación, y propone una acción («repite el compás 2 contando “1 y 2 y”»). Se evalúan los ataques, **no las duraciones, el pedal ni la sincronización acústica**. |
 | **Aplicación musical** | Recorrido corto con piezas originales: oír un patrón, reconocerlo entre partituras parecidas, tocarlo despacio por manos y después integrarlo en una frase nueva a dos manos. Si te atascas, te propone la siguiente acción concreta. |
+| **Canciones** | Repertorio de canciones populares de dominio público en cuatro niveles (iniciación con la derecha, dos manos con bajos, acompañamiento con acordes, avanzado). **A mi ritmo**: la partitura espera indefinidamente a cada nota o acorde correcto; un error se marca pero no te hace perder el sitio. **Con ritmo**: claqueta de entrada y corrección al final (alturas, ritmo y continuidad), del 50 % al 125 % del tempo recomendado, con metrónomo opcional. Puedes practicar una mano mientras **suena la otra**, o una sección (las de la partitura o frases de 4–8 compases). Al terminar te propone el paso siguiente: practicar el compás que falló, bajar o subir el tempo, la siguiente sección o pasar a «con ritmo». Las canciones largas se desplazan solas siguiendo lo que tocas. |
 | **Nota absoluta** | Práctica opcional de memoria de notas sin referencia explícita. No equivale a demostrar ni garantiza adquirir oído absoluto. |
 
 **Elegir nivel.** Cada ficha de Inicio tiene su selector de nivel, con el recomendado marcado, y junto a él la modalidad y el tempo de ese ejercicio. Quien ya lee puede elegir directamente «Doble pentagrama» y empezar; cambiar el nivel de un ejercicio no altera los demás ni da por dominados los niveles omitidos. Volver a un nivel ya practicado conserva su evidencia. La **prueba de nivel** opcional (lectura y ritmo) toca una pieza por nivel avanzado a tempo libre y se detiene en la primera que no salga limpia; no puntúa ni modifica estadísticas, solo recomienda. **Retomar** vuelve al último ejercicio con su nivel y modalidad. Las introducciones siguen disponibles en «Aprender / recordar».
 
-En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nivel de piezas solo se supera con lecturas a tempo: cada lectura cuenta como superada con alturas ≥90 %, ritmo ≥85 %, sin detenciones y tempo ±12 %, y el nivel exige que lo sean al menos el 75 % de las últimas 8 piezas. Casi todas las piezas son nuevas; una por sesión repite otro día una ya tocada para medir la retención. La justificación de umbrales, repasos y alternancia, con los estudios en que se apoya y lo que queda por comprobar, está en [`docs/RESEARCH.md`](docs/RESEARCH.md); la validación de esta versión, en [`docs/PHASE8.md`](docs/PHASE8.md), y su revisión crítica, en [`docs/PHASE9.md`](docs/PHASE9.md) y [`docs/PHASE10.md`](docs/PHASE10.md). La recuperación del sonido al encender el piano se describe en [`docs/PHASE11.md`](docs/PHASE11.md); el ejercicio de progresiones y la frecuencia recuperable, en [`docs/PHASE12.md`](docs/PHASE12.md); el tema claro/oscuro, el nivel de inversiones y los fallos corregidos en la auditoría, en [`docs/PHASE13.md`](docs/PHASE13.md).
+En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nivel de piezas solo se supera con lecturas a tempo: cada lectura cuenta como superada con alturas ≥90 %, ritmo ≥85 %, sin detenciones y tempo ±12 %, y el nivel exige que lo sean al menos el 75 % de las últimas 8 piezas. Casi todas las piezas son nuevas; una por sesión repite otro día una ya tocada para medir la retención. La justificación de umbrales, repasos y alternancia, con los estudios en que se apoya y lo que queda por comprobar, está en [`docs/RESEARCH.md`](docs/RESEARCH.md); la validación de esta versión, en [`docs/PHASE8.md`](docs/PHASE8.md), y su revisión crítica, en [`docs/PHASE9.md`](docs/PHASE9.md) y [`docs/PHASE10.md`](docs/PHASE10.md). La recuperación del sonido al encender el piano se describe en [`docs/PHASE11.md`](docs/PHASE11.md); el ejercicio de progresiones y la frecuencia recuperable, en [`docs/PHASE12.md`](docs/PHASE12.md); el tema claro/oscuro, el nivel de inversiones y los fallos corregidos en la auditoría, en [`docs/PHASE13.md`](docs/PHASE13.md); las canciones, en [`docs/PHASE14.md`](docs/PHASE14.md).
+
+**Tus propias canciones.** Coloca archivos `.json` en `data\songs\` (junto a `progress.json`; esa carpeta no se sube a Git) y reinicia Oído: aparecen en la ficha de Canciones marcados como «biblioteca». Un archivo con errores no impide cargar los demás: la ficha lista cada archivo defectuoso con el compás o campo que falla. Así puedes transcribir arreglos con derechos (por ejemplo, de un libro o curso que tengas) para tu uso personal sin publicarlos. Formato:
+
+```json
+{
+  "title": "Noche de paz", "composer": "F. X. Gruber", "arranger": "Yo", "source": "Libro X",
+  "level": 2, "key": "C", "time": [3, 4], "bpm": 75, "pickup": 0,
+  "rh": "G4q./3 A4e/4 G4q | E4h. | …",
+  "lh": "C3q [E3 G3 C4]h | C3q [E3 G3 B3]h | …",
+  "chords": "C | Cmaj7 | … | C G7@3",
+  "sections": [{ "name": "Frase 1", "from": 1, "to": 4 }],
+  "notes": "Consejo que se muestra en la ficha."
+}
+```
+
+- Cada compás se separa con `|`. Una nota es `Nombre+octava` (`C4` es el Do central; `F#4`, `Bb3`) seguida de la duración `w h q e s` (redonda a semicorchea). Después, en este orden y opcionales: `.` puntillo, `~` ligadura a la siguiente, `/3` digitación (`/531` en un acorde) y `^` calderón (la app espera). `[C3 E3 G3]h` es un acorde y `rq` un silencio de negra.
+- `level` va de 0 (iniciación) a 3 (avanzado); `time` es `[pulsos, 4]`; `pickup` es la duración de la anacrusa en negras (sus compases se numeran desde 0, como en la partitura). `key` admite tonalidades mayores y menores como `G`, `F`, `Am`.
+- `chords` es opcional: un segmento por compás, `%` para uno vacío y `Sím@pulso` para colocar un cambio dentro del compás. `sections` usa los números de compás impresos; si no hay, se proponen frases de 4 u 8 compases.
+- Las alturas son las que suenan: si la partitura lleva `8va`, escríbelas una octava más arriba.
+
+Las canciones incluidas son arreglos propios y sencillos de melodías de dominio público; no se copian arreglos editados por terceros.
 
 **Tema.** Ajustes → Visualización → Tema: «Como el sistema» (por defecto, sigue el modo claro u oscuro de Windows y cambia en vivo), «Claro» u «Oscuro». La partitura y el teclado conservan sus colores en ambos.
 
@@ -175,6 +197,8 @@ python test\e2e.py
 ```powershell
 # Piezas, niveles, prueba de nivel, aplicación musical, Progreso, accesibilidad y memoria.
 python test\e2e_pieces.py
+# Canciones: biblioteca local, a mi ritmo, con ritmo y anacrusa, una mano con la otra sonando, secciones, pausa y desplazamiento.
+python test\e2e_songs.py
 # Recuperación del motor en vivo al apagar y encender el piano (protocolo simulado, sin sonido).
 python test\e2e_recovery.py
 # Catálogo, licencia, cambio rápido y recuperación de presets con Pianoteq real (instancia privada).
