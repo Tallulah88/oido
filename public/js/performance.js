@@ -2,6 +2,7 @@
 // Only relative timing is graded: a constant output/input latency shifts every onset equally and cancels out.
 
 export const CHORD_MS = 90;
+export const TEMPO_RANGE = Object.freeze([0.88, 1.12]);
 
 /** Group simultaneous key presses (a chord is never perfectly together on a real keyboard). */
 export function groupOnsets(notes, gap = CHORD_MS) {
@@ -97,7 +98,7 @@ export function toleranceBeats(perf, spb) {
  * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats (or barStarts, when the metre
  * changes) for locating extras.
  */
-export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = [0.88, 1.12], pickup = 0, barStarts = null, shortExcerpt = false, pace, expression = [], boundedHolds = false, guided = false } = {}) {
+export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = TEMPO_RANGE, pickup = 0, barStarts = null, shortExcerpt = false, pace, expression = [], boundedHolds = false, guided = false } = {}) {
   const E = perf.map((e) => ({ ...e, beat: pace ? pace.toPaced(e.beat) : e.beat, notes: wildcard ? [0] : e.notes }));
   const bounds = expressionBounds(E, expression);
   // holds[i]: fermatas passed before attack i (prefix count), so "a fermata lies between i2 and i" is one comparison.

@@ -34,6 +34,7 @@ TEMPO = {'title': 'Cambio de tempo', 'level': 1, 'bpm': 120, 'rh': 'C4q D4q E4q 
 EXPRESSION = {'title': 'Frase expresiva', 'level': 1, 'bpm': 120,
               'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q | D5q E5q F5q G5q',
               'expression': [{'kind': 'rit', 'from': 2, 'to': 3}]}
+SLOW = {'title': 'Toma sin guia', 'level': 1, 'bpm': 240, 'rh': ' | '.join(['C4q D4q E4q F4q'] * 8)}
 
 
 def song_ids(page):
@@ -148,6 +149,20 @@ def run(url, headed=False):
             press(page, attack['notes'], 25)
         r = report(page)
         assert r['title'].startswith('✓') and '100 %Ritmo' in r['kpis'], r
+        home(page)
+
+        choose_song(page, next(o['id'] for o in ids if 'Toma sin guia' in o['text']))
+        start(page)
+        t = take(page)
+        assert t['bpm'] == 240 and len(t['perf']) == 32
+        offsets = [i * 0.2775 for i in range(32)]
+        started = time.perf_counter()
+        for attack, offset in zip(t['perf'], offsets, strict=True):
+            time.sleep(max(0, started + offset - time.perf_counter()))
+            assert phase(page) == 'answering', 'the input must stay open through the slightly slower last attack'
+            press(page, attack['notes'], 25)
+        page.keyboard.press('Enter')
+        assert report(page)['title'].startswith('✓'), report(page)
         home(page)
         page.check('#card-songs [data-practice-setting="songClick"]')
 
@@ -269,6 +284,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'silencio.json').write_text(json.dumps(REST, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'tempo.json').write_text(json.dumps(TEMPO, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'toma-sin-guia.json').write_text(json.dumps(SLOW, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')
         extra = []
         if not fixtures.private_assets_present():

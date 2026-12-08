@@ -329,3 +329,14 @@ test('a take drifting from the audible guide is not perfect even when its own pu
   assert.equal(results[1].tempoOk, true);
   assert.ok(results[1].rhythmScore < 0.85);
 });
+
+test('an unguided song does not time out before a slightly slower but valid reading can finish', () => {
+  const song = validateSong({ ...tiny, bpm: 60, rh: Array(8).fill('C4q D4q E4q F4q').join(' | '), lh: '' });
+  const { compiled: c } = songMaterial(song, settings());
+  const guided = songTiming(c, true), free = songTiming(c, false);
+  const performed = Array.from({ length: 32 }, (_, i) => ({ midi: [60, 62, 64, 65][i % 4], t: i * 1110 }));
+  assert.equal(scorePerformance(c.perf, performed, { bpm: 60, shortExcerpt: true, boundedHolds: true, ...free }).pass, true);
+  const last = performed.at(-1).t / 1000;
+  assert.ok(last > guided.endBeat + 1.5);
+  assert.ok(last < free.endBeat);
+});

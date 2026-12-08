@@ -84,7 +84,7 @@ Las canciones incluidas son arreglos propios y sencillos de melodías de dominio
 
 Al empezar una sección aislada se vuelven a atacar las notas ligadas desde el compás anterior: no venías tocándolas. En la canción completa las ligaduras se conservan. En **Con ritmo** se corrigen los ataques y sus intervalos, no cuánto dura cada tecla, el pedal ni la latencia de la primera nota respecto a la claqueta. Con un único ataque no se muestra puntuación de ritmo. El formato JSON no importa PDF o MIDI ni reproduce dinámicas ni curvas expresivas. Los márgenes de práctica permiten variantes temporales, pero no califican la calidad del fraseo.
 
-Con una guía sonora activa, la puntuación de ritmo mide si tus ataques se van separando del pulso de referencia. El tempo mostrado sigue siendo el que tocaste: una ejecución regular, pero más lenta que la guía, no aparece como sincronizada. Sin guía, el análisis del ritmo utiliza tu pulso estimado y muestra por separado si tu tempo se apartó del pedido.
+Con una guía sonora activa, la puntuación de ritmo mide si tus ataques se van separando del pulso de referencia. El tempo mostrado sigue siendo el que tocaste: una ejecución regular, pero más lenta que la guía, no aparece como sincronizada. Sin guía, el análisis del ritmo utiliza tu pulso estimado y muestra por separado si tu tempo se apartó del pedido. El cierre automático deja tiempo a una lectura válida ligeramente más lenta; pulsa **Enter** cuando termines si no quieres esperar.
 
 **Tema.** Ajustes → Visualización → Tema: «Como el sistema» (por defecto, sigue el modo claro u oscuro de Windows y cambia en vivo), «Claro» u «Oscuro». La partitura y el teclado conservan sus colores en ambos.
 

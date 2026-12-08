@@ -2,6 +2,7 @@
 // No DOM. The scorer lives in performance.js and the notation in score.js.
 import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
 import { noteName } from './theory.js';
+import { TEMPO_RANGE } from './performance.js';
 
 const click = (t, accent) => ({ t, notes: [accent ? 88 : 84], dur: 0.08, vel: accent ? 0.5 : 0.4 });
 
@@ -34,8 +35,11 @@ export function songTiming(c, guided) {
     }
     return writtenBeat(c, target - extra);
   } : (beat) => writtenBeat(c, beat);
-  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression,
-    allowance: guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0) };
+  const referenceEnd = heldBeat(c, c.totalBeats);
+  const extra = guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0);
+  // Don't close the input before a performance the evaluator can accept has reached the written end.
+  const endBeat = guided ? referenceEnd : (referenceEnd + extra) / TEMPO_RANGE[0];
+  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression, endBeat };
 }
 
 /**
