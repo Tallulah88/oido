@@ -61,7 +61,7 @@ El formato está documentado en el README («Tus propias canciones»).
 
 - Las melodías y digitaciones de los arreglos propios están escritas de memoria y revisadas a mano; puede haber alguna digitación discutible.
 - Se puntúan ataques y alturas, no duraciones, dinámica ni pedal (igual que en la lectura).
-- No hay ralentizaciones escritas (*rall.*): a tempo se mantiene el pulso; usa el modo a mi ritmo o un tempo menor para esos pasajes.
+- En esta fase no se codificaron ralentizaciones escritas (*rall.*). El formato actual admite cambios metronómicos y pasajes expresivos explícitos (véase el README); eso no implica que las ediciones de esta fase los tengan anotados.
 
 ## 7. Ampliación: seis piezas de MuseScore (biblioteca local)
 
@@ -84,8 +84,8 @@ Seis arreglos de piano descargados de MuseScore (PDF + MIDI) se transcribieron a
 
 ### Cómo se verificaron
 
-- **Contra el MIDI exportado de la misma partitura:** cada transcripción se comparó nota a nota (altura y pulso) y no queda ninguna diferencia. Los calderones que el MIDI alarga con compases extra se descontaron.
-- **Contra el PDF, donde manda:** cuando el MIDI pierde notas de un acorde, gana lo escrito, al igual que en la ortografía de las alteraciones. Además se compararon visualmente las partituras dibujadas con el PDF.
+- **Contra el MIDI exportado de la misma partitura:** se compararon alturas y pulsos, descontando los compases extra de los calderones. Una auditoría posterior de las copias instaladas encontró discrepancias al volver a comparar los ataques: no debe tomarse el resultado inicial como garantía de igualdad.
+- **Contra el PDF, donde manda:** la revisión original dio prioridad a lo escrito cuando difería del MIDI. Una auditoría posterior con reconocimiento óptico local aportó una segunda referencia de alturas y posiciones, no una certificación de toda la notación. En *Amica Carae Meae* coinciden los ataques del piano al excluir el violín y descontar un compás sin ataques del MIDI. Eso no resuelve todas las diferencias de *Inevitabilis*, ni el desacuerdo entre el lector óptico y el MIDI en *Quamobrem*. No sustituir la partitura por ninguna de estas referencias automáticas sin comprobar los compases discrepantes.
 - **En Edge real con MIDI simulado:** cada pieza se tocó completa a mi ritmo, y tres de ellas (*Wet Hands*, *Quamobrem* y *Amica*) también con ritmo al 100 %. Todas resultaron superadas, sin errores de consola.
 
 ### Omisiones
