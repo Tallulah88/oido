@@ -216,6 +216,7 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
   const onTime = (i) => localTiming.has(i) ? localTiming.get(i) === 0 : Math.abs(events[i].dev) <= timingTolerance(i);
   for (const [i, j] of pairs) {
     const ev = events[i], exp = E[i].notes, got = P[j].raw;
+    ev.attackTime = P[j].t;
     ev.played = got;
     const pitchGood = wildcard || (setDiff(exp, got).length === 0 && setDiff(got, exp).length === 0);
     const partial = !pitchGood && !wildcard && setDiff(exp, got).length < exp.length;

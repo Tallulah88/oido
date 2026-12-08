@@ -1366,7 +1366,7 @@ const trainer = {
     clearTimeout(this.silenceTimer);
     this.phase = 'playing';
     if (src.hideScore) { $('#p-score').classList.remove('hidden'); $('#p-score').innerHTML = pieceSVG(src.compiled, { width: 920, maxBars: 4, sys: S().notation }); }
-    this.setPrompt('Escucha el modelo…');
+    this.setPrompt(src.compiled.tempoDirections?.length ? 'Escucha un ejemplo de fraseo…' : 'Escucha el modelo…');
     const songModel = q.song && (src.model ?? q.material.model);
     const script = pieceQuestionScript({ ...src, mode: 'tempo', ...(songModel ? { compiled: songModel, accomp: null } : {}) },
       { model: true, subdivide: !!src.subdivide });

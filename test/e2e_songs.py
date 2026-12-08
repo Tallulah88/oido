@@ -192,7 +192,7 @@ def run(url, headed=False):
         page.evaluate('oido.midi.simulate("pedal", { cc: 66, down: true })')
         r = report(page)
         page.evaluate('oido.midi.simulate("pedal", { cc: 66, down: false })')
-        assert r['title'] == 'Revisión de la toma' and any('Pulso de referencia' in k for k in r['kpis']), r
+        assert r['title'] == 'Revisión de la toma' and 'subdivisión' in page.locator('#p-report').text_content().lower(), r
         assert page.evaluate('oido.trainer.session.n') == count, 'a qualitative review must not count as a failed take'
         home(page)
         page.check('#card-songs [data-practice-setting="songClick"]')

@@ -67,6 +67,25 @@ export function pieceClicks(c, bpm) {
   return out;
 }
 
+// The listening example interprets directions; its clock never grades or accompanies a take.
+function listeningClock(c, secondsPerBeat) {
+  const changes = { pocoAdagio: 0.15, pocoAllegro: -0.12, accel: -0.16, rit: 0.16, moltoRit: 0.28 };
+  const directions = c.tempoDirections ?? [];
+  const spans = directions.flatMap(({ bar, kind }, i) => {
+    if (!Object.hasOwn(changes, kind)) return [];
+    const endBar = Math.min(directions[i + 1]?.bar ?? Infinity,
+      c.tempo?.changes.find((m) => m.bar > bar)?.bar ?? Infinity);
+    if (!Number.isFinite(endBar)) return [];
+    return [{ start: heldBeat(c, Math.max(0, c.barStarts[bar])) * secondsPerBeat,
+      end: heldBeat(c, c.barStarts[endBar]) * secondsPerBeat, change: changes[kind],
+      ramp: kind === 'accel' || kind === 'rit' || kind === 'moltoRit' }];
+  });
+  return (t) => t + spans.reduce((extra, { start, end, change, ramp }) => {
+    const len = end - start, elapsed = Math.max(0, Math.min(len, t - start));
+    return extra + change * (ramp ? elapsed ** 2 / (2 * len) : elapsed);
+  }, 0);
+}
+
 /**
  * What sounds before the player answers. Study: nothing. Reading at tempo: one bar of count-in, and the answer window
  * opens just before the downbeat (an early entry is valid). Ear-mode rhythm: count-in, model, and the player enters
@@ -84,14 +103,16 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   if (!model && q.click) along.push(...pieceClicks(c, q.bpm));
   // The model plays the accompaniment too, so «Escuchar» sounds like the whole song.
   if (q.accomp) along.push(...pieceScript(q.accomp, q.bpm, { velocity: model ? 0.6 : 0.5 }));
-  const end = offset + heldBeat(c, c.totalBeats) * beat;
-  const shifted = along.map((e) => ({ ...e, t: e.t + offset }));
+  const clock = model && q.song ? listeningClock(c, beat) : (t) => t;
+  const shift = ({ t, dur, ...event }) => ({ ...event, t: offset + clock(t), dur: clock(t + dur) - clock(t) });
+  const end = offset + clock(heldBeat(c, c.totalBeats) * beat);
+  const shifted = along.map(shift);
   if (!audible) {
     const responseAt = Math.min(lead.at(-1).t + 0.12, offset - beat * 0.08);
     return { events: [...lead, ...shifted], endAt: along.length ? end : offset, responseAt, continues: along.length > 0,
       entryAt: offset, scoreEndAt: end };
   }
-  const notes = pieceScript(c, q.bpm).map((e) => ({ ...e, t: e.t + offset, notes: q.wildcard ? [60] : e.notes }));
+  const notes = pieceScript(c, q.bpm).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
   return { events: [...lead, ...notes, ...shifted], endAt: end, responseAt: end };
 }
 
@@ -158,7 +179,11 @@ export function statusMap(result) {
 }
 
 export function beatLabel(inBar) {
-  const beat = Math.floor(inBar + 1e-9), frac = Math.round((inBar - beat) * 4);
+  const beat = Math.floor(inBar + 1e-9), part = inBar - beat;
+  for (const third of [1, 2]) {
+    if (Math.abs(part - third / 3) < 0.002) return `pulso ${beat + 1} (${third + 1}.ª parte del tresillo)`;
+  }
+  const frac = Math.round(part * 4);
   return `pulso ${beat + 1}${frac === 2 ? ' y' : frac === 1 ? ' (1.ª semicorchea)' : frac === 3 ? ' (última semicorchea)' : ''}`;
 }
 const where = (c, bar, inBar) => `compás ${barNo(c, bar)}, ${beatLabel(inBar)}`;
@@ -171,6 +196,26 @@ export function expectedNames(compiled, perfEvent, sys = 'es') {
   return notes.length ? notes.sort((a, b) => a.midi - b.midi).map((n) => `${spelled(n, sys)}${n.octave}`) : perfEvent.notes.map((m) => noteName(m, sys, true));
 }
 
+function subdivisionReview(events, compiled) {
+  let checked = 0;
+  const problems = [];
+  for (let i = 1; i < events.length - 1; i++) {
+    const a = events[i - 1], b = events[i], c = events[i + 1];
+    // Compare a subdivision against two played anchors, not against a tempo chosen for the whole take.
+    if (a.bar !== b.bar || c.bar !== b.bar || ![a, b, c].every((e) => ['ok', 'early', 'late'].includes(e.status))) continue;
+    const span = c.inBar - a.inBar, elapsed = c.attackTime - a.attackTime;
+    if (span <= 0 || span > 1 + 1e-9 || elapsed <= 0) continue;
+    if (compiled.holds?.some((h) => h.beat < c.beat && h.end > a.beat)
+      || compiled.tempo?.changes.some((m) => m.beat > a.beat && m.beat < c.beat)) continue;
+    const left = b.inBar - a.inBar, ratio = left / span;
+    const error = b.attackTime - a.attackTime - ratio * elapsed;
+    const limit = Math.max(45, 0.45 * Math.min(ratio, 1 - ratio) * elapsed);
+    checked++;
+    if (Math.abs(error) > limit) problems.push({ ...b, early: error < 0 });
+  }
+  return { checked, problems };
+}
+
 /**
  * Turn a scored performance into: three separate scores, up to four located problems (each one only once: an isolated
  * error never makes the rest of the bar wrong, because the scorer aligns instead of comparing positions), and one
@@ -178,6 +223,7 @@ export function expectedNames(compiled, perfEvent, sys = 'es') {
  */
 export function pieceFeedback(result, q, sys = 'es') {
   const c = q.compiled, bars = c.bars, advisory = !!q.timing?.advisory;
+  const subdivision = advisory ? subdivisionReview(result.events, c) : null;
   const problems = [];
   for (const e of result.events) {
     const p = c.perf[e.i];
@@ -185,25 +231,29 @@ export function pieceFeedback(result, q, sys = 'es') {
       text: `${where(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : expectedNames(c, p, sys).join('-')}` });
     else if (e.status === 'wrong' || e.status === 'partial') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'pitch',
       text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; está escrito ${expectedNames(c, p, sys).join('-')}` });
-    else if (e.status === 'late' || e.status === 'early') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
-      text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'}${advisory ? ' respecto al pulso de referencia' : ` (${Math.abs(e.dev).toFixed(2)} pulsos)`}` });
+    else if (!advisory && (e.status === 'late' || e.status === 'early')) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
+      text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'} (${Math.abs(e.dev).toFixed(2)} pulsos)` });
   }
+  for (const e of subdivision?.problems ?? []) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
+    text: `${where(c, e.bar, e.inBar)}: subdivisión ${e.early ? 'adelantada' : 'retrasada'} entre los ataques vecinos` });
   for (const x of result.extras) problems.push({ bar: x.bar ?? 0, inBar: ((x.beat ?? 1) - 1), kind: 'extra',
     text: x.bar === null ? 'ataques sin relación con la partitura' : `${where(c, x.bar, x.beat - 1)}: ${q.wildcard ? 'ataque de más' : `tecla de más (${x.notes.map((m) => noteName(m, sys, true)).join('-')})`}` });
   problems.sort((a, b) => a.bar - b.bar || a.inBar - b.inBar);
   const counts = problems.reduce((m, p) => ({ ...m, [p.kind]: (m[p.kind] ?? 0) + 1 }), {});
   const scores = [
     ...(q.wildcard ? [] : [{ id: 'pitch', label: 'Alturas', value: result.pitchScore }]),
-    { id: 'rhythm', label: advisory ? 'Pulso de referencia' : 'Ritmo', value: result.rhythmScore },
-    { id: 'continuity', label: advisory ? 'Continuidad estimada' : 'Continuidad', value: result.continuity },
+    ...(advisory ? [] : [{ id: 'rhythm', label: 'Ritmo', value: result.rhythmScore },
+      { id: 'continuity', label: 'Continuidad', value: result.continuity }]),
   ];
   const played = result.bpmPlayed ? Math.round(result.bpmPlayed) : null;
-  const tempo = advisory ? 'El pulso y la continuidad son orientativos: no juzgan el rubato ni la calidad de tu interpretación.'
+  const tempo = advisory ? subdivision.checked
+    ? `Subdivisión: ${subdivision.checked - subdivision.problems.length} de ${subdivision.checked} ataques comparables encajaron entre sus vecinos. Esta revisión no juzga el fraseo.`
+    : 'No hubo suficientes ataques comparables dentro de un pulso para revisar la subdivisión. Esta revisión no juzga el fraseo.'
     : q.timing?.guided && qualitativeTempo(c)
       ? 'El ritmo se compara con la guía elegida, no con una única interpretación de las indicaciones.'
     : played === null ? (result.expressiveGaps ? 'Sin tempo medio medido: pasaje expresivo' : 'tempo sin medir (muy pocos ataques)')
     : `${played} pulsos/min${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
-  const focusBar = advisory ? problems.find((p) => p.kind !== 'timing')?.bar ?? null
+  const focusBar = advisory ? (problems.find((p) => p.kind !== 'timing') ?? problems[0])?.bar ?? null
     : result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
   let action, kind;
   const nothing = !result.events.some((e) => e.status !== 'missed');
@@ -211,7 +261,9 @@ export function pieceFeedback(result, q, sys = 'es') {
   else if (advisory) {
     kind = focusBar === null ? 'listen' : 'bar';
     action = focusBar === null ? 'Lee las indicaciones de tempo y vuelve a tocar la frase buscando un pulso reconocible entre ellas.'
-      : `Revisa las notas del compás ${barNo(c, focusBar)} a tu ritmo y vuelve a tocar la frase.`;
+      : problems.some((p) => p.kind !== 'timing')
+        ? `Revisa las notas del compás ${barNo(c, focusBar)} a tu ritmo y vuelve a tocar la frase.`
+        : `Prueba el compás ${barNo(c, focusBar)} contando su subdivisión y vuelve a incorporarlo a la frase.`;
     problems.sort((a, b) => Number(a.kind === 'timing') - Number(b.kind === 'timing'));
   }
   else if (result.stops) {

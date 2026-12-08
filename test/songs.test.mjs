@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
 import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
-import { pieceQuestionScript, pieceClicks, songTiming, pieceFeedback } from '../public/js/piece-session.js';
+import { pieceQuestionScript, pieceClicks, songTiming, pieceFeedback, beatLabel } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
 
@@ -398,7 +398,37 @@ test('unguided qualitative feedback distinguishes a wrong note from a pulse comp
   assert.equal(fb.advisory, true);
   assert.equal(fb.focusBar, 1);
   assert.equal(fb.shown[0].kind, 'pitch');
-  assert.match(fb.problems.find((p) => p.kind === 'timing').text, /respecto al pulso de referencia/);
+  assert.match(fb.tempo, /No hubo suficientes ataques comparables/);
+  assert.ok(fb.problems.every((p) => p.kind !== 'timing'));
+});
+
+test('subdivision feedback ignores a phrase-level tempo change but finds a displaced offbeat', () => {
+  const c = songMaterial(validateSong({ ...tiny, bpm: 60, lh: '',
+    rh: 'C4e D4e E4e F4e G4h | A4e B4e C5e D5e E5h',
+    tempoDirections: [{ bar: 1, kind: 'rubato' }, { bar: 2, kind: 'aTempo' }] }), settings()).compiled;
+  const timing = songTiming(c, false);
+  const played = c.perf.map((e, i) => ({ midi: e.notes[0], t: e.bar === 0 ? e.beat * 1500 : 6000 + e.inBar * 1000 + (i === 6 ? 280 : 0) }));
+  const result = scorePerformance(c.perf, played, { bpm: 60, shortExcerpt: true, ...timing });
+  const fb = pieceFeedback(result, { compiled: c, bpm: 60, timing });
+  assert.ok(fb.problems.some((p) => p.kind === 'timing' && p.bar === 1 && p.inBar === 0.5), fb.tempo);
+  assert.ok(fb.problems.every((p) => p.bar !== 0));
+});
+
+test('timing feedback locates thirds of a beat as triplets rather than sixteenths', () => {
+  assert.equal(beatLabel(1 + 1/3), 'pulso 2 (2.ª parte del tresillo)');
+  assert.equal(beatLabel(1 + 2/3), 'pulso 2 (3.ª parte del tresillo)');
+  assert.equal(beatLabel(1.25), 'pulso 2 (1.ª semicorchea)');
+});
+
+test('only the listening example changes pace for a bounded direction and returns to tempo', () => {
+  const c = songMaterial(validateSong({ ...tiny, rh: phrase, lh: '', bpm: 60,
+    tempoDirections: [{ bar: 1, kind: 'accel' }, { bar: 2, kind: 'moltoRit' }, { bar: 3, kind: 'aTempo' }] }), settings()).compiled;
+  const q = { compiled: c, bpm: 60, mode: 'tempo', song: true, visualOnly: true, click: true };
+  const model = pieceQuestionScript(q, { model: true }).events.slice(4);
+  const delta = (i) => model[i + 1].t - model[i].t;
+  assert.ok(delta(2) < delta(1) && delta(6) > delta(5));
+  assert.ok(Math.abs(delta(9) - 1) < 1e-9);
+  assert.deepEqual(pieceQuestionScript(q).events.slice(4).map((e) => e.t), c.perf.map((e) => e.beat + 4));
 });
 
 test('an unguided song does not time out before a slightly slower but valid reading can finish', () => {
