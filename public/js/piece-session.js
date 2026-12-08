@@ -19,9 +19,14 @@ export function countIn(barBeats, bpm, { subdivide = false, at = 0, beats = barB
 /** Beats of count-in before the first attack: a whole bar, plus the start of the pickup bar when there is one. */
 export const leadBeats = (c) => barLen(c, 0) + (c.pickup ? barLen(c, 0) - c.pickup : 0);
 
+const openingRubato = (c) => /\brubato\b/i.test(c.openingTempoText ?? '');
+const qualitativeTempo = (c) => !!c.tempoDirections?.length || !!c.uncertainTempoAtStart || openingRubato(c);
+
 export function songTiming(c, guided) {
   const expression = guided ? [] : expressionWindows(c, { includeFermatas: true });
-  const steady = !c.expression?.length && !c.holds?.length && !/\brubato\b/i.test(c.openingTempoText ?? '');
+  const qualitative = qualitativeTempo(c);
+  const advisory = !guided && qualitative;
+  const steady = !c.expression?.length && !c.holds?.length && !qualitative;
   const toPaced = guided && c.holds?.length ? (beat) => heldBeat(c, beat) : (beat) => pacedBeat(c, beat);
   const toWritten = guided && c.holds?.length ? (target) => {
     let extra = 0;
@@ -39,10 +44,10 @@ export function songTiming(c, guided) {
   const extra = guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0);
   // Don't close the input before a performance the evaluator can accept has reached the written end.
   const endBeat = guided ? referenceEnd : (referenceEnd + extra) / TEMPO_RANGE[0];
-  // The release of an internal fermata can be longer than any automatic deadline.
+  // Neither an internal fermata nor a qualitative instruction supplies a reliable deadline.
   const lastAttack = c.perf.at(-1)?.beat ?? 0;
-  const manualFinish = !guided && (c.holds ?? []).some((h) => h.end <= lastAttack + 1e-9);
-  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression, endBeat, manualFinish };
+  const manualFinish = advisory || (!guided && (c.holds ?? []).some((h) => h.end <= lastAttack + 1e-9));
+  return { guided: !!guided, followClock: guided || steady, pace: { toPaced, toWritten }, expression, endBeat, manualFinish, advisory };
 }
 
 /**
@@ -120,7 +125,12 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     .filter((m) => inRange(m) && m.beat > base + 1e-9)
     .map((m) => ({ ...m, bar: m.bar - from, beat: m.beat - base })));
   const slice = (arr) => arr?.slice(from, to + 1);
-  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression,
+  const tempoDirections = compiled.tempoDirections?.filter(inRange).map((m) => ({ ...m, bar: m.bar - from }));
+  const preceding = compiled.tempoDirections?.findLast((m) => m.bar < from);
+  // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
+  const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
+    : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
+  return { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, uncertainTempoAtStart,
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from],
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
@@ -167,7 +177,7 @@ export function expectedNames(compiled, perfEvent, sys = 'es') {
  * concrete next action aimed at the worst bar.
  */
 export function pieceFeedback(result, q, sys = 'es') {
-  const c = q.compiled, bars = c.bars;
+  const c = q.compiled, bars = c.bars, advisory = !!q.timing?.advisory;
   const problems = [];
   for (const e of result.events) {
     const p = c.perf[e.i];
@@ -176,7 +186,7 @@ export function pieceFeedback(result, q, sys = 'es') {
     else if (e.status === 'wrong' || e.status === 'partial') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'pitch',
       text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; está escrito ${expectedNames(c, p, sys).join('-')}` });
     else if (e.status === 'late' || e.status === 'early') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
-      text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'} (${Math.abs(e.dev).toFixed(2)} pulsos)` });
+      text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'}${advisory ? ' respecto al pulso de referencia' : ` (${Math.abs(e.dev).toFixed(2)} pulsos)`}` });
   }
   for (const x of result.extras) problems.push({ bar: x.bar ?? 0, inBar: ((x.beat ?? 1) - 1), kind: 'extra',
     text: x.bar === null ? 'ataques sin relación con la partitura' : `${where(c, x.bar, x.beat - 1)}: ${q.wildcard ? 'ataque de más' : `tecla de más (${x.notes.map((m) => noteName(m, sys, true)).join('-')})`}` });
@@ -184,16 +194,26 @@ export function pieceFeedback(result, q, sys = 'es') {
   const counts = problems.reduce((m, p) => ({ ...m, [p.kind]: (m[p.kind] ?? 0) + 1 }), {});
   const scores = [
     ...(q.wildcard ? [] : [{ id: 'pitch', label: 'Alturas', value: result.pitchScore }]),
-    { id: 'rhythm', label: 'Ritmo', value: result.rhythmScore },
-    { id: 'continuity', label: 'Continuidad', value: result.continuity },
+    { id: 'rhythm', label: advisory ? 'Pulso de referencia' : 'Ritmo', value: result.rhythmScore },
+    { id: 'continuity', label: advisory ? 'Continuidad estimada' : 'Continuidad', value: result.continuity },
   ];
   const played = result.bpmPlayed ? Math.round(result.bpmPlayed) : null;
-  const tempo = played === null ? (result.expressiveGaps ? 'Sin tempo medio medido: pasaje expresivo' : 'tempo sin medir (muy pocos ataques)')
+  const tempo = advisory ? 'El pulso y la continuidad son orientativos: no juzgan el rubato ni la calidad de tu interpretación.'
+    : q.timing?.guided && qualitativeTempo(c)
+      ? 'El ritmo se compara con la guía elegida, no con una única interpretación de las indicaciones.'
+    : played === null ? (result.expressiveGaps ? 'Sin tempo medio medido: pasaje expresivo' : 'tempo sin medir (muy pocos ataques)')
     : `${played} pulsos/min${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
-  const focusBar = result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
+  const focusBar = advisory ? problems.find((p) => p.kind !== 'timing')?.bar ?? null
+    : result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
   let action, kind;
   const nothing = !result.events.some((e) => e.status !== 'missed');
   if (nothing) { kind = 'listen'; action = 'No se reconocieron ataques. Escucha la entrada y empieza donde suene la primera nota del modelo.'; }
+  else if (advisory) {
+    kind = focusBar === null ? 'listen' : 'bar';
+    action = focusBar === null ? 'Lee las indicaciones de tempo y vuelve a tocar la frase buscando un pulso reconocible entre ellas.'
+      : `Revisa las notas del compás ${barNo(c, focusBar)} a tu ritmo y vuelve a tocar la frase.`;
+    problems.sort((a, b) => Number(a.kind === 'timing') - Number(b.kind === 'timing'));
+  }
   else if (result.stops) {
     kind = 'slower';
     action = result.longFermatas
@@ -209,7 +229,7 @@ export function pieceFeedback(result, q, sys = 'es') {
     kind = 'bar';
     action = `Practica el compás ${barNo(c, focusBar)} a tempo libre${c.fifths ? ` (armadura de ${keyName(c.key)})` : ''} y vuelve a tocar la frase entera.`;
   } else { kind = 'next'; action = result.pass ? 'Sigue con una pieza nueva.' : 'Repite la frase entera una vez más.'; }
-  return { scores, tempo, problems, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action, kind, focusBar, counts };
+  return { scores, tempo, problems, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action, kind, focusBar, counts, advisory };
 }
 
 /** Study (free tempo): first-try accuracy and the bars that needed more than one try. */

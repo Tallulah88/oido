@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
 import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
-import { pieceQuestionScript, pieceClicks, songTiming } from '../public/js/piece-session.js';
+import { pieceQuestionScript, pieceClicks, songTiming, pieceFeedback } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
 
@@ -342,7 +342,7 @@ test('an opening tempo direction is engraved but does not invent a span or trans
   assert.deepEqual(expressionWindows(whole), []);
   assert.equal(songTiming(whole, false).followClock, false);
   assert.equal(songTiming(whole, true).followClock, true);
-  assert.equal(songTiming(end, false).followClock, true);
+  assert.equal(songTiming(end, false).followClock, false);
 });
 
 test('a take drifting from the audible guide is not perfect even when its own pulse is steady', () => {
@@ -356,6 +356,49 @@ test('a take drifting from the audible guide is not perfect even when its own pu
   assert.equal(results[1].pitchScore, 1);
   assert.equal(results[1].tempoOk, true);
   assert.ok(results[1].rhythmScore < 0.85);
+});
+
+test('qualitative tempo directions keep printed bars through excerpts without creating a numeric tempo map', () => {
+  const song = validateSong({ ...tiny, rh: phrase, lh: '', bpm: 60,
+    tempoDirections: [{ bar: 2, kind: 'moltoRit' }, { bar: 3, kind: 'aTempo' }],
+    sections: [{ name: 'Final', from: 2, to: 3 }] });
+  const c = songMaterial(song, settings({ songSection: '0', songHand: 'right' })).compiled;
+  assert.match(pieceSVG(c), /data-direction-bar="2"[^>]*>molto rit\./);
+  assert.match(pieceSVG(c), /data-direction-bar="3"[^>]*>A tempo/);
+  assert.doesNotMatch(pieceSVG(c), /expression-span/);
+  for (const guided of [false, true]) {
+    const timing = songTiming(c, guided);
+    assert.deepEqual(c.perf.map((e) => timing.pace.toPaced(e.beat)), c.perf.map((e) => e.beat));
+    assert.equal(timing.manualFinish, !guided);
+    assert.equal(timing.advisory, !guided);
+    assert.equal(timing.followClock, guided);
+  }
+  assert.throws(() => validateSong({ ...tiny, tempoDirections: [{ bar: 3, kind: 'rit' }] }), /Indicación de tempo/);
+  assert.throws(() => validateSong({ ...tiny, tempoDirections: [{ bar: 1, kind: 'rit' }, { bar: 1, kind: 'accel' }] }), /una indicación por compás/);
+});
+
+test('a later unmarked excerpt restores strict practice only after an explicit return to tempo', () => {
+  const song = (reset) => validateSong({ ...tiny, rh: phrase, lh: '', openingTempoText: 'Rubato',
+    tempoDirections: reset ? [{ bar: 2, kind: 'aTempo' }] : [],
+    sections: [{ name: 'Último compás', from: 3, to: 3 }] });
+  for (const reset of [false, true]) {
+    const c = songMaterial(song(reset), settings({ songSection: '0' })).compiled;
+    assert.doesNotMatch(pieceSVG(c), /Rubato|A tempo/);
+    assert.equal(songTiming(c, false).advisory, !reset);
+  }
+});
+
+test('unguided qualitative feedback distinguishes a wrong note from a pulse comparison', () => {
+  const c = songMaterial(validateSong({ ...tiny, rh: phrase, lh: '', bpm: 60,
+    tempoDirections: [{ bar: 2, kind: 'moltoRubato' }] }), settings()).compiled;
+  const timing = songTiming(c, false);
+  const played = c.perf.map((e, i) => ({ midi: i === 7 ? e.notes[0] + 1 : e.notes[0], t: e.beat * 1000 + (i === 2 ? 380 : 0) }));
+  const result = scorePerformance(c.perf, played, { bpm: 60, shortExcerpt: true, ...timing });
+  const fb = pieceFeedback(result, { compiled: c, bpm: 60, timing });
+  assert.equal(fb.advisory, true);
+  assert.equal(fb.focusBar, 1);
+  assert.equal(fb.shown[0].kind, 'pitch');
+  assert.match(fb.problems.find((p) => p.kind === 'timing').text, /respecto al pulso de referencia/);
 });
 
 test('an unguided song does not time out before a slightly slower but valid reading can finish', () => {

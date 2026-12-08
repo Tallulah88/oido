@@ -36,6 +36,8 @@ EXPRESSION = {'title': 'Frase expresiva', 'level': 1, 'bpm': 120,
               'expression': [{'kind': 'rit', 'from': 2, 'to': 3}]}
 SLOW = {'title': 'Toma sin guia', 'level': 1, 'bpm': 240, 'rh': ' | '.join(['C4q D4q E4q F4q'] * 8)}
 HOLD = {'title': 'Calderón de prueba', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q^ E4q F4q'}
+DIRECTION = {'title': 'Dirección sin metrónomo', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q',
+             'tempoDirections': [{'bar': 1, 'kind': 'moltoRubato'}, {'bar': 2, 'kind': 'aTempo'}]}
 
 
 def song_ids(page):
@@ -176,6 +178,23 @@ def run(url, headed=False):
         r = report(page)
         assert r['title'].startswith('✓') and '100 %Ritmo' in r['kpis'], r
         home(page)
+        choose_song(page, next(o['id'] for o in ids if 'Dirección sin metrónomo' in o['text']))
+        start(page)
+        assert page.locator('#p-score .tempo-direction').all_text_contents() == ['Molto rubato', 'A tempo']
+        assert 'mantén el pedal central' in page.locator('#p-prompt').text_content()
+        started = time.perf_counter()
+        offsets = (0, 0.25, 0.80, 1.05, 1.30, 1.55, 1.80, 2.05)
+        for attack, offset in zip(take(page)['perf'], offsets, strict=True):
+            time.sleep(max(0, started + offset - time.perf_counter()))
+            press(page, attack['notes'], 25)
+        assert phase(page) == 'answering'
+        count = page.evaluate('oido.trainer.session.n')
+        page.evaluate('oido.midi.simulate("pedal", { cc: 66, down: true })')
+        r = report(page)
+        page.evaluate('oido.midi.simulate("pedal", { cc: 66, down: false })')
+        assert r['title'] == 'Revisión de la toma' and any('Pulso de referencia' in k for k in r['kpis']), r
+        assert page.evaluate('oido.trainer.session.n') == count, 'a qualitative review must not count as a failed take'
+        home(page)
         page.check('#card-songs [data-practice-setting="songClick"]')
 
         # Tempo mode with a pickup, at 70 %, both hands, click on: aligned and passed; the report offers the next tempo.
@@ -296,6 +315,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'silencio.json').write_text(json.dumps(REST, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'tempo.json').write_text(json.dumps(TEMPO, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'hold.json').write_text(json.dumps(HOLD, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'direction.json').write_text(json.dumps(DIRECTION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'toma-sin-guia.json').write_text(json.dumps(SLOW, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')

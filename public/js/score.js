@@ -422,7 +422,8 @@ function layout(c, width, maxBars, lists, two) {
     let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
     // A clef change on the first beat of such a bar goes before the new key and metre, not after them.
     if (pre && clefChanges.some((ch) => ch.bar === b && ch.atStart)) { pre += 26; if (list[0]) { list[0].w -= list[0].clefW; list[0].clefW = 0; } }
-    return { slots: list, w: 18 + list.reduce((a, s) => a + s.w, 0), pre };
+    const direction = c.tempoDirections?.find((m) => m.bar === b);
+    return { slots: list, w: Math.max(direction ? 110 : 0, 18 + list.reduce((a, s) => a + s.w, 0)), pre };
   });
   const avail = width - 14, systems = [];
   // Greedy fit first, then rebalance so a lone bar is not left on the last line (8 bars → 4 + 4, not 3 + 3 + 2).
@@ -472,6 +473,11 @@ export const EXPRESSION = {
   rubato: { label: 'rubato', faster: 0.23, slower: 0.30 },
 };
 
+export const TEMPO_DIRECTIONS = {
+  moltoRubato: 'Molto rubato', rubato: 'Rubato', rit: 'rit.', moltoRit: 'molto rit.',
+  accel: 'accel.', pocoAdagio: 'poco Adagio', pocoAllegro: 'poco Allegro', aTempo: 'A tempo',
+};
+
 export function expressionWindows(c, { includeFermatas = false } = {}) {
   const windows = (c.expression ?? []).map(({ from, to, kind }) => ({
     start: pacedBeat(c, Math.max(0, c.barStarts[from])), end: pacedBeat(c, c.barStarts[to] + c.barLens[to]),
@@ -500,7 +506,8 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two);
   const nDraw = lists.length, grand = nDraw === 2;
   const staffGap = labels ? 92 : 76;
-  const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0) + (c.expression?.length ? 24 : 0);
+  const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0)
+    + (c.expression?.length ? 24 : 0) + (c.tempoDirections?.length ? 24 : 0);
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
   const top = (rhythm ? 34 : 46) + chordSpace;
   let out = '';
@@ -792,9 +799,17 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       if (x2 > x1) out += `<path class="expression-span" d="M${x1.toFixed(1)} ${lineY.toFixed(1)}H${x2.toFixed(1)}" fill="none" stroke="currentColor" stroke-width="1.1" stroke-dasharray="5 4"/>`;
     }
   }
+  for (const m of c.tempoDirections ?? []) {
+    const b = bars[m.bar], k = b.system;
+    const y = Math.min(staffTop(k, 0) - 22, highest[k] - 8)
+      - (c.chords?.length ? 22 : 0) - (tempoMarks.length ? 22 : 0) - (c.expression?.length ? 22 : 0);
+    if (k === 0) topY = Math.min(topY, y - 16);
+    out += `<text class="tempo-direction" data-direction-bar="${barNo(c, m.bar)}" x="${b.x + b.lead + 8}" y="${y.toFixed(1)}" font-size="16" font-style="italic">${TEMPO_DIRECTIONS[m.kind]}</text>`;
+  }
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
   const height = Math.ceil(bottomY) + lift;
-  const description = describePiece(c, title);
+  const directions = (c.tempoDirections ?? []).map((m) => `${TEMPO_DIRECTIONS[m.kind]}, compás ${barNo(c, m.bar)}`);
+  const description = [describePiece(c, title), ...directions].join('. ');
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }
 

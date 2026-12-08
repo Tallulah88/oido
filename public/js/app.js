@@ -1183,7 +1183,7 @@ const trainer = {
     this.phase = 'answering';
     this.followClock(take);
     this.setPrompt(take.prompt ?? (take.mode === 'study' ? 'A tu ritmo: toca cada nota cuando la tengas clara · Enter termina'
-      : take.timing?.manualFinish ? 'Respeta el pulso entre calderones · pulsa Enter al acabar'
+      : take.timing?.manualFinish ? `Al acabar, pulsa Enter${S().pedalControls ? ' o mantén el pedal central' : ''}`
         : take.song ? 'Toca a tempo sin detenerte · Enter termina la toma'
         : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar'));
     if (document.hidden) this.pause('La ventana dejó de estar visible.');
@@ -1255,6 +1255,7 @@ const trainer = {
         boundedHolds: !!t.timing, guided: t.timing?.guided });
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
+      if (fb.advisory) for (const e of r.events) if (t.statuses[e.i] === 'timing') delete t.statuses[e.i];
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };
       ok = r.pass;
       rep = { ok, ...fb };
@@ -1265,7 +1266,7 @@ const trainer = {
     if (t.accomp || t.click) sound.stop();
     this.renderPiece();
     if (t.scored && this.session.placement) return this.placementStep(ok, rep);
-    if (t.scored) this.record(ok, q.item, null, null, score);
+    if (t.scored && !rep.advisory) this.record(ok, q.item, null, null, score);
     this.showReport(rep, t);
   },
 
@@ -1274,7 +1275,7 @@ const trainer = {
     const q = this.q, el = $('#p-report'), esc = escapeHtml;
     const v = (x) => (x === null || x === undefined ? '–' : `${Math.round(x * 100)} %`);
     const buttons = this.reportButtons(rep, t);
-    const title = !t.scored ? (t.purpose === 'bar' ? `Compás ${barNo(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
+    const title = rep.advisory ? 'Revisión de la toma' : !t.scored ? (t.purpose === 'bar' ? `Compás ${barNo(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
       : rep.ok ? '✓ Superada' : 'Todavía no';
     el.innerHTML = `<h3>${esc(title)}${t.scored && q.assisted ? ' <span class="muted small">· con ayuda</span>' : ''}</h3>
       <div class="report-kpis">${rep.scores.map((s) => `<div class="kpi"><b>${v(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div>
@@ -1336,7 +1337,8 @@ const trainer = {
     const withRhythm = m.mode === 'study' && rep.ok ? { label: 'Probar con ritmo', fn: () => change({ songMode: 'tempo' }) } : null;
     const home = { label: 'Elegir otra canción', fn: () => { this.finish(); show('home'); $('#card-songs')?.scrollIntoView({ block: 'center' }); } };
     const repeat = { ...again, label: 'Repetir', fn: () => this.next() };
-    if (!rep.ok) return [...(practise ? [{ ...practise, primary: true }] : []), { ...repeat, primary: !practise }, ...(slower ? [slower] : []), listen, home];
+    if (rep.advisory || !rep.ok) return [...(practise ? [{ ...practise, primary: true }] : []), { ...repeat, primary: !practise },
+      ...(rep.advisory && toSection ? [toSection] : []), ...(slower ? [slower] : []), listen, home];
     const lead = toSection ?? faster ?? withRhythm;
     return [...(lead ? [{ ...lead, primary: true }] : []), ...[toSection, faster, withRhythm].filter((b) => b && b !== lead),
       { ...repeat, primary: !lead }, listen, home];

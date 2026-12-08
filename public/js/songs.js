@@ -2,7 +2,7 @@
 // for the player's own transcriptions. A song is practised whole or by sections, with either hand or both, in two ways:
 //   study («A mi ritmo»): the score waits as long as needed for each note or chord (StudyFollower);
 //   tempo («Con ritmo»): count-in, optional metronome and the other hand as accompaniment, scored by performance.js.
-import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, EXPRESSION } from './score.js';
+import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, EXPRESSION, TEMPO_DIRECTIONS } from './score.js';
 import { barExtract } from './piece-session.js';
 
 export const SONG_LEVELS = ['Iniciación · mano derecha', 'Dos manos · bajos sencillos', 'Acompañamiento con acordes', 'Avanzado'];
@@ -112,6 +112,7 @@ export function songPiece(song) {
   const first = song.pickup ? 0 : 1;
   return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, bpm: song.bpm, ...(song.chords ? { chords: song.chords } : {}),
     ...(song.openingTempoText ? { openingTempoText: song.openingTempoText } : {}),
+    ...(song.tempoDirections?.length ? { tempoDirections: song.tempoDirections.map((m) => ({ ...m, bar: m.bar - first })) } : {}),
     ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
@@ -168,6 +169,18 @@ export function validateSong(raw) {
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up
   if (!compiled.perf.length) throw new Error('La canción no tiene ninguna nota');
   song.bars = compiled.bars;
+  if (raw.tempoDirections !== undefined) {
+    const first = compiled.firstBarNumber, last = first + compiled.bars - 1;
+    if (!Array.isArray(raw.tempoDirections) || raw.tempoDirections.length > 100) throw new Error('«tempoDirections» debe ser una lista (como mucho 100 indicaciones)');
+    song.tempoDirections = raw.tempoDirections.map((m) => {
+      if (!m || !Object.hasOwn(TEMPO_DIRECTIONS, m.kind) || !Number.isInteger(m.bar) || m.bar < first || m.bar > last) {
+        throw new Error(`Indicación de tempo no válida: comprueba «kind» y el compás (${first}–${last})`);
+      }
+      return { bar: m.bar, kind: m.kind };
+    }).sort((a, b) => a.bar - b.bar);
+    if (song.tempoDirections.some((m, i, all) => i && m.bar === all[i - 1].bar)) throw new Error('«tempoDirections» admite una indicación por compás');
+    compiled.tempoDirections = song.tempoDirections.map((m) => ({ ...m, bar: m.bar - first }));
+  }
   if (raw.expression !== undefined) {
     const first = compiled.firstBarNumber, last = first + compiled.bars - 1;
     if (!Array.isArray(raw.expression) || raw.expression.length > 40) throw new Error('«expression» debe ser una lista (como mucho 40 pasajes)');
