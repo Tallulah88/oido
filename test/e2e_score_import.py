@@ -17,7 +17,7 @@ from import_score_test import ATTR, FIXTURE, note
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(url, pdf, data, headed):
+def run(url, pdf, weak_pdf, data, headed):
     errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='msedge', headless=not headed, args=['--mute-audio'])
@@ -121,6 +121,7 @@ def run(url, pdf, data, headed):
         press(page, notes)
         page.wait_for_function('() => oido.trainer.take?.follower?.i === 1')
         test_manifests(page, data, pdf)
+        test_contrast_retry(page, weak_pdf)
         browser.close()
     assert not errors, errors
 
@@ -239,6 +240,30 @@ def test_duration_repair(page, data):
     assert source.read_text(encoding='utf-8') == xml
 
 
+def test_contrast_retry(page, pdf):
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(str(pdf))
+    page.locator('[data-import-source]').select_option(label=f'{pdf.name} · 2 páginas')
+    page.get_by_label('Páginas elegidas').fill('1-2')
+    page.get_by_label('Título', exact=True).fill('Escaneo tenue de prueba')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Escaneo tenue de prueba')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Ver error').click(timeout=90_000)
+    review = page.locator('[data-import-review]')
+    expect(review).to_contain_text('Páginas del PDF sin sistemas detectados: 2')
+    page.get_by_alt_text('Página 2 del PDF original').evaluate('(img) => img.decode()')
+    page.get_by_label('Reconocimiento de PDF').select_option('contrast')
+    with page.expect_response(lambda response: response.url.endswith('/start')) as retry:
+        page.get_by_role('button', name='Reintentar conversión').click()
+    assert retry.value.ok, retry.value.text()
+    row.get_by_role('button', name='Revisar').click(timeout=90_000)
+    expect(review).to_contain_text('Contraste ajustado en las páginas 2')
+    expect(page.locator('[data-review-score] svg')).to_be_visible()
+    assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
+    assert not page.locator('[data-song] option').filter(has_text='Escaneo tenue de prueba').count()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('pdf', type=Path, help='One-page public-domain Petzold minuet (Mutopia A4)')
@@ -253,6 +278,9 @@ if __name__ == '__main__':
         subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
             'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
             str(args.pdf), str(pdf)], check=True)
+        subprocess.run([python, '-c', 'import sys; from pathlib import Path; '
+            'from omr_contrast_probe import prepare; prepare(Path(sys.argv[1]), Path(sys.argv[2]))',
+            str(args.pdf.resolve()), str(work)], cwd=ROOT / 'test', check=True)
         assets = work / 'assets'
         fixtures.make_assets(assets)
         server = subprocess.Popen(['node', str(args.install_root / 'server.mjs'), '--port', '0', '--no-pianoteq',
@@ -265,7 +293,7 @@ if __name__ == '__main__':
                     url = line.strip().split('Oído at ')[1]
                     break
             assert url, 'Oído no inició'
-            run(url, pdf, work / 'data', args.headed)
+            run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
             print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
         finally:
             if url and server.poll() is None:

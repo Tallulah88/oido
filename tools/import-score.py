@@ -1,6 +1,8 @@
 """Local Audiveris / MusicXML importer for Oído. No network access."""
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -48,7 +50,34 @@ def parse_pages(text, count):
     return selected
 
 
-def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None):
+def contrast_pdf(subset, output, chosen, adjusted, dpi, workspace):
+    import pypdfium2 as pdfium
+    from PIL import ImageOps
+    from pypdf import PdfReader, PdfWriter
+
+    source = PdfReader(subset)
+    writer = PdfWriter()
+    with pdfium.PdfDocument(subset) as pdf:
+        for index, physical in enumerate(chosen):
+            if (workspace / 'cancel').exists():
+                raise ImportError('Conversión cancelada.')
+            if physical not in adjusted:
+                writer.add_page(source.pages[index])
+                continue
+            with contextlib.closing(pdf[index]) as page:
+                w, h = page.get_size()
+                scale = dpi / 72
+                if w * scale > 7000 or h * scale > 7000 or w * h * scale ** 2 > 24_000_000:
+                    raise ImportError(f'Página {physical} demasiado grande para ajustar el contraste a {dpi} ppp.')
+                with contextlib.closing(page.render(scale=scale, grayscale=True)) as bitmap:
+                    with io.BytesIO() as stream:
+                        ImageOps.autocontrast(bitmap.to_pil()).save(stream, format='PDF', resolution=dpi, quality=98)
+                        stream.seek(0)
+                        writer.add_page(PdfReader(stream).pages[0])
+    writer.write(output)
+
+
+def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, contrast=None):
     try:
         from pypdf import PdfReader, PdfWriter
         from pypdf.errors import PyPdfError
@@ -64,17 +93,29 @@ def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None):
             raise ImportError('El PDF no tiene páginas.')
         chosen = parse_pages(pages, count) if pages else list(range(1, count + 1))
         if report is not None:
-            report.update(pages=chosen, stage='recognition')
+            report['pages'] = chosen
         writer = PdfWriter()
         for page in chosen:
             writer.add_page(reader.pages[page - 1], excluded_keys=('/Annots', '/B'))
         writer.write(subset)
     except PyPdfError as exc:
         raise ImportError(f'No se pudo leer el PDF: {exc}') from exc
+    entry = subset
+    if contrast is not None:
+        adjusted = [p for p in chosen if not contrast or p in contrast]
+        if not adjusted:
+            raise ImportError('Ninguna de las páginas seleccionadas coincide con las que necesitan ajuste.')
+        entry = workspace / 'contraste.pdf'
+        contrast_pdf(subset, entry, chosen, adjusted, dpi or 300, workspace)
+        if report is not None:
+            report['contrast_pages'] = adjusted
+            report['warnings'].append({'message': 'Se ajustó el contraste de las páginas indicadas. Coteja los símbolos pequeños con el PDF original.'})
+    if report is not None:
+        report.update(stage='recognition', recognition_dpi=dpi or 300)
     command = [executable, '-batch', '-export', '-output', str(workspace)]
     if dpi:
         command += ['-constant', f'org.audiveris.omr.image.ImageLoading.pdfResolution={dpi}']
-    command += ['--', str(subset)]
+    command += ['--', str(entry)]
     with (workspace / 'audiveris.log').open('wb') as log:
         with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
             deadline = time.monotonic() + 900
@@ -89,14 +130,15 @@ def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None):
     log_text = (workspace / 'audiveris.log').read_text(encoding='utf-8', errors='replace')
     if report is not None and 'Missing support for' in log_text:
         report['warnings'].append({'message': 'Audiveris no tiene todos los idiomas OCR solicitados. Coteja tempos impresos e indicaciones de texto.'})
+    detection = r'No system found|No regularly spaced lines found'
+    if re.search(detection, log_text):
+        failed = sorted({int(sheet) for sheet in re.findall(
+            rf'\[{entry.stem}#(\d+)\].*(?:{detection})', log_text) if 1 <= int(sheet) <= len(chosen)})
+        if report is not None:
+            report['failed_pages'] = [chosen[sheet - 1] for sheet in failed] or (chosen if len(chosen) == 1 else [])
+        raise ImportError('Audiveris no detectó sistemas de pentagramas en una o más páginas. '
+                          'Comprueba qué páginas elegiste. Si la imagen se ve tenue, prueba el ajuste de contraste.')
     if status or len(exports) != 1:
-        if 'No system found' in log_text:
-            failed = sorted({int(sheet) for sheet in re.findall(r'\[seleccion#(\d+)\].*No system found', log_text)
-                             if 1 <= int(sheet) <= len(chosen)})
-            if report is not None:
-                report['failed_pages'] = [chosen[sheet - 1] for sheet in failed]
-            raise ImportError('Audiveris no detectó sistemas de pentagramas en una o más páginas. '
-                              'Revisa las páginas elegidas y prueba otra resolución.')
         raise ImportError(f'Audiveris devolvió {status} y produjo {len(exports)} partituras. '
                           'Revisa audiveris.log y el .omr; importa cada MusicXML revisado por separado.')
     return exports[0], chosen
@@ -643,7 +685,8 @@ def make_draft(source, args, workspace):
             executable = shutil.which(args.audiveris)
             if not executable:
                 raise ImportError('No se encontró Audiveris. Instálalo o indica su ejecutable con --audiveris.')
-            source, report['pages'] = run_audiveris(source, args.pages, executable, workspace, getattr(args, 'dpi', None), report)
+            source, report['pages'] = run_audiveris(source, args.pages, executable, workspace,
+                                                    getattr(args, 'dpi', None), report, getattr(args, 'contrast', None))
         elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
             raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
         report['musicxml'] = source.name

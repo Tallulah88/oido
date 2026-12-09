@@ -171,6 +171,7 @@ export function bindScoreImport({ sound, installed }) {
       <p>${draft ? '<strong>Pendiente de revisión musical.</strong> Comprueba alturas, duraciones, manos y repeticiones. La validación no confirma la fidelidad.' : `<strong>Error bloqueante:</strong> ${escape(report.error || job.error)}`}</p>
       ${!draft && importStage[report.stage] ? `<p class="small muted">Etapa: ${importStage[report.stage]}</p>` : ''}
       ${report.failed_pages?.length ? `<p>Páginas del PDF sin sistemas detectados: ${report.failed_pages.map(escape).join(', ')}.</p>` : ''}
+      ${report.contrast_pages?.length ? `<p>Contraste ajustado en las páginas ${report.contrast_pages.map(escape).join(', ')}. La vista del PDF sigue mostrando el original.</p>` : ''}
       ${report.preview_error ? `<p>${escape(report.preview_error)}</p>` : ''}
       ${report.reused_musicxml ? '<p class="small muted">Se reutilizó el MusicXML del intento anterior.</p>' : ''}
       ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
@@ -227,7 +228,8 @@ export function bindScoreImport({ sound, installed }) {
         <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
         <label>Tempo original (negras/min) <input name="tempo" type="number" min="30" max="260" value="${escape(job.options.tempo)}"></label>
         ${pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">${canReuse ? 'Reutilizar MusicXML' : 'Normal (300 ppp)'}</option>
-          ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option></select></label>` : ''}
+          ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option>
+          <option value="contrast">Ajustar contraste (${report.failed_pages?.length ? 'solo páginas con fallos' : 'páginas seleccionadas'})</option></select></label>` : ''}
         </div><button type="submit">Reintentar conversión</button></form>`}`;
     const q = (selector) => pane.querySelector(selector);
     q('[data-review-back]').onclick = () => { setup(); message(''); $('start').focus(); };
@@ -303,7 +305,7 @@ export function bindScoreImport({ sound, installed }) {
         const form = event.target, values = new FormData(form);
         await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
           key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,
-          tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null });
+          tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null, contrast: values.get('dpi') === 'contrast' });
         setup();
         await refreshJobs();
       });
