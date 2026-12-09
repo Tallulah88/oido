@@ -346,7 +346,7 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; align-items: start;
 }
 .import-pane { min-width: 0; padding: .85rem; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
-.import-lot { margin-top: .85rem; }
+.import-lot { margin-bottom: .85rem; }
 .import-lot ul { list-style: none; padding: 0; margin-bottom: 0; }
 .import-lot li { padding: .6rem 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
 .import-lot li strong, .import-lot li .muted { display: block; overflow-wrap: anywhere; }

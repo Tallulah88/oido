@@ -1,5 +1,6 @@
 """Real Edge and Audiveris import test with a public-domain PDF and synthetic MusicXML."""
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -16,7 +17,7 @@ from import_score_test import FIXTURE
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(url, pdf, headed):
+def run(url, pdf, data, headed):
     errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='msedge', headless=not headed, args=['--mute-audio'])
@@ -115,8 +116,64 @@ def run(url, pdf, headed):
         notes = page.evaluate('() => oido.trainer.q.compiled.perf[0].notes')
         press(page, notes)
         page.wait_for_function('() => oido.trainer.take?.follower?.i === 1')
+        test_manifests(page, data, pdf)
         browser.close()
     assert not errors, errors
+
+
+def test_manifests(page, data, pdf):
+    def save(name, entries):
+        (data / name).write_text(json.dumps(entries, ensure_ascii=False), encoding='utf-8-sig')
+
+    manifest = 'lote-pendientes-oido.json'
+    save(manifest, [
+        {'name': 'minueto', 'title': 'Minueto del lote', 'input': str(pdf), 'pages': '2'},
+        {'name': 'faltante', 'title': 'MusicXML por recuperar', 'input': 'faltante.musicxml'},
+    ])
+    save('lote-otro.json', [{'name': 'otro', 'title': 'Otro lote', 'input': 'otro.musicxml'}])
+    save('lote-invalido.json', [
+        {'name': 'no-guardar', 'title': 'No guardar', 'input': 'otro.musicxml'},
+        {'name': 'sin-orden', 'title': 'Sin orden', 'input': str(pdf), 'pages': '2,1'},
+    ])
+    page.reload()
+    panel = page.get_by_role('button', name='Importar partituras')
+    panel.click()
+    jobs = page.locator('[data-import-jobs]')
+    minuet = jobs.get_by_role('listitem').filter(has_text='Minueto del lote')
+    missing = jobs.get_by_role('listitem').filter(has_text='MusicXML por recuperar')
+    expect(minuet).to_contain_text(f'{pdf.name} · Pág. 2')
+    expect(minuet).to_contain_text('Guardada')
+    expect(missing).to_contain_text('Guardada')
+    state_root = data / 'imports' / 'gui'
+    states = [json.loads(file.read_text(encoding='utf-8')) for file in state_root.glob('jobs/*/state.json')]
+    assert all('folder' not in row and not (state_root / 'sources' / row['source']).exists()
+               for row in states if row.get('manifest') == manifest)
+    page.get_by_text('Cargar un lote preparado', exact=True).click()
+    menu = page.get_by_label('Lote local', exact=True)
+    load = page.get_by_role('button', name='Cargar lote', exact=True)
+    load.click()
+    status = page.locator('[data-import-message]')
+    expect(status).to_contain_text('No se han duplicado')
+    expect(minuet).to_have_count(1)
+    menu.select_option('lote-invalido.json')
+    load.click()
+    expect(status).to_contain_text('Pieza 2:')
+    expect(jobs.get_by_text('No guardar', exact=True)).to_have_count(0)
+    page.get_by_role('button', name='Convertir lote').click()
+    expect(minuet).to_contain_text('Pendiente de revisión musical', timeout=150_000)
+    expect(jobs.get_by_role('listitem').filter(has_text='Cancelar en cola')).to_contain_text('Cancelada')
+    missing.get_by_role('button', name='Ver error').click(timeout=30_000)
+    expect(page.locator('[data-import-review]')).to_contain_text('No se encontró el archivo del lote')
+    (data / 'faltante.musicxml').write_text(FIXTURE, encoding='utf-8')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    missing.get_by_role('button', name='Revisar').click(timeout=30_000)
+    expect(page.locator('[data-review-original]')).to_contain_text('Compás 10')
+    page.get_by_role('button', name='Volver al lote').click()
+    menu.select_option('lote-otro.json')
+    load.click()
+    expect(jobs.get_by_role('listitem').filter(has_text='Otro lote')).to_contain_text('Guardada')
+    page.set_viewport_size({'width': 400, 'height': 850})
+    assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
 
 
 if __name__ == '__main__':
@@ -145,7 +202,7 @@ if __name__ == '__main__':
                     url = line.strip().split('Oído at ')[1]
                     break
             assert url, 'Oído no inició'
-            run(url, pdf, args.headed)
+            run(url, pdf, work / 'data', args.headed)
             print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
         finally:
             if url and server.poll() is None:

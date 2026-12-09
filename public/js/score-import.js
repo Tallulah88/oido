@@ -35,7 +35,9 @@ export function bindScoreImport({ sound, installed }) {
   const dialog = document.querySelector('#score-import');
   const $ = (name) => dialog.querySelector(`[data-import-${name}]`);
   const message = (text) => { $('message').textContent = text; };
-  let sources = [], jobs = [], selected, page = 1, timer, audio = 0, polling = false, openingReview = false;
+  let sources = [], jobs = [], selected, page = 1, timer, audio = 0, openingReview = false;
+  let jobRefresh = Promise.resolve(), refreshPending = 0, loadingManifest = false, initializing = false;
+  const syncStart = () => { $('start').disabled = initializing || loadingManifest || !jobs.some((j) => j.status === 'guardada'); };
   let recording = false;
   const active = (row) => ['en cola', 'convirtiendo', 'cancelando'].includes(row.status);
   const reviewable = (row) => ['revisar', 'error'].includes(row.status);
@@ -83,10 +85,9 @@ export function bindScoreImport({ sound, installed }) {
     $('source').value = preferred || sources[0]?.id || '';
     choose($('source').value);
   }
-  async function refreshJobs() {
-    if (polling) return;
-    polling = true;
-    try {
+  function refreshJobs() {
+    refreshPending++;
+    const refresh = jobRefresh.then(async () => {
       const next = await api('jobs');
       if (JSON.stringify(jobs) === JSON.stringify(next) && $('progress-text').textContent) return;
       jobs = next;
@@ -96,16 +97,41 @@ export function bindScoreImport({ sound, installed }) {
       $('progress').max = jobs.length || 1;
       $('progress').value = finished;
       $('progress-text').textContent = jobs.length ? `${finished} de ${jobs.length} procesadas` : 'Todavía no hay piezas.';
-      $('start').disabled = !jobs.some((j) => ['guardada', 'cancelada'].includes(j.status));
+      syncStart();
       $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
-          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : ''}</span></div>
+          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}</span></div>
           <div class="import-actions"><span class="small">${status[j.status]}</span>
           ${j.status === 'convirtiendo' ? '<progress aria-label="Conversión en curso"></progress>' : ''}
           ${reviewable(j) ? `<button data-job="${j.id}" data-action="review">${j.status === 'error' ? 'Ver error' : 'Revisar'}</button>` : ''}
           ${['en cola', 'convirtiendo'].includes(j.status) ? `<button data-job="${j.id}" data-action="cancel">Cancelar</button>` : ''}
           ${j.status === 'cancelada' ? `<button data-job="${j.id}" data-action="start">Reintentar</button>` : ''}</div></li>`).join('');
       if (focused) $('jobs').querySelector(`[data-job="${focused.job}"][data-action="${focused.action}"]`)?.focus();
-    } finally { polling = false; }
+    }).finally(() => { refreshPending--; });
+    jobRefresh = refresh.catch(() => {});
+    return refresh;
+  }
+  async function loadManifest(name, automatic = false) {
+    if (loadingManifest) return;
+    loadingManifest = true;
+    $('load').disabled = true;
+    syncStart();
+    try {
+      const { added, existing } = await api('manifests/load', 'POST', { name });
+      await refreshJobs();
+      if (added) message(`${added} ${added === 1 ? 'pieza añadida' : 'piezas añadidas'}. Pulsa «Convertir lote» cuando quieras empezar.`);
+      else if (existing && !automatic) message('Las piezas de este lote ya están en la lista. No se han duplicado.');
+    } finally {
+      loadingManifest = false;
+      $('load').disabled = !$('manifest').value;
+      syncStart();
+    }
+  }
+  async function refreshManifests() {
+    const { names, preferred } = await api('manifests');
+    $('manifest').replaceChildren(...(names.length ? names : ['']).map((name) => new Option(name || 'No hay lotes locales', name)));
+    if (preferred) $('manifest').value = preferred;
+    $('load').disabled = !names.length;
+    return preferred;
   }
   function setup() {
     stopAudio();
@@ -119,7 +145,7 @@ export function bindScoreImport({ sound, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft } = await api(`jobs/${job.id}/review`);
+    const { report, draft, pages } = await api(`jobs/${job.id}/review`);
     if (!dialog.open) return;
     const count = draft ? validateSong(draft).bars : 0;
     const firstBar = draft?.pickup ? 0 : 1;
@@ -132,9 +158,9 @@ export function bindScoreImport({ sound, installed }) {
       ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${report.warnings.map((w) =>
         `<li>${w.measure != null ? `Compás ${escape(w.measure)} · ` : ''}${escape(w.message)}</li>`).join('')}</ul></details>` : ''}
       <div class="import-grid import-compare">
-        <section class="import-pane"><h4>Original</h4>${job.selected.length ?
-          `<label>Página del PDF <select data-review-page>${job.selected.map((n) => `<option>${n}</option>`).join('')}</select></label><div data-review-image></div>` :
-          `<p class="small muted">${escape(job.file)} · MusicXML</p><div data-review-original></div>`}</section>
+        <section class="import-pane"><h4>Original</h4>${pages.length ?
+          `<label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label><div data-review-image></div>` :
+          `<p class="small muted">${escape(job.file)} · ${job.pdf ? 'PDF sin vista disponible' : 'MusicXML'}</p><div data-review-original></div>`}</section>
         <section class="import-pane"><h4>Resultado en Oído</h4>${draft ?
           `<div class="import-actions"><label>Desde el compás <select data-review-bar>${barOptions}</select></label>
             <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
@@ -260,11 +286,26 @@ export function bindScoreImport({ sound, installed }) {
   document.addEventListener('click', act(async (event) => {
     if (!event.target.closest('[data-score-import]') || dialog.open) return;
     setup();
+    message('');
+    initializing = true;
+    syncStart();
     dialog.showModal();
-    await Promise.all([refreshSources(), refreshJobs()]);
     clearInterval(timer);
-    if (dialog.open) timer = setInterval(act(refreshJobs), 1000);
+    try {
+      await Promise.all([refreshSources(), refreshJobs()]);
+      const preferred = await refreshManifests();
+      if (dialog.open && preferred) await loadManifest(preferred, true);
+    } finally {
+      initializing = false;
+      syncStart();
+      if (dialog.open) {
+        clearInterval(timer);
+        timer = setInterval(act(() => refreshPending ? undefined : refreshJobs()), 1000);
+      }
+    }
   }));
+  $('manifest').onchange = () => { $('load').disabled = loadingManifest || !$('manifest').value; };
+  $('load').onclick = act(() => loadManifest($('manifest').value));
   $('close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     clearInterval(timer);
