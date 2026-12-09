@@ -4,7 +4,14 @@ import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece,
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
 import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
 import { songPiece, validateSong } from '../public/js/songs.js';
-import { correctionToken } from '../public/js/score-correction.js';
+import { correctionToken, moveFigureToRest } from '../public/js/score-correction.js';
+
+test('moves a marked figure only into a rest of matching onset and duration', () => {
+  const voice = 'C4q {bass} [D4 F4]q!up E4h';
+  assert.deepEqual(moveFigureToRest(voice, 2, 'G3q rq G3h'), ['C4q {bass} rq E4h', 'G3q [D4 F4]q!up G3h']);
+  assert.equal(moveFigureToRest(voice, 2, 'rh G3h'), null);
+  assert.equal(moveFigureToRest(voice, 2, 'G3q rq^ G3h'), null);
+});
 
 test('figure corrections replace selected marks without discarding fingering or fermata', () => {
   const note = { pitches: ['C4'], duration: 'q' };

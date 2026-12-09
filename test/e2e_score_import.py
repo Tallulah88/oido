@@ -139,6 +139,7 @@ def run(url, pdf, weak_pdf, data, headed):
         test_compound_meter_retry(page, data)
         test_confirm_partial_bar(page, data)
         test_choose_xml_part(page, data)
+        test_voice_transfer(page, data)
         test_simple_repeat(page, data)
         browser.close()
     assert not errors, errors
@@ -448,6 +449,31 @@ def test_choose_xml_part(page, data):
     expect(page.locator('[data-voice="rh"]')).to_have_value('D4h')
     expect(page.locator('[data-review-form] input[name="bpm"]')).to_have_value('70')
     assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
+
+
+def test_voice_transfer(page, data):
+    source = data / 'cambio-voz.musicxml'
+    rest = '<note><rest/><duration>4</duration><voice>2</voice><type>quarter</type><staff>1</staff></note>'
+    source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
+                      f'{note("C4", 4, "quarter")}{note("D4", 4, "quarter")}'
+                      f'<backup><duration>8</duration></backup>{rest}{note("F4", 4, "quarter", voice=2)}'
+                      '</measure></part></score-partwise>', encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(str(source))
+    page.locator('[data-import-source]').select_option(label=source.name)
+    page.get_by_label('Título', exact=True).fill('Cambio de voz de prueba')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Cambio de voz de prueba')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    editor = page.locator('[data-correction]')
+    editor.get_by_role('button', name='Mover a la otra voz').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    expect(page.locator('[data-voice="rh"]')).to_have_value('rq D4q')
+    expect(page.locator('[data-voice="rh2"]')).to_have_value('C4q F4q')
 
 
 def test_simple_repeat(page, data):

@@ -24,6 +24,29 @@ export function correctionToken(source, { pitches, duration, triplet, dotted, re
   return result;
 }
 
+export function moveFigureToRest(source, index, destination) {
+  const entries = (text) => {
+    let beat = 0;
+    return tokens(text).flatMap((token, index) => {
+      if (token.startsWith('{')) return [];
+      const event = parseToken(token);
+      const entry = { index, beat, token, event };
+      beat += event.dur;
+      return [entry];
+    });
+  };
+  const entry = entries(source).find((item) => item.index === index);
+  if (!entry || entry.event.rest) return null;
+  const rest = entries(destination).find(({ beat, event }) => event.rest && !event.fermata &&
+    Math.abs(beat - entry.beat) < 1e-8 && Math.abs(event.dur - entry.event.dur) < 1e-8);
+  if (!rest) return null;
+  const from = tokens(source), to = tokens(destination);
+  const [, , duration, triplet, dotted] = figure.exec(entry.token);
+  from[entry.index] = `r${duration}${triplet}${dotted}`;
+  to[rest.index] = entry.token;
+  return [from.join(' '), to.join(' ')];
+}
+
 export function mountCorrection(root, fields, commit, reportError) {
   if (!fields.length) return { reset() {}, select() {} };
   root.innerHTML = `<fieldset class="import-figure-editor"><legend>Figuras del compás</legend>
@@ -34,6 +57,7 @@ export function mountCorrection(root, fields, commit, reportError) {
     <button type="button" data-figure-apply>Aplicar figura</button>
     <button type="button" data-figure-insert>Insertar después</button>
     <button type="button" data-figure-remove>Quitar figura</button>
+    <button type="button" data-figure-move hidden>Mover a la otra voz</button>
     <button type="button" data-figure-undo>Deshacer</button>
     <button type="button" data-figure-redo>Rehacer</button></div>
     <p class="small muted" data-figure-total aria-live="polite"></p></fieldset>`;
@@ -142,6 +166,28 @@ export function mountCorrection(root, fields, commit, reportError) {
     q('figure-apply').disabled = !item;
     q('figure-undo').disabled = !past.length;
     q('figure-redo').disabled = !future.length;
+    const transfer = q('figure-move');
+    transfer.hidden = true;
+    transfer.onclick = null;
+    const index = voice.selectedIndex;
+    const hand = fields[index].hand;
+    const other = hand && fields.findIndex((field, i) => i !== index && field.hand === hand);
+    if (item && other >= 0) {
+      let moved;
+      try { moved = moveFigureToRest(field().value, item.index, fields[other].input.value); }
+      catch { return; } // A malformed voice has no reliable onset for a transfer.
+      if (moved) {
+        transfer.hidden = false;
+        transfer.onclick = () => {
+          record();
+          field().value = moved[0];
+          fields[other].input.value = moved[1];
+          refresh();
+          selected.focus();
+          commit();
+        };
+      }
+    }
   }
   function refresh(index = selected.selectedIndex) {
     let beat = 0, readable = true;
@@ -177,12 +223,15 @@ export function mountCorrection(root, fields, commit, reportError) {
         list.splice(item ? item.index + (mode === 'insert' ? 1 : 0) : list.length, mode === 'apply' ? 1 : 0, next);
       }
     } catch (error) { reportError(error.message); return; }
-    past.push(snapshot());
-    future.length = 0;
-    if (past.length > 50) past.shift();
+    record();
     field().value = list.join(' ');
     refresh(index + (mode === 'insert' ? 1 : 0));
     commit();
+  }
+  function record() {
+    past.push(snapshot());
+    future.length = 0;
+    if (past.length > 50) past.shift();
   }
   function restore(from, to) {
     to.push(snapshot());

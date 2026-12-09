@@ -382,7 +382,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         };
         const inputs = [...correction.querySelectorAll('textarea')];
         mountCorrection(q('[data-correction]'), inputs.map((input) => ({
-          input, label: input.labels[0].textContent.trim(),
+          input, label: input.labels[0].textContent.trim(), hand: input.name.slice(0, 2),
         })), markEdited, message);
         for (const input of inputs) input.addEventListener('input', markEdited);
         correction.onsubmit = (event) => {
@@ -628,7 +628,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     }
     let editableFragment;
     const editor = mountCorrection(q('[data-correction]'), fields.map((input) => ({
-      input, label: voiceFields.find(([key]) => key === input.dataset.voice)[1],
+      input, label: voiceFields.find(([key]) => key === input.dataset.voice)[1], hand: input.dataset.voice.slice(0, 2),
     })), () => {
       stopAudio();
       form.elements.approved.checked = false;
