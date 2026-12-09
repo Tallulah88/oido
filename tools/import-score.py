@@ -133,8 +133,14 @@ def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, cont
             status = process.returncode
     exports = sorted(p for p in workspace.iterdir() if p.suffix.lower() in ('.xml', '.musicxml', '.mxl'))
     log_text = (workspace / 'audiveris.log').read_text(encoding='utf-8', errors='replace')
-    if report is not None and 'Missing support for' in log_text:
-        report['warnings'].append({'message': 'Audiveris no tiene todos los idiomas OCR solicitados. Coteja tempos impresos e indicaciones de texto.'})
+    if report is not None:
+        missing = sorted({code for codes in re.findall(r"Missing support for '([a-z_+]+)' language\(s\)", log_text, re.ASCII)
+                          for code in codes.split('+') if code})
+        if missing or 'Missing support for' in log_text:
+            languages = f' ({", ".join(missing)})' if missing else ''
+            report['warnings'].append({'message': f'Faltan idiomas para reconocer texto en Audiveris{languages}. '
+                'Instálalos en Audiveris → Tools → Languages y reintenta el reconocimiento del PDF, no solo el MusicXML. '
+                'Coteja el tempo y las indicaciones impresas con el original.'})
     detection = r'No system found|No regularly spaced lines found'
     if re.search(detection, log_text):
         failed = sorted({int(sheet) for sheet in re.findall(
