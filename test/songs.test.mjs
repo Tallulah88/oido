@@ -430,12 +430,45 @@ test('free ending displays diamonds but accepts different inversions and doublin
   assert.doesNotMatch(pieceSVG(cut('0')), /class="free-ending"/);
   assert.equal(cut('1').perf[0].freeEnding.needed, 3);
   assert.equal(cut('1', 'right').perf[0].freeEnding.needed, 1);
+  assert.equal(cut('1', 'left').perf[0].freeEnding.needed, 1);
+  assert.equal(new StudyFollower(cut('1', 'left').perf).press(67).type, 'done');
   const ending = cut('1'), evaluate = (notes) => scorePerformance(ending.perf, notes.map((midi, i) => ({ midi, t: i * 10 })),
     { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(ending, false) });
   for (const notes of [[52, 55, 60, 72], [43, 64, 72]]) assert.equal(evaluate(notes).pass, true);
   assert.equal(evaluate([52, 56, 60]).pitchScore, 0);
-  const follower = new StudyFollower(ending.perf);
-  for (const m of [43, 64]) assert.equal(follower.press(m).type, 'partial');
+  const roll = (times, notes = [52, 55, 60]) => notes.map((midi, i) => ({ midi, t: times[i] }));
+  const timing = { bpm: 60, shortExcerpt: true, boundedHolds: true, ...songTiming(ending, false) };
+  for (const songHand of ['left', 'right']) for (const songAccomp of [true, false]) {
+    const spec = songMaterial(song, settings({ songSection: '1', songHand, songAccomp }));
+    assert.equal(Boolean(spec.accomp), songAccomp);
+    const opts = { ...timing, ...songTiming(spec.compiled, songAccomp) };
+    assert.equal(scorePerformance(spec.compiled.perf, [{ midi: 79, t: 0 }], opts).pass, true);
+    assert.equal(scorePerformance(spec.compiled.perf, [{ midi: 78, t: 0 }], opts).pass, false);
+  }
+  assert.equal(scorePerformance(ending.perf, roll([0, 145, 340]), timing).pass, true);
+  assert.equal(scorePerformance(ending.perf, roll([0, 145, 800]), timing).pass, false);
+  assert.equal(scorePerformance(ending.perf, roll([0, 145, 340], [52, 56, 60]), timing).pass, false);
+  const lead = c.perf.slice(0, -1).flatMap((e) => e.notes.map((midi) => ({ midi, t: e.beat * 1000 })));
+  const played = (edge) => [...lead, ...edge.map((e) => ({ ...e, t: e.t + 4000 }))];
+  const fullTiming = { ...timing, ...songTiming(c, false) };
+  for (const guided of [true, false]) {
+    const opts = { ...timing, ...songTiming(c, guided) };
+    const result = scorePerformance(c.perf, played(roll([0, 145, 340])), opts);
+    assert.equal(result.pass, true);
+    assert.equal(result.events.at(-1).attackTime, 4000);
+    assert.deepEqual(result.extras, []);
+  }
+  assert.equal(scorePerformance(c.perf, played(roll([0, 145, 340], [52, 56, 60])), fullTiming).pass, false);
+  const wrong = scorePerformance(c.perf, played([
+    ...roll([0, 145, 340]), { midi: 61, t: 390 },
+  ]), fullTiming);
+  assert.equal(wrong.pass, false);
+  assert.deepEqual(wrong.events.at(-1).played, [52, 55, 60, 61]);
+  const follower = new StudyFollower(ending.perf, { holdChord: true });
+  for (const m of [43, 64]) {
+    assert.equal(follower.press(m).type, 'partial');
+    follower.release(m);
+  }
   assert.equal(follower.press(72).type, 'done');
   assert.throws(() => validateSong({ ...tiny, freeEnding: true }), /acorde mayor o menor/);
 });

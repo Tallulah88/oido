@@ -1182,11 +1182,18 @@ const trainer = {
     q.t0 ??= q.readyAt;
     this.phase = 'answering';
     this.followClock(take);
+    this.showFreeEnding(take.follower?.current);
     this.setPrompt(take.prompt ?? (take.mode === 'study' ? 'A tu ritmo: toca cada nota cuando la tengas clara · Enter termina'
       : take.timing?.manualFinish ? `Al acabar, pulsa Enter${S().pedalControls ? ' o mantén el pedal central' : ''}`
         : take.song ? 'Toca a tempo sin detenerte · Enter termina la toma'
         : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar'));
     if (document.hidden) this.pause('La ventana dejó de estar visible.');
+  },
+
+  showFreeEnding(attack) {
+    if (!attack?.freeEnding) return;
+    const notes = expectedNames(this.take.compiled, attack, S().notation).join('-');
+    this.setFeedback(attack.freeEnding.needed === 1 ? `Cierre libre: elige una nota de ${notes}` : `Cierre libre: toca ${notes} en cualquier disposición`);
   },
 
   feedTake(n, time) {
@@ -1214,6 +1221,7 @@ const trainer = {
       this.markAttack(t, r.i, r.clean ? 'ok' : 'partial');
       if (r.type === 'done') return this.finishTake();
       this.markAttack(t, t.follower.i, 'cursor');
+      this.showFreeEnding(t.follower.current);
       const bar = t.compiled.perf[t.follower.i].bar;
       if (t.song && bar !== t.compiled.perf[r.i].bar) this.scrollToBar(bar);
     }

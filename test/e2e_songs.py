@@ -38,6 +38,7 @@ SLOW = {'title': 'Toma sin guia', 'level': 1, 'bpm': 240, 'rh': ' | '.join(['C4q
 HOLD = {'title': 'Calderón de prueba', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q^ E4q F4q'}
 DIRECTION = {'title': 'Dirección sin metrónomo', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q',
              'tempoDirections': [{'bar': 1, 'kind': 'moltoRubato'}, {'bar': 2, 'kind': 'aTempo'}]}
+ENDING = {'title': 'Cierre flexible de prueba', 'level': 1, 'bpm': 120, 'rh': 'C5w^', 'lh': '[C3 E3 G3]w^', 'freeEnding': True}
 
 
 def song_ids(page):
@@ -286,6 +287,23 @@ def run(url, headed=False):
         print(f'long song at 125 % ({t["bpm"]} bpm, {len(t["perf"])} attacks) played and scored in {time.perf_counter() - started:.1f} s:', r['kpis'])
         home(page)
 
+        # A free ending is different from ordinary study chords: notes can be released during a roll.
+        choose_song(page, next(o['id'] for o in ids if 'cierre' in o['text'].lower()))
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'study')
+        start(page)
+        assert page.locator('#p-score .free-ending').count() == 2
+        for midi in (55, 64, 72):
+            press(page, [midi])
+        assert report(page)['title'].startswith('✓')
+        home(page)
+        for hand in ('right', 'left'):
+            set_select(page, '#card-songs [data-practice-setting="songHand"]', hand)
+            start(page)
+            assert page.locator('#p-score .free-ending').count() == 1
+            press(page, [67])
+            assert report(page)['title'].startswith('✓')
+            home(page)
+
         # Screenshots: both themes, wide and narrow; no horizontal overflow.
         for theme in ('light', 'dark'):
             page.evaluate('(t) => { oido.store.data.settings.theme = t; document.documentElement.dataset.theme = t; }', theme)
@@ -316,6 +334,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'tempo.json').write_text(json.dumps(TEMPO, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'hold.json').write_text(json.dumps(HOLD, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'direction.json').write_text(json.dumps(DIRECTION, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'cierre.json').write_text(json.dumps(ENDING, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'toma-sin-guia.json').write_text(json.dumps(SLOW, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')

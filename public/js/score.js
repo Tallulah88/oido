@@ -235,7 +235,7 @@ export function indexAttacks(staves, holds) {
 export function markFreeEnding(compiled, pitchClasses) {
   const ending = compiled.perf.at(-1);
   if (!ending || ending.bar !== compiled.bars - 1 || ending.inBar !== 0) return;
-  const needed = ending.hands.length > 1 ? pitchClasses.length : new Set(ending.notes.map((m) => m % 12)).size;
+  const needed = ending.hands.length > 1 ? pitchClasses.length : 1;
   ending.freeEnding = { pitchClasses, needed };
   for (const [s, e] of ending.refs) compiled.staves[s].events[e].freeEnding = true;
 }

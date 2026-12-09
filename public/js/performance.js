@@ -67,12 +67,13 @@ function expressionBounds(events, windows) {
 
 const beyond = (dev, bounds) => (bounds.release ? 0 : Math.max(0, dev - bounds.late)) + Math.min(0, dev + bounds.early);
 
-function align(E, P, spb, tol, wildcard, holds, bounds) {
+function align(E, P, spb, tol, wildcard, holds, bounds, endingGroups) {
   const n = E.length, m = P.length, INF = 1e9;
   const dp = Array.from({ length: n }, () => new Float64Array(m).fill(INF));
   const from = Array.from({ length: n }, () => new Int32Array(m).fill(-1));
   for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-    const pc = pitchCost(E[i], P[j].notes, wildcard);
+    const ending = i === n - 1 ? endingGroups?.[j] : null;
+    const pc = pitchCost(E[i], ending?.notes ?? P[j].notes, wildcard);
     let best = i + j + pc, arg = -1; // everything before (i, j) is missing/extra
     for (let i2 = Math.max(0, i - WINDOW); i2 < i; i2++) {
       const flexible = bounds(i2, i);
@@ -89,7 +90,8 @@ function align(E, P, spb, tol, wildcard, holds, bounds) {
   }
   let best = n + m, end = -1;
   for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-    const c = dp[i][j] + (n - 1 - i) + (m - 1 - j);
+    const last = i === n - 1 ? endingGroups?.[j].last ?? j : j;
+    const c = dp[i][j] + (n - 1 - i) + (m - 1 - last);
     if (c < best) { best = c; end = i * m + j; }
   }
   const pairs = [];
@@ -123,8 +125,18 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
   const gap = Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]);
   const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
+  // Align a rolled ending at its first strike, not at the note that happens to complete the triad.
+  const rollWindow = Math.max(220, Math.min(450, 0.75 * target));
+  const endingGroups = !wildcard && E.at(-1)?.freeEnding ? P.map((g, j) => {
+    const notes = new Set(g.raw);
+    let last = j;
+    while (last + 1 < P.length && P[last + 1].t - g.t <= rollWindow) {
+      for (const midi of P[++last].raw) notes.add(midi);
+    }
+    return { last, notes: [...notes].sort((a, b) => a - b) };
+  }) : null;
   const report = (pairs, spb) => finish(E, P, pairs, guided ? target : spb, spb, bpm, barBeats, wildcard, tempoRange, holds, shift,
-    barStarts, shortExcerpt, pace, bounds, shortExcerpt && !guided);
+    barStarts, shortExcerpt, pace, bounds, shortExcerpt && !guided, endingGroups);
   if (!P.length || !n) return report([], target);
   // A clean, in-order read needs no search over alternate alignments.
   if (n === P.length && E.every((e, i) => pitchCost(e, P[i].notes, wildcard) === 0)) {
@@ -140,12 +152,12 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   }
   let bestRun = null;
   for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
-    const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds, bounds);
+    const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds, bounds, endingGroups);
     if (!bestRun || run.cost < bestRun.cost - 1e-9) bestRun = { ...run, spb };
   }
   // Refine the tempo from what was matched, then realign once with it.
   const spb = estimateSpb(E, P, bestRun.pairs, holds, bounds) ?? (expression.length ? target : bestRun.spb);
-  const final = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds, bounds);
+  const final = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds, bounds, endingGroups);
   const pairs = final.cost <= bestRun.cost + 1e-9 ? final.pairs : bestRun.pairs;
   return report(pairs, estimateSpb(E, P, pairs, holds, bounds) ?? spb);
 }
@@ -162,7 +174,7 @@ function estimateSpb(E, P, pairs, holds, bounds) {
   return median(ratios);
 }
 
-function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt, pace, bounds, localPulse) {
+function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange, holds, shift, barStarts, shortExcerpt, pace, bounds, localPulse, endingGroups) {
   const n = E.length, tol = toleranceBeats(E, spb);
   const usedP = new Set(pairs.map(([, j]) => j));
   const events = E.map((e, i) => ({ i, bar: e.bar, inBar: e.inBar, beat: pace ? pace.toWritten(e.beat) : e.beat,
@@ -222,7 +234,9 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
   let pitchOk = 0, timeOk = 0;
   const onTime = (i) => localTiming.has(i) ? localTiming.get(i) === 0 : Math.abs(events[i].dev) <= timingTolerance(i);
   for (const [i, j] of pairs) {
-    const ev = events[i], exp = E[i].notes, got = P[j].raw;
+    const ev = events[i], ending = i === n - 1 ? endingGroups?.[j] : null;
+    const got = ending?.notes ?? P[j].raw;
+    if (ending) for (let k = j + 1; k <= ending.last; k++) usedP.add(k);
     ev.attackTime = P[j].t;
     ev.played = got;
     const pitchGood = pitchCost(E[i], got, wildcard) === 0;
@@ -240,7 +254,7 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
     if (!wildcard && prev) {
       const ev = events[prev[0]], gp = P[prev[1]];
       const expected = E[ev.i];
-      if (g.t - gp.t < 220 && g.raw.every((x) => allowedPitch(expected, x) && !ev.played.includes(x))) {
+      if (!expected.freeEnding && g.t - gp.t < 220 && g.raw.every((x) => allowedPitch(expected, x) && !ev.played.includes(x))) {
         const wasCorrect = pitchCost(expected, ev.played) === 0;
         ev.played = [...ev.played, ...g.raw].sort((a, b) => a - b);
         // Completed but with a wrong key still in it: the chord is not right, only no longer incomplete.
@@ -262,7 +276,9 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
   const continuity = gaps ? Math.max(0, 1 - (stops + 0.5 * hesitations) / gaps) : (pairs.length ? 1 : 0);
   const missed = events.filter((e) => e.status === 'missed').length;
   const tooShort = shortExcerpt && n > 0 && pairs.length === n && steadyGaps === 0;
-  const pass = (wildcard || pitchScore >= 0.9) && (rhythmScore === null || rhythmScore >= 0.85) && stops === 0
+  const ending = E.at(-1)?.freeEnding ? events.at(-1) : null;
+  const correctEnding = !ending || wildcard || pitchCost(E.at(-1), ending.played) === 0;
+  const pass = correctEnding && (wildcard || pitchScore >= 0.9) && (rhythmScore === null || rhythmScore >= 0.85) && stops === 0
     && (tempoOk || tooShort) && missed <= Math.floor(n * 0.1);
   const byBar = new Map();
   for (const e of events) if (e.status !== 'ok') byBar.set(e.bar, (byBar.get(e.bar) ?? 0) + 1);
@@ -300,14 +316,18 @@ export class StudyFollower {
   constructor(perf, { holdChord = false } = {}) {
     this.perf = perf; this.i = 0; this.got = new Set(); this.errors = perf.map(() => 0); this.holdChord = holdChord;
   }
-  release(midi) { if (this.holdChord) this.got.delete(midi); }
+  release(midi) { if (this.holdChord && !this.current?.freeEnding) this.got.delete(midi); }
   resetChord() { this.got.clear(); }
   get done() { return this.i >= this.perf.length; }
   get current() { return this.perf[this.i]; }
   press(midi) {
     if (this.done) return { type: 'done' };
     const e = this.perf[this.i];
-    if (!allowedPitch(e, midi)) { this.errors[this.i]++; return { type: 'wrong', i: this.i, errors: this.errors[this.i] }; }
+    if (!allowedPitch(e, midi)) {
+      if (e.freeEnding) this.resetChord();
+      this.errors[this.i]++;
+      return { type: 'wrong', i: this.i, errors: this.errors[this.i] };
+    }
     this.got.add(midi);
     if (pitchCost(e, [...this.got]) === 0) {
       const i = this.i; this.i++; this.got = new Set();

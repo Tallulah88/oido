@@ -232,9 +232,13 @@ export function pieceFeedback(result, q, sys = 'es') {
   for (const e of result.events) {
     const p = c.perf[e.i];
     if (e.status === 'missed') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'missed',
-      text: `${where(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : p.freeEnding ? 'el acorde de cierre' : expectedNames(c, p, sys).join('-')}` });
+      text: `${where(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : p.freeEnding
+        ? p.freeEnding.needed === 1 ? 'una nota del acorde de cierre' : 'el acorde de cierre'
+        : expectedNames(c, p, sys).join('-')}` });
     else if (e.status === 'wrong' || e.status === 'partial') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'pitch',
-      text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; ${p.freeEnding ? 'el cierre de esta práctica reconoce la tríada' : 'está escrito'} ${expectedNames(c, p, sys).join('-')}` });
+      text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; ${p.freeEnding
+        ? p.freeEnding.needed === 1 ? 'elige una nota del acorde' : 'el cierre de esta práctica reconoce la tríada'
+        : 'está escrito'} ${expectedNames(c, p, sys).join('-')}` });
     else if (!advisory && (e.status === 'late' || e.status === 'early')) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
       text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'} (${Math.abs(e.dev).toFixed(2)} pulsos)` });
   }
