@@ -40,6 +40,8 @@ const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)
 const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
 export const DYNAMICS = { ppp: .38, pp: .49, p: .62, mp: .8, mf: 1, f: 1.17, ff: 1.31, fff: 1.39 };
 export function dynamicAt(c, hand, beat) {
+  const ramp = c.wedgePlayback?.[hand]?.find((m) => beat >= m.from && beat < m.to);
+  if (ramp) return ramp.initial + (ramp.final - ramp.initial) * (beat - ramp.from) / (ramp.to - ramp.from);
   let level = c.initialDynamics?.[hand] ?? 1;
   for (const mark of c.dynamics ?? []) {
     if (mark.beat > beat + EPS) break;
@@ -260,8 +262,34 @@ export function compilePiece(piece) {
       throw new Error(`La ligadura de fraseo del compás ${m.start.bar + (pickup ? 0 : 1)} debe enlazar dos notas de la misma voz.`);
     }
   }
+  const wedges = (piece.wedges ?? []).map((m) => {
+    const point = ({ bar, inBar }, end) => {
+      const first = pickup && bar === 0 ? shift : 0;
+      if (!Number.isInteger(bar) || bar < 0 || bar >= bars || !Number.isFinite(inBar) ||
+          inBar < first - EPS || (end ? inBar > barLens[bar] + EPS : inBar >= barLens[bar] - EPS)) {
+        throw new Error('Extremo de regulador fuera del compás.');
+      }
+      return { bar, inBar, beat: barStarts[bar] + inBar };
+    };
+    const start = point(m.start, false), end = point(m.end, true);
+    if (end.beat <= start.beat + EPS) throw new Error('El regulador debe terminar después de su inicio.');
+    return { ...m, start, end };
+  });
+  const wedgePlayback = Object.fromEntries(['left', 'right'].map((hand) => {
+    const applicable = wedges.filter((m) => !m.hand || m.hand === hand);
+    const levels = dynamics.filter((m) => !m.hand || m.hand === hand);
+    return [hand, applicable.flatMap((m) => {
+      const from = m.start.beat, to = m.end.beat;
+      if (m.niente || applicable.some((other) => other !== m && other.start.beat < to - EPS && other.end.beat > from + EPS)
+          || levels.some((level) => level.beat > from + EPS && level.beat < to - EPS)) return [];
+      const at = (beat) => DYNAMICS[levels.findLast((level) => Math.abs(level.beat - beat) < EPS)?.kind];
+      const initial = at(from), final = at(to);
+      if (m.kind === 'crescendo' ? !(final > initial) : !(final < initial)) return [];
+      return [{ from, to, initial, final }];
+    })];
+  }));
   return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
-    barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics };
+    barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics, wedges, wedgePlayback };
 }
 
 export function indexAttacks(staves, holds) {
@@ -617,7 +645,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const guide = labels === 'guide';
   const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two, guide ? sys : null);
   const nDraw = lists.length, grand = nDraw === 2;
-  const staffGap = (labels ? 92 : 76) + (c.dynamics?.length ? 16 : 0) + (c.slurs?.length ? 20 : 0);
+  const staffGap = (labels ? 92 : 76) + (c.dynamics?.length ? 16 : 0) + (c.slurs?.length ? 20 : 0) + (c.wedges?.length ? 24 : 0);
   const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0)
     + (c.expression?.length ? 24 : 0) + (c.tempoDirections?.length ? 24 : 0);
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
@@ -995,10 +1023,35 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     const k = bars[mark.bar].system, y = staffTop(k, d) + (labels ? 107 : 94);
     out += `<text class="dynamic-mark" data-dynamic="${mark.kind}" x="${xAt(mark.bar, mark.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="20" font-weight="700" font-style="italic">${mark.kind}</text>`;
   }
+  for (const mark of c.wedges ?? []) {
+    const d = mark.hand ? drawn.findIndex((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === mark.hand) : 0;
+    if (d < 0) continue;
+    const from = bars[mark.start.bar].system, to = bars[mark.end.bar].system;
+    const growing = mark.kind === 'crescendo';
+    const gap = (beat) => 7 * (growing ? beat - mark.start.beat : mark.end.beat - beat) / (mark.end.beat - mark.start.beat);
+    for (let k = from; k <= to; k++) {
+      const first = systems[k].bars[0], last = systems[k].bars.at(-1);
+      const begins = k === from && !mark.start.open, ends = k === to && !mark.end.open;
+      const a = begins ? xAt(mark.start.bar, mark.start.inBar) : bars[first].x + 3;
+      const b = ends ? xAt(mark.end.bar, mark.end.inBar) : bars[last].end - 4;
+      if (b <= a) continue;
+      const g0 = Math.max(0, gap(begins ? mark.start.beat : Math.max(0, c.barStarts[first])));
+      const g1 = Math.max(0, gap(ends ? mark.end.beat : c.barStarts[last] + barLen(c, last)));
+      const y = staffTop(k, d) + (labels ? 115 : 94) + (c.dynamics?.length ? 22 : 0) + (c.slurs?.length ? 12 : 0);
+      const path = (sign) => `M${a.toFixed(1)} ${(y + sign * g0).toFixed(1)}L${b.toFixed(1)} ${(y + sign * g1).toFixed(1)}`;
+      const circle = mark.niente && (growing ? begins : ends)
+        ? `<circle cx="${(growing ? a - 3 : b + 3).toFixed(1)}" cy="${y}" r="3"/>` : '';
+      bottomY = Math.max(bottomY, y + 12);
+      out += `<g class="dynamic-wedge" data-wedge="${mark.kind}" fill="none" stroke="currentColor" stroke-width="1.5"><title>${growing ? 'Crescendo' : 'Diminuendo'}</title><path d="${path(1)}${path(-1)}"/>${circle}</g>`;
+    }
+  }
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
   const height = Math.ceil(bottomY) + lift;
   const directions = (c.tempoDirections ?? []).map((m) => `${TEMPO_DIRECTIONS[m.kind]}, compás ${barNo(c, m.bar)}`);
+  const regulators = (c.wedges ?? []).filter((m) => !m.hand || drawn.some((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === m.hand))
+    .map((m) => `${m.kind}, compases ${barNo(c, m.start.bar)} a ${barNo(c, m.end.bar)}`);
   const description = [describePiece(c, title), ...directions, ...(c.dynamics ?? []).map((m) => `${m.kind}, compás ${barNo(c, m.bar)}`),
+    ...regulators,
     ...(c.perf.at(-1)?.freeEnding ? ['Compás final: acorde de disposición libre'] : [])].join('. ');
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }

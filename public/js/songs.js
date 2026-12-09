@@ -116,9 +116,9 @@ export function songPiece(song) {
     ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.dynamics?.length ? { dynamics: song.dynamics.map((m) => ({ bar: m.bar - first, inBar: m.beat - 1, kind: m.kind, hand: m.hand })) } : {}),
-    ...(song.slurs?.length ? { slurs: song.slurs.map(({ start, end, ...m }) => ({ ...m,
-      start: { bar: start.bar - first, inBar: start.beat - 1 },
-      end: { bar: end.bar - first, inBar: end.beat - 1 } })) } : {}),
+    ...Object.fromEntries(['slurs', 'wedges'].filter((key) => song[key]?.length).map((key) => [key,
+      song[key].map(({ start, end, ...m }) => ({ ...m, start: { bar: start.bar - first, inBar: start.beat - 1 },
+        end: { bar: end.bar - first, inBar: end.beat - 1 } }))])),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
 export const songHands = (song) => ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
@@ -182,16 +182,25 @@ export function validateSong(raw) {
       return { bar: m.bar, beat: m.beat ?? 1, kind: m.kind, ...(m.hand && { hand: m.hand }) };
     });
   }
+  const spanPoint = (m) => {
+    if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beat) || m.beat < 1) throw new Error('Extremo de indicación musical no válido.');
+    return { bar: m.bar, beat: m.beat };
+  };
   if (raw.slurs !== undefined) {
     if (!Array.isArray(raw.slurs) || raw.slurs.length > 1000) throw new Error('Se admiten hasta 1000 ligaduras de fraseo.');
-    const point = (m) => {
-      if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beat) || m.beat < 1) throw new Error('Extremo de ligadura de fraseo no válido.');
-      return { bar: m.bar, beat: m.beat };
-    };
     song.slurs = raw.slurs.map((m) => {
       if (!m || !['left', 'right'].includes(m.hand) || ![1, 2].includes(m.voice) ||
           (m.side !== undefined && !['above', 'below'].includes(m.side))) throw new Error('Ligadura de fraseo no válida.');
-      return { hand: m.hand, voice: m.voice, start: point(m.start), end: point(m.end), ...(m.side && { side: m.side }) };
+      return { hand: m.hand, voice: m.voice, start: spanPoint(m.start), end: spanPoint(m.end), ...(m.side && { side: m.side }) };
+    });
+  }
+  if (raw.wedges !== undefined) {
+    if (!Array.isArray(raw.wedges) || raw.wedges.length > 500) throw new Error('Se admiten hasta 500 reguladores.');
+    song.wedges = raw.wedges.map((m) => {
+      if (!m || !['crescendo', 'diminuendo'].includes(m.kind) || (m.hand !== undefined && !['right', 'left'].includes(m.hand))
+          || (m.niente !== undefined && typeof m.niente !== 'boolean')) throw new Error('Regulador no válido.');
+      return { kind: m.kind, start: spanPoint(m.start), end: spanPoint(m.end),
+        ...(m.hand && { hand: m.hand }), ...(m.niente && { niente: true }) };
     });
   }
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up

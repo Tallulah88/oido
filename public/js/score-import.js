@@ -210,6 +210,12 @@ export function bindScoreImport({ sound, installed }) {
           <div data-slur-list></div>
           <button type="button" data-slur-add>Añadir ligadura</button>
         </details>
+        <details>
+          <summary>Corregir reguladores</summary>
+          <p class="small muted">Las posiciones se cuentan en negras desde 1. Puedes terminar en la barra del compás. El modelo solo gradúa la intensidad si hay dinámicas coherentes en ambos extremos.</p>
+          <div data-wedge-list></div>
+          <button type="button" data-wedge-add>Añadir regulador</button>
+        </details>
         <div class="import-actions"><button type="button" data-review-update>Comprobar cambios</button>
           <button type="button" data-review-save>Guardar borrador</button></div>
         <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
@@ -364,12 +370,12 @@ export function bindScoreImport({ sound, installed }) {
       addDynamic({ bar: current + firstBar, beat, kind: 'mf' }).querySelector('input').focus();
     });
     const slurList = q('[data-slur-list]');
+    const pointFields = (kind, mark, end, label) => `<label>Compás ${label} <input type="number" min="${firstBar}" max="${firstBar + count - 1}" data-${kind}-${end}-bar value="${escape(mark[end].bar)}"></label>
+      <label>Posición ${label} <input type="number" min="1" step="any" data-${kind}-${end}-beat value="${escape(mark[end].beat)}"></label>`;
     function addSlur(mark) {
       const row = document.createElement('fieldset');
       row.className = 'import-actions import-mark';
-      const point = (key, label) => `<label>Compás ${label} <input type="number" min="${firstBar}" max="${firstBar + count - 1}" data-slur-${key}-bar value="${escape(mark[key].bar)}"></label>
-        <label>Posición ${label} <input type="number" min="1" step="any" data-slur-${key}-beat value="${escape(mark[key].beat)}"></label>`;
-      row.innerHTML = `<legend>Ligadura de fraseo</legend>${point('start', 'inicial')}${point('end', 'final')}
+      row.innerHTML = `<legend>Ligadura de fraseo</legend>${pointFields('slur', mark, 'start', 'inicial')}${pointFields('slur', mark, 'end', 'final')}
         <label>Mano <select data-slur-hand><option value="right">Derecha</option><option value="left">Izquierda</option></select></label>
         <label>Voz <select data-slur-voice><option>1</option><option>2</option></select></label>
         <label>Arco <select data-slur-side><option value="">Automático</option><option value="above">Arriba</option><option value="below">Abajo</option></select></label>
@@ -393,6 +399,31 @@ export function bindScoreImport({ sound, installed }) {
       }
       throw new Error('Elige un compás desde el que se puedan enlazar al menos dos notas de la misma voz.');
     });
+    const wedgeList = q('[data-wedge-list]');
+    function addWedge(mark) {
+      const row = document.createElement('fieldset');
+      row.className = 'import-actions import-mark';
+      row.innerHTML = `<legend>Regulador</legend>${pointFields('wedge', mark, 'start', 'inicial')}${pointFields('wedge', mark, 'end', 'final')}
+        <label>Tipo <select data-wedge-kind><option value="crescendo">Crescendo</option><option value="diminuendo">Diminuendo</option></select></label>
+        <label>Mano <select data-wedge-hand><option value="">Ambas</option><option value="right">Derecha</option><option value="left">Izquierda</option></select></label>
+        <label><input type="checkbox" data-wedge-niente> Desde o hasta el silencio</label>
+        <button type="button">Quitar regulador</button>`;
+      row.querySelector('[data-wedge-kind]').value = mark.kind;
+      row.querySelector('[data-wedge-hand]').value = mark.hand ?? '';
+      row.querySelector('[data-wedge-niente]').checked = !!mark.niente;
+      row.querySelector('button').onclick = () => { row.remove(); form.elements.approved.checked = false; q('[data-wedge-add]').focus(); };
+      wedgeList.append(row);
+      return row;
+    }
+    for (const mark of draft.wedges ?? []) addWedge(mark);
+    q('[data-wedge-add]').onclick = act(() => {
+      if (wedgeList.children.length >= 500) throw new Error('Se admiten hasta 500 reguladores.');
+      const c = compilePiece(songPiece(validateSong({ ...draft, ...changes(), wedges: [] })));
+      const bar = current + firstBar, len = c.barLens[current];
+      const start = { bar, beat: 1 + (current === 0 && c.pickup ? len - c.pickup : 0) };
+      addWedge({ start, end: { bar, beat: len + 1 }, kind: 'crescendo' }).querySelector('input').focus();
+      form.elements.approved.checked = false;
+    });
     const readBar = () => {
       for (const f of fields) {
         if (f.value.includes('|')) throw new Error('Edita solo el compás seleccionado, sin barras verticales.');
@@ -409,13 +440,16 @@ export function bindScoreImport({ sound, installed }) {
         return { bar: field('bar') === '' ? null : Number(field('bar')), beat: field('beat') === '' ? 0 : Number(field('beat')),
           kind: field('kind'), ...(field('hand') && { hand: field('hand') }) };
       });
-      const slurs = [...slurList.children].map((row) => {
-        const field = (name) => row.querySelector(`[data-slur-${name}]`).value;
+      const span = (row, kind, properties) => {
+        const field = (name) => row.querySelector(`[data-${kind}-${name}]`).value;
         const point = (key) => ({ bar: field(`${key}-bar`) === '' ? null : Number(field(`${key}-bar`)), beat: Number(field(`${key}-beat`)) });
-        return { start: point('start'), end: point('end'), hand: field('hand'), voice: Number(field('voice')),
-          ...(field('side') && { side: field('side') }) };
-      });
-      return { ...values, bpm: Number(values.bpm), dynamics, slurs,
+        return { start: point('start'), end: point('end'), ...(field('hand') && { hand: field('hand') }), ...properties(field) };
+      };
+      const slurs = [...slurList.children].map((row) => span(row, 'slur', (get) => ({
+        voice: Number(get('voice')), ...(get('side') && { side: get('side') }) })));
+      const wedges = [...wedgeList.children].map((row) => span(row, 'wedge', (get) => ({
+        kind: get('kind'), ...(row.querySelector('[data-wedge-niente]').checked && { niente: true }) })));
+      return { ...values, bpm: Number(values.bpm), dynamics, slurs, wedges,
         ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
     let savedChanges = JSON.stringify(changes());

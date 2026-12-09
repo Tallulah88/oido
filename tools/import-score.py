@@ -280,6 +280,7 @@ def convert(root, args, report):
     changes = []
     ties = {}
     open_slurs, slurs, voice_layers, repaired_bars = {}, [], {}, set()
+    open_wedges, wedges = {}, []
 
     mapped_pages = measure_pages(measures, report.get('pages'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
@@ -374,6 +375,31 @@ def convert(root, args, report):
                     imported_dynamic = False
                     for direction in el.findall('direction-type/*'):
                         word = (direction.text or '').strip().lower().rstrip('.')
+                        if direction.tag == 'wedge':
+                            staff = el.findtext('staff')
+                            kind = direction.get('type')
+                            if staff not in (None, '1', '2') or el.find('voice') is not None or kind not in ('crescendo', 'diminuendo', 'continue', 'stop'):
+                                warn('Regulador con voz, pentagrama o tipo no admitido.', direction)
+                                continue
+                            hand = {'1': 'right', '2': 'left'}.get(staff)
+                            ident = (hand, direction.get('number', '1'))
+                            anchor = (i, offset)
+                            if kind in ('crescendo', 'diminuendo'):
+                                if ident in open_wedges:
+                                    open_wedges[ident] = None
+                                    warn('Inicio de regulador duplicado; coteja sus extremos.', direction)
+                                else:
+                                    open_wedges[ident] = (anchor, kind, direction)
+                            elif kind == 'continue':
+                                if not open_wedges.get(ident):
+                                    warn('Continuación de regulador sin un inicio reconocido.', direction)
+                            else:
+                                start = open_wedges.pop(ident, None)
+                                if not start or start[0] >= anchor:
+                                    warn('Regulador sin extremos inequívocos.', direction)
+                                else:
+                                    wedges.append((hand, start[0], anchor, start[1], start[2], direction))
+                            continue
                         if direction.tag == 'dynamics' and len(direction) == 1 and direction[0].tag in (
                                 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff'):
                             staff = el.findtext('staff')
@@ -633,21 +659,33 @@ def convert(root, args, report):
         shift = F(song['time'][0] * 4, song['time'][1]) - pick if not bar and pick else 0
         return {'bar': bar + first, 'beat': float(offset + shift + 1)}
 
-    def slur_warning(anchor, message, element):
+    def span_warning(anchor, message, element):
         report['warnings'].append({'measure': report['measures'][anchor[0]]['source'],
                                    'message': message, 'musicxml': ET.tostring(element, encoding='unicode').strip()})
 
     for start in open_slurs.values():
         if start:
-            slur_warning(start[0], 'Ligadura de fraseo sin un final reconocido.', start[2])
+            span_warning(start[0], 'Ligadura de fraseo sin un final reconocido.', start[2])
     for (staff, voice), start, stop, side, element in slurs:
         layer = voice_layers.get((start[0], staff, voice))
         if (start[0] in repaired_bars or stop[0] in repaired_bars or
                 layer != voice_layers.get((stop[0], staff, voice))):
-            slur_warning(stop, 'Ligadura de fraseo no trasladada: cambió la voz o se corrigió uno de sus compases.', element)
+            span_warning(stop, 'Ligadura de fraseo no trasladada: cambió la voz o se corrigió uno de sus compases.', element)
             continue
         song.setdefault('slurs', []).append({'hand': 'right' if staff == 1 else 'left', 'voice': layer + 1,
                                               'start': point(start), 'end': point(stop), **({'side': side} if side else {})})
+    for start in open_wedges.values():
+        if start:
+            span_warning(start[0], 'Regulador sin un final reconocido.', start[2])
+    for hand, start, stop, kind, opener, closer in wedges:
+        if not (0 <= start[1] < score[start[0]][1] and 0 <= stop[1] <= score[stop[0]][1]):
+            span_warning(stop, 'Regulador fuera de la duración del compás; coteja sus extremos.', closer)
+            continue
+        niente = (opener if kind == 'crescendo' else closer).get('niente') == 'yes'
+        song.setdefault('wedges', []).append({'kind': kind, 'start': point(start), 'end': point(stop),
+                                               **({'hand': hand} if hand else {}), **({'niente': True} if niente else {})})
+    if song.get('wedges'):
+        report['warnings'].append({'message': 'El modelo solo interpreta reguladores con intensidades escritas y coherentes en ambos extremos; los demás son visuales.'})
     song['notes'] = 'Importación local. Comprueba las notas y los compases con la partitura original antes de practicar.'
     return song
 

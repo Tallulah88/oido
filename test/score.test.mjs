@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter, barOfBeat, barLen } from '../public/js/score.js';
+import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter, barOfBeat, barLen, dynamicAt } from '../public/js/score.js';
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
 import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
 import { songPiece, validateSong } from '../public/js/songs.js';
@@ -53,6 +53,24 @@ test('a section inherits written dynamics without inventing a printed mark or ch
   assert.match(pieceSVG(section), /data-dynamic="f"/);
   assert.doesNotMatch(pieceSVG(section), /data-dynamic="p"/);
   assert.throws(() => validateSong({ ...song, dynamics: [{ bar: 2, beat: 3, kind: 'p' }] }), /Dinámica no válida/);
+});
+
+test('a crescendo needs coherent end levels and preserves its right-hand ramp when practising an excerpt', () => {
+  const song = validateSong({ title: 'Regulador', time: [2, 4], rh: 'C4q D4q | E4q F4q', lh: 'C3h | G3h',
+    wedges: [{ hand: 'right', kind: 'crescendo', start: { bar: 1, beat: 1 }, end: { bar: 2, beat: 2 } }],
+    dynamics: [{ bar: 1, kind: 'p' }, { bar: 2, beat: 2, kind: 'f', hand: 'right' }] });
+  const c = compilePiece(songPiece(song));
+  const p = dynamicAt(c, 'right', 0), f = dynamicAt(c, 'right', 3);
+  assert.equal(dynamicAt(c, 'right', 1), p + (f - p) / 3);
+  assert.equal(dynamicAt(c, 'left', 2), p);
+  assert.equal((pieceSVG(c, { maxBars: 1 }).match(/class="dynamic-wedge"/g) ?? []).length, 2);
+  const excerpt = barExtract(c, 1);
+  assert.equal(dynamicAt(excerpt, 'right', 0), dynamicAt(c, 'right', 2));
+  assert.match(pieceSVG(excerpt), /data-wedge="crescendo"/);
+  const unknown = compilePiece(songPiece({ ...song, dynamics: [song.dynamics[0]] }));
+  assert.equal(dynamicAt(unknown, 'right', 2), p);
+  assert.match(pieceSVG(unknown), /data-wedge="crescendo"/);
+  assert.deepEqual(c.perf, unknown.perf);
 });
 
 test('a phrase slur survives system and exercise cuts without changing ties, notes or timing', () => {

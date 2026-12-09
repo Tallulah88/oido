@@ -161,11 +161,16 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     start: m.start.bar < from ? { bar: 0, inBar: 0, open: true } : { ...m.start, bar: m.start.bar - from },
     end: m.end.bar > to ? { bar: to - from, inBar: lens[to], open: true } : { ...m.end, bar: m.end.bar - from },
   }));
+  const wedges = compiled.wedges?.filter((m) => m.start.beat < base + totalBeats - 1e-9 && m.end.beat > base + 1e-9)
+    .map((m) => ({ ...m, start: { ...m.start, beat: m.start.beat - base, bar: Math.max(0, m.start.bar - from), open: m.start.open || m.start.bar < from },
+      end: { ...m.end, beat: m.end.beat - base, bar: Math.min(to - from, m.end.bar - from), open: m.end.open || m.end.bar > to } }));
+  const wedgePlayback = Object.fromEntries(['left', 'right'].map((hand) => [hand, (compiled.wedgePlayback?.[hand] ?? [])
+    .filter((m) => m.from < base + totalBeats && m.to > base).map((m) => ({ ...m, from: m.from - base, to: m.to - base }))]));
   const initialDynamics = Object.fromEntries(['left', 'right'].map((hand) => [hand, dynamicAt(compiled, hand, base - 1e-6)]));
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
-  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, initialDynamics, uncertainTempoAtStart,
+  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, initialDynamics, uncertainTempoAtStart,
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from], time: barTime(compiled, from), timeBars: slice(compiled.timeBars),
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),

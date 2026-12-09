@@ -361,7 +361,7 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 .import-original-notes { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; font-size: .88rem; }
 .import-mark { align-items: end; padding-bottom: .4rem; min-inline-size: 0; }
 #score-import .import-mark label { margin: 0; }
-.import-mark input { width: 5rem; }
+.import-mark input[type="number"] { width: 5rem; }
 @media (max-width: 680px) {
   .import-grid, .import-fields { grid-template-columns: minmax(0, 1fr); }
 }

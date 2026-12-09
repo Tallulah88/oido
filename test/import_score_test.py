@@ -33,6 +33,7 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 <direction><direction-type><words>Rubato</words></direction-type><sound tempo="96"/></direction>
 {note('C5', 4, 'quarter', other='<notations><ornaments><mordent placement="above"/></ornaments><slur type="start" placement="above"/></notations>')}
 <direction><direction-type><dynamics><pp/></dynamics></direction-type><sound tempo="100" dynamics="32"/></direction>
+<direction><direction-type><wedge type="crescendo" number="2"/></direction-type><staff>1</staff></direction>
 {note('D5', 4, 'quarter', other='<tie type="start"/>')}
 {BACK}{note('G4', 8, 'half', voice=2, other='<notations><articulations><tenuto/></articulations></notations>')}
 {BACK}{note('C3', 8, 'half', staff=2, voice=3)}
@@ -40,6 +41,7 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 <measure number="11">
 {note('D5', 4, 'quarter', other='<tie type="stop"/><notations><slur type="stop"/></notations>')}
 <note><rest/><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+<direction><direction-type><wedge type="stop" number="2"/></direction-type><staff>1</staff></direction>
 {BACK}{note('E3', 8, 'half', staff=2, voice=3)}
 <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>
 </measure>
@@ -47,6 +49,15 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_wedge_stop_is_matched_by_staff_and_number(self):
+        xml = FIXTURE.replace('<wedge type="stop" number="2"/></direction-type><staff>1</staff>',
+                              '<wedge type="stop" number="2"/></direction-type><staff>2</staff>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertNotIn('wedges', song)
+        self.assertEqual({w['measure'] for w in report['warnings'] if '<wedge' in w.get('musicxml', '')}, {'10', '11'})
+
     def test_compound_time_changes_and_confirmed_initial_meter_keep_exact_durations(self):
         missing_meter = ATTR.replace('<time><beats>2</beats><beat-type>4</beat-type></time>', '')
         xml = (f'<score-partwise><part id="P1"><measure number="1">{missing_meter}'
@@ -164,6 +175,8 @@ class ImportScoreTests(unittest.TestCase):
             self.assertEqual(song['dynamics'], [{'bar': 1, 'beat': 2, 'kind': 'pp'}])
             self.assertEqual(song['slurs'], [{'hand': 'right', 'voice': 1, 'side': 'above',
                                               'start': {'bar': 1, 'beat': 1}, 'end': {'bar': 2, 'beat': 1}}])
+            self.assertEqual(song['wedges'], [{'hand': 'right', 'kind': 'crescendo',
+                                               'start': {'bar': 1, 'beat': 2}, 'end': {'bar': 2, 'beat': 3}}])
             review = json.loads((folder / 'revision.json').read_text(encoding='utf-8'))
             self.assertTrue(review['draft_valid'])
             self.assertEqual(review['measures'], [{'source': '10', 'oido': 1}, {'source': '11', 'oido': 2}])
