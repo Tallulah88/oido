@@ -23,6 +23,17 @@ test('6/8 keeps its signature and dotted-quarter pulse even next to an equally l
   assert.equal(model.demonstration.barTimes[0], 1.5);
 });
 
+test('articulations engrave and shape the model without moving practice attacks', () => {
+  const c = compilePiece({ key: 'C#', time: [4, 4], staves: [{ clef: 'treble', voice: 'C#4q%staccato D#4q%tenuto E#4q%accent F#4q' }] });
+  const svg = pieceSVG(c);
+  assert.equal((svg.match(/\uE262/g) ?? []).length, 7);
+  for (const symbol of ['staccato', 'tenuto', 'accent']) assert.ok(svg.includes(`data-articulation="${symbol}"`));
+  assert.deepEqual(c.perf.map((e) => e.beat), [0, 1, 2, 3]);
+  const model = pieceScript(c, 60);
+  assert.ok(model[0].dur < model[3].dur && model[1].dur > model[3].dur);
+  assert.ok(model[2].vel > model[3].vel);
+});
+
 test('pitch spelling, key signatures and token syntax', () => {
   assert.deepEqual([parsePitch('C4').midi, parsePitch('F#4').midi, parsePitch('Bb3').midi, parsePitch('A0').midi], [60, 66, 58, 21]);
   assert.equal(parsePitch('Cb4').midi, 59); // spelled as C flat, sounds B3

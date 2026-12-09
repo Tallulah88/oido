@@ -353,6 +353,8 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 #score-import progress { accent-color: var(--accent); }
 #score-import li progress { width: 3rem; }
 #score-import img { display: block; width: 100%; height: auto; background: white; }
+.import-pdf-scroll { overflow: auto; max-height: 65vh; }
+#score-import .import-pdf-scroll img { width: var(--import-zoom, 100%); max-width: none; }
 #score-import [data-import-page] { width: 5rem; }
 .import-score { overflow: auto; }
 .import-score svg { min-width: 29rem; }

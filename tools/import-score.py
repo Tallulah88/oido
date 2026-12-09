@@ -17,8 +17,8 @@ from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 16 * 1024 * 1024
-MAJOR = dict(enumerate(('Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E'), -4))
-MINOR = dict(enumerate(('Fm', 'Cm', 'Gm', 'Dm', 'Am', 'Em', 'Bm', 'F#m', 'C#m'), -4))
+MAJOR = dict(enumerate(('Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'), -7))
+MINOR = dict(enumerate(('Abm', 'Ebm', 'Bbm', 'Fm', 'Cm', 'Gm', 'Dm', 'Am', 'Em', 'Bm', 'F#m', 'C#m', 'G#m', 'D#m', 'A#m'), -7))
 PITCH = {-1: 'b', 0: '', 1: '#', 2: 'x'}
 DURATIONS = {F(n) * (F(2, 3) if triplet else 1) * (F(3, 2) if dot else 1):
              name + ('3' if triplet else '') + ('.' if dot else '')
@@ -48,7 +48,7 @@ def parse_pages(text, count):
     return selected
 
 
-def run_audiveris(pdf, pages, executable, workspace):
+def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None):
     try:
         from pypdf import PdfReader, PdfWriter
         from pypdf.errors import PyPdfError
@@ -63,13 +63,18 @@ def run_audiveris(pdf, pages, executable, workspace):
         if not count:
             raise ImportError('El PDF no tiene páginas.')
         chosen = parse_pages(pages, count) if pages else list(range(1, count + 1))
+        if report is not None:
+            report.update(pages=chosen, stage='recognition')
         writer = PdfWriter()
         for page in chosen:
             writer.add_page(reader.pages[page - 1], excluded_keys=('/Annots', '/B'))
         writer.write(subset)
     except PyPdfError as exc:
         raise ImportError(f'No se pudo leer el PDF: {exc}') from exc
-    command = [executable, '-batch', '-export', '-output', str(workspace), '--', str(subset)]
+    command = [executable, '-batch', '-export', '-output', str(workspace)]
+    if dpi:
+        command += ['-constant', f'org.audiveris.omr.image.ImageLoading.pdfResolution={dpi}']
+    command += ['--', str(subset)]
     with (workspace / 'audiveris.log').open('wb') as log:
         with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
             deadline = time.monotonic() + 900
@@ -81,7 +86,17 @@ def run_audiveris(pdf, pages, executable, workspace):
                 time.sleep(0.25)
             status = process.returncode
     exports = sorted(p for p in workspace.iterdir() if p.suffix.lower() in ('.xml', '.musicxml', '.mxl'))
+    log_text = (workspace / 'audiveris.log').read_text(encoding='utf-8', errors='replace')
+    if report is not None and 'Missing support for' in log_text:
+        report['warnings'].append({'message': 'Audiveris no tiene todos los idiomas OCR solicitados. Coteja tempos impresos e indicaciones de texto.'})
     if status or len(exports) != 1:
+        if 'No system found' in log_text:
+            failed = sorted({int(sheet) for sheet in re.findall(r'\[seleccion#(\d+)\].*No system found', log_text)
+                             if 1 <= int(sheet) <= len(chosen)})
+            if report is not None:
+                report['failed_pages'] = [chosen[sheet - 1] for sheet in failed]
+            raise ImportError('Audiveris no detectó sistemas de pentagramas en una o más páginas. '
+                              'Revisa las páginas elegidas y prueba otra resolución.')
         raise ImportError(f'Audiveris devolvió {status} y produjo {len(exports)} partituras. '
                           'Revisa audiveris.log y el .omr; importa cada MusicXML revisado por separado.')
     return exports[0], chosen
@@ -173,6 +188,28 @@ def rest_tokens(length):
     return tokens
 
 
+def measure_preview(measure):
+    notes = measure.findall('note')
+    return {'notes': [
+        {'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
+         'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
+         'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
+         'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,
+         'grace': n.find('grace') is not None, 'dots': len(n.findall('dot')),
+         'ratio': [n.findtext('time-modification/actual-notes'), n.findtext('time-modification/normal-notes')]
+         if n.find('time-modification') is not None else None}
+        for n in notes[:160]], 'notes_truncated': len(notes) > 160}
+
+
+def measure_pages(measures, pages):
+    starts = [i for i, measure in enumerate(measures)
+              if i and measure.find("print[@new-page='yes']") is not None]
+    if not pages or len(starts) + 1 != len(pages):
+        return {}
+    return {i: page for (start, stop), page in zip(zip([0, *starts], [*starts, len(measures)]), pages)
+            for i in range(start, stop)}
+
+
 def convert(root, args, report):
     parts = root.findall('part')
     if args.part:
@@ -196,20 +233,15 @@ def convert(root, args, report):
     changes = []
     ties = {}
 
+    mapped_pages = measure_pages(measures, report.get('pages'))
     for i, measure in enumerate(measures):
         label = measure.get('number', str(i + 1))
-        report['measures'].append({'source': label, 'oido': None})
+        info = {'source': label, 'oido': None}
+        if i in mapped_pages:
+            info['page'] = mapped_pages[i]
+        report['measures'].append(info)
         if getattr(args, 'review_source', False):
-            original = report['measures'][-1]
-            original['notes'] = [
-                {'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
-                 'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
-                 'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
-                 'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,
-                 'grace': n.find('grace') is not None, 'dots': len(n.findall('dot'))}
-                for n in measure.findall('note')[:160]
-            ]
-            original['notes_truncated'] = len(measure.findall('note')) > 160
+            info.update(measure_preview(measure))
 
         def warn(message, element=None):
             item = {'measure': label, 'message': message}
@@ -233,6 +265,11 @@ def convert(root, args, report):
                         if (n, d) != (6, 8) and (d != 4 or not 1 <= n <= 7 or (not i and n < 2)):
                             raise ImportError(f'Compás {n}/{d} no admitido por Oído.')
                         meter = [n, d]
+                        if not i and args.meter and getattr(args, 'override_header', False):
+                            requested = [6, 8] if args.meter == '6/8' else [args.meter, 4]
+                            if requested != meter:
+                                warn('Compás inicial corregido por el usuario; se conservan las duraciones reconocidas.')
+                                meter = requested
                     if (sig := el.find('key')) is not None:
                         if cursor or len(el.findall('key')) > 1 or sig.find('fifths') is None:
                             raise ImportError('Armadura no tradicional, distinta por mano o cambiada dentro del compás.')
@@ -241,6 +278,9 @@ def convert(root, args, report):
                         if mode not in ('major', 'minor') or fifths not in MAJOR:
                             raise ImportError('Armadura o modo no admitidos.')
                         key = (MINOR if mode == 'minor' else MAJOR)[fifths]
+                        if not i and getattr(args, 'override_header', False) and args.key and args.key != key:
+                            warn(f'Armadura inicial corregida por el usuario: {key} → {args.key}.')
+                            key = args.key
                     if el.find('transpose') is not None:
                         raise ImportError('La parte transpone; selecciona una parte de piano sin transposición.')
                     if int(el.findtext('staves', '1')) > 2:
@@ -368,6 +408,14 @@ def convert(root, args, report):
                         else:
                             warn(f'Adorno no trasladado: {orn.tag}.', orn)
                     for item in el.findall('notations/*'):
+                        if item.tag == 'tuplet' and token and '3' in token:
+                            warn('Tresillo conservado en duración; su agrupación gráfica se reconstruye en Oído.', item)
+                            continue
+                        if item.tag == 'articulations':
+                            tags = [x.tag for x in item]
+                            if not rest and len(tags) == 1 and tags[0] in ('staccato', 'tenuto', 'accent'):
+                                event.setdefault('articulations', []).append(tags[0])
+                                continue
                         if item.tag not in ('ornaments', 'tied', 'fermata', 'arpeggiate', 'technical'):
                             content = ', '.join(x.tag for x in item) if item.tag == 'articulations' else ''
                             warn(f'Notación no trasladada: {item.tag}{f" ({content})" if content else ""}.', item)
@@ -396,7 +444,7 @@ def convert(root, args, report):
                 pick = end
                 length = pick
             if end != length or length <= 0:
-                raise ImportError(f'Reconocidas {end} negras de {length}; revisa el compás en Audiveris o en un editor MusicXML.')
+                raise ImportError(f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.')
             number = i + (0 if pick else 1)
             report['measures'][-1]['oido'] = number
             if not i:
@@ -426,6 +474,7 @@ def convert(root, args, report):
                 warn('Compás sin notas ni silencios reconocidos.')
             score.append((bars, length))
         except (ValueError, TypeError, ZeroDivisionError) as exc:
+            report['blocked_measure'] = i
             raise ImportError(f'Compás MusicXML {label}: {exc}') from exc
 
     if any(ties.values()):
@@ -498,6 +547,11 @@ def render_voice(events, length, directives, warn):
                     warn('Digitación parcial de un acorde: revisa MusicXML.')
             if len(notes) == 1 and notes[0].endswith('~'):
                 notes, token = base_notes, token + '~'
+            if articulations := event.get('articulations'):
+                if len(notes) == 1 and len(articulations) == 1:
+                    suffix += '%' + articulations[0]
+                else:
+                    warn('Articulación parcial o combinada en un acorde; coteja el MusicXML.')
             out.append(('r' if event['rest'] else notes[0] if len(notes) == 1 else '[' + ' '.join(notes) + ']') + token + suffix)
         pos += dur
     fill(length)
@@ -521,24 +575,32 @@ def validate(file):
 def make_draft(source, args, workspace):
     report = {'input': source.name, 'pages': [], 'measures': [], 'warnings': []}
     try:
+        report['stage'] = 'input'
         if not source.is_file():
             raise ImportError(f'No se encontró el archivo: {source}')
-        if source.suffix.lower() == '.pdf':
+        if cached := getattr(args, 'cached_xml', None):
+            report.update(pages=args.cached_pages, reused_musicxml=True)
+            source = Path(cached)
+        elif source.suffix.lower() == '.pdf':
+            report['stage'] = 'preparation'
             executable = shutil.which(args.audiveris)
             if not executable:
                 raise ImportError('No se encontró Audiveris. Instálalo o indica su ejecutable con --audiveris.')
-            source, report['pages'] = run_audiveris(source, args.pages, executable, workspace)
+            source, report['pages'] = run_audiveris(source, args.pages, executable, workspace, getattr(args, 'dpi', None), report)
         elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
             raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
         report['musicxml'] = source.name
         if source.parent != workspace:
             report['musicxml'] = 'original' + source.suffix
             shutil.copyfile(source, workspace / report['musicxml'])
+        report['stage'] = 'musicxml'
         song = convert(read_score(source), args, report)
         candidate = workspace / 'borrador.json'
         candidate.write_text(json.dumps(song, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        report['stage'] = 'model'
         validate(candidate)
         report['draft_valid'] = True
+        report['stage'] = 'review'
     except Exception as exc:
         report.update(draft_valid=False, error=str(exc))
         raise

@@ -47,6 +47,39 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_pdf_page_mapping_requires_all_page_breaks(self):
+        measures = importer.xml_root(b'<part><measure/><measure/><measure><print new-page="yes"/></measure></part>').findall('measure')
+        self.assertEqual(importer.measure_pages(measures, [8, 10]), {0: 8, 1: 8, 2: 10})
+        self.assertEqual(importer.measure_pages(measures, [8, 9, 10]), {})
+
+    def test_failed_measure_reports_partial_notes_and_cached_retry_keeps_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / 'original.pdf'
+            source.write_bytes(b'Not a PDF: must not be rasterized')
+            cache = folder / 'existing.musicxml'
+            cache.write_text(FIXTURE.replace('<beats>2</beats>', '<beats>3</beats>'), encoding='utf-8')
+            args = SimpleNamespace(title='Revisión', part=None, level=2, meter=None, key=None, pickup=None,
+                                   tempo=None, review_source=True, override_header=True,
+                                   cached_xml=cache, cached_pages=[4])
+            blocked = folder / 'blocked'
+            blocked.mkdir()
+            with self.assertRaisesRegex(importer.ImportError, 'Reconocidas 2 negras de 3'):
+                importer.make_draft(source, args, blocked)
+            report = json.loads((blocked / 'revision.json').read_text(encoding='utf-8'))
+            self.assertEqual((report['stage'], report['blocked_measure'], report['measures'][0]['page']), ('musicxml', 0, 4))
+            self.assertTrue(report['measures'][0]['notes'])
+            self.assertFalse((blocked / 'borrador.json').exists())
+            corrected = folder / 'corrected'
+            corrected.mkdir()
+            args.meter = 2
+            args.tempo = 100
+            report = importer.make_draft(source, args, corrected)
+            self.assertTrue(report['reused_musicxml'])
+            self.assertEqual((corrected / 'original.musicxml').read_bytes(), cache.read_bytes())
+            draft = json.loads((corrected / 'borrador.json').read_text(encoding='utf-8'))
+            self.assertEqual((draft['bpm'], draft['time']), (100, [2, 4]))
+
     def test_six_eight_retains_written_meter_and_dotted_tempo(self):
         attributes = ATTR.replace('<beats>2</beats><beat-type>4</beat-type>', '<beats>6</beats><beat-type>8</beat-type>')
         music = f'''<score-partwise><part id="P1"><measure number="1">{attributes}
@@ -86,14 +119,14 @@ class ImportScoreTests(unittest.TestCase):
             draft = folder / 'borrador.json'
             song = json.loads(draft.read_text(encoding='utf-8'))
             self.assertEqual(song['rh'], 'C5q@mB4 D5q~ | D5q rq')
-            self.assertEqual(song['rh2'], 'G4h | rh')
+            self.assertEqual(song['rh2'], 'G4h%tenuto | rh')
             self.assertEqual(song['lh'], 'C3h | E3h')
             self.assertEqual(song['tempoChanges'], [{'bar': 1, 'beat': 2, 'bpm': 100}])
             self.assertEqual(song['tempoDirections'], [{'bar': 1, 'kind': 'rubato'}])
             review = json.loads((folder / 'revision.json').read_text(encoding='utf-8'))
             self.assertTrue(review['draft_valid'])
             self.assertEqual(review['measures'], [{'source': '10', 'oido': 1}, {'source': '11', 'oido': 2}])
-            for marker in ('<pp', '<tenuto', '<repeat'):
+            for marker in ('<pp', '<repeat'):
                 self.assertTrue(any(marker in w.get('musicxml', '') for w in review['warnings']))
             self.assertFalse((data / 'songs').exists())
             result = cli('install', draft, '--name', 'estudio')

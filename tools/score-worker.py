@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import json
 from pathlib import Path
+from fractions import Fraction
 import sys
 
 spec = importlib.util.spec_from_file_location('import_score', Path(__file__).with_name('import-score.py'))
@@ -12,6 +13,19 @@ spec.loader.exec_module(importer)
 
 
 def run(action, directory, value):
+    if action == 'legacy-preview':
+        report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
+        parts = importer.read_score(directory).findall('part')
+        if value:
+            parts = [part for part in parts if part.get('id') == value]
+        if len(parts) != 1:
+            return {'measures': []}
+        measures = parts[0].findall('measure')
+        pages = importer.measure_pages(measures, report.get('pages'))
+        return {'measures': [
+            {**info, **importer.measure_preview(measure), **({'page': pages[i]} if i in pages else {})}
+            for i, (info, measure) in enumerate(zip(report['measures'], measures))
+        ]}
     source = next(p for p in directory.iterdir()
                   if p.stem == 'source' and p.suffix in ('.pdf', '.xml', '.musicxml', '.mxl'))
     if action in ('inspect', 'page'):
@@ -26,13 +40,17 @@ def run(action, directory, value):
             if not 1 <= number <= len(pdf):
                 raise ValueError('Página fuera del documento.')
             with contextlib.closing(pdf[number - 1]) as page:
-                with contextlib.closing(page.render(scale=min(2, 1000 / max(page.get_size())))) as bitmap:
-                    bitmap.to_pil().save(directory / f'page-{number}.png')
+                with contextlib.closing(page.render(scale=min(3, 2000 / max(page.get_size())))) as bitmap:
+                    bitmap.to_pil().save(directory / f'page-{number}-review.png')
             return {}
     job = json.loads((Path(value) / 'job.json').read_text(encoding='utf-8'))
     workspace = Path(value)
-    options = argparse.Namespace(**job, audiveris=importer.find_audiveris(), pickup=None,
-                                 review_source=source.suffix != '.pdf')
+    if job.get('cached_xml'):
+        job['cached_xml'] = workspace.parent / job['cached_xml']
+    pickup = job.pop('pickup', None)
+    options = argparse.Namespace(**job, audiveris=importer.find_audiveris(),
+                                 pickup=Fraction(pickup) if pickup is not None else None,
+                                 review_source=True, override_header=True)
     importer.make_draft(source, options, workspace)
     return {}
 

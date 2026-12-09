@@ -1,4 +1,4 @@
-import { compilePiece, pieceSVG } from './score.js';
+import { compilePiece, pieceSVG, KEYS, keyName } from './score.js';
 import { pieceQuestionScript, barExtract } from './piece-session.js';
 import { songPiece, validateSong } from './songs.js';
 
@@ -7,6 +7,18 @@ const prefix = '/api/score-import/';
 const meterValue = (value) => value === '6/8' ? value : Number(value.split('/')[0]) || null;
 const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['lh', 'Mano izquierda'], ['lh2', 'Izquierda, segunda voz']];
 const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
+const importStage = { input: 'Archivo de entrada', preparation: 'Preparación del PDF', recognition: 'Reconocimiento o exportación',
+  musicxml: 'Lectura del MusicXML', model: 'Validación en Oído' };
+const keyOptions = '<option value="">Detectar</option>' + Object.keys(KEYS).map((key) => `<option value="${key}">${escape(keyName(key))}</option>`).join('');
+function warningList(warnings) {
+  const groups = new Map();
+  for (const { message, measure } of warnings) {
+    if (!groups.has(message)) groups.set(message, new Set());
+    if (measure != null) groups.get(message).add(measure);
+  }
+  return [...groups].map(([message, measures]) => `<li>${escape(message)}${measures.size
+    ? ` <span class="muted">· Compases: ${escape([...measures].join(', '))}</span>` : ''}</li>`).join('');
+}
 async function api(path, method = 'GET', body) {
   const file = body instanceof Blob;
   const response = await fetch(prefix + path, { method, ...(body !== undefined && {
@@ -98,6 +110,7 @@ export function bindScoreImport({ sound, installed }) {
       $('progress').value = finished;
       $('progress-text').textContent = jobs.length ? `${finished} de ${jobs.length} procesadas` : 'Todavía no hay piezas.';
       syncStart();
+      $('retry-failed').hidden = !jobs.some((j) => j.status === 'error');
       $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
           <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}</span></div>
           <div class="import-actions"><span class="small">${status[j.status]}</span>
@@ -145,7 +158,7 @@ export function bindScoreImport({ sound, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft, pages } = await api(`jobs/${job.id}/review`);
+    const { report, draft, pages, canReuse } = await api(`jobs/${job.id}/review`);
     if (!dialog.open) return;
     const count = draft ? validateSong(draft).bars : 0;
     const firstBar = draft?.pickup ? 0 : 1;
@@ -155,22 +168,31 @@ export function bindScoreImport({ sound, installed }) {
     pane.hidden = false;
     pane.innerHTML = `<div class="import-header"><h3>${escape(job.title)}</h3><button type="button" data-review-back>Volver al lote</button></div>
       <p>${draft ? '<strong>Pendiente de revisión musical.</strong> Comprueba alturas, duraciones, manos y repeticiones. La validación no confirma la fidelidad.' : `<strong>Error bloqueante:</strong> ${escape(report.error || job.error)}`}</p>
-      ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${report.warnings.map((w) =>
-        `<li>${w.measure != null ? `Compás ${escape(w.measure)} · ` : ''}${escape(w.message)}</li>`).join('')}</ul></details>` : ''}
+      ${!draft && importStage[report.stage] ? `<p class="small muted">Etapa: ${importStage[report.stage]}</p>` : ''}
+      ${report.failed_pages?.length ? `<p>Páginas del PDF sin sistemas detectados: ${report.failed_pages.map(escape).join(', ')}.</p>` : ''}
+      ${report.preview_error ? `<p>${escape(report.preview_error)}</p>` : ''}
+      ${report.reused_musicxml ? '<p class="small muted">Se reutilizó el MusicXML del intento anterior.</p>' : ''}
+      ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${pages.length ?
-          `<label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label><div data-review-image></div>` :
+          `<div class="import-actions"><label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label>
+            <label>Zoom <select data-review-zoom><option value="100">100 %</option><option value="150">150 %</option><option value="200">200 %</option><option value="300">300 %</option></select></label></div>
+            <div class="import-pdf-scroll" data-review-image></div>` :
           `<p class="small muted">${escape(job.file)} · ${job.pdf ? 'PDF sin vista disponible' : 'MusicXML'}</p><div data-review-original></div>`}</section>
         <section class="import-pane"><h4>Resultado en Oído</h4>${draft ?
           `<div class="import-actions"><label>Desde el compás <select data-review-bar>${barOptions}</select></label>
             <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
             <div class="notation import-score" data-review-score></div>` :
-          '<p>Corrige la parte o la cabecera reconocida y reintenta. Para otro error de lectura, prueba con un MusicXML corregido o una imagen PDF más clara.</p>'}</section>
+          `<p>La conversión no se puede instalar. ${canReuse ? 'Puedes ajustar la cabecera sin repetir el reconocimiento.' : 'Comprueba el archivo original y las páginas elegidas.'}</p>
+          ${report.measures?.length ? `<label>Compás reconocido <select data-review-partial>${report.measures.map((m, i) =>
+            `<option value="${i}">${escape(m.source)}${i === report.blocked_measure ? ' · error' : ''}</option>`).join('')}</select></label>` : ''}
+          <div data-review-partial-notes></div>`}</section>
       </div>
       ${draft ? `<form data-review-form>
         <details><summary>Corregir título, tempo, notas o silencios</summary>
           <p class="small muted">Corrige el compás seleccionado sin tocar los demás. C4 es do central: C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Deja un espacio entre figuras.</p>
-          <div class="import-fields">${[['title','Título'], ['composer','Compositor'], ['arranger','Arreglista'], ['bpm','Tempo (BPM)']].map(([key, label]) => `<label>${label}<input name="${key}" value="${escape(draft[key])}" ${key === 'bpm' ? 'type="number" min="30" max="260"' : ''}></label>`).join('')}</div>
+          <div class="import-fields">${[['title','Título'], ['composer','Compositor'], ['arranger','Arreglista'], ['bpm','Tempo (BPM)']].map(([key, label]) => `<label>${label}<input name="${key}" value="${escape(draft[key])}" ${key === 'bpm' ? 'type="number" min="30" max="260"' : ''}></label>`).join('')}
+            <label>Armadura inicial <select name="key">${keyOptions}</select></label></div>
           <div class="import-fields">${voiceFields.filter(([key]) => draft[key]).map(([key, label]) =>
             `<label>${label}<textarea data-voice="${key}" rows="2"></textarea></label>`).join('')}</div>
           <button type="button" data-review-update>Comprobar cambios</button>
@@ -181,33 +203,59 @@ export function bindScoreImport({ sound, installed }) {
       </form>` : `<form data-review-retry><div class="import-fields">
         <label>Parte de piano <input name="part" value="${escape(job.options.part)}" placeholder="P1"></label>
         <label>Compás inicial <select name="meter">${$('add').elements.meter.innerHTML}</select></label>
+        <label>Armadura inicial <select name="key">${keyOptions}</select></label>
+        <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
+        <label>Tempo original (negras/min) <input name="tempo" type="number" min="30" max="260" value="${escape(job.options.tempo)}"></label>
+        ${pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">${canReuse ? 'Reutilizar MusicXML' : 'Normal (300 ppp)'}</option>
+          ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option></select></label>` : ''}
         </div><button type="submit">Reintentar conversión</button></form>`}`;
     const q = (selector) => pane.querySelector(selector);
     q('[data-review-back]').onclick = () => { setup(); message(''); $('start').focus(); };
     q('[data-review-back]').focus();
     const original = q('[data-review-page]');
     if (original) {
-      const update = () => setImage(q('[data-review-image]'), job.source, original.value);
+      const image = q('[data-review-image]'), zoom = q('[data-review-zoom]');
+      const update = () => setImage(image, job.source, original.value);
+      zoom.onchange = () => image.style.setProperty('--import-zoom', `${Number(zoom.value)}%`);
       original.onchange = update;
+      if (pages.includes(report.failed_pages?.[0])) original.value = report.failed_pages[0];
       update();
     }
     function showOriginal(index) {
-      const target = q('[data-review-original]');
+      const target = draft ? q('[data-review-original]') : q('[data-review-partial-notes]');
       if (!target) return;
-      const measure = report.measures?.find((m) => m.oido === firstBar + index) ?? report.measures?.at(-1);
-      if (!measure?.notes) return;
+      const measure = draft ? report.measures?.find((m) => m.oido === firstBar + index) : report.measures?.[index];
+      if (!measure?.notes) { target.textContent = 'No hay detalle musical disponible de este compás.'; return; }
       target.innerHTML = `<p>Compás ${escape(measure.source)} del archivo</p><ul class="import-original-notes">${measure.notes.map((n) => {
         const pitch = n.rest ? 'Silencio' : `${n.step ?? '?'}${({ '1': '♯', '-1': '♭', '2': '𝄪', '-2': '𝄫' })[n.alter] ?? ''}${n.octave ?? ''}`;
-        return `<li>${escape(pitch)} · ${escape(figures[n.type] ?? n.type ?? 'sin figura explícita')}${n.dots ? ' con puntillo' : ''}${n.grace ? ' · adorno' : ''}${n.chord ? ' · acorde' : ''} · Pent. ${escape(n.staff)}, voz ${escape(n.voice)}</li>`;
+        return `<li>${escape(pitch)} · ${escape(figures[n.type] ?? n.type ?? 'sin figura explícita')}${n.dots ? ' con puntillo' : ''}${n.ratio ? ` · grupo ${escape(n.ratio.join(':'))}` : ''}${n.grace ? ' · adorno' : ''}${n.chord ? ' · acorde' : ''} · Pent. ${escape(n.staff)}, voz ${escape(n.voice)}</li>`;
       }).join('')}</ul>${measure.notes_truncated ? '<p class="muted small">La lista del compás está abreviada.</p>' : ''}`;
     }
+    function followPage(measure) {
+      if (original && pages.includes(measure?.page) && Number(original.value) !== measure.page) {
+        original.value = measure.page;
+        original.onchange();
+      }
+    }
     if (!draft) {
-      showOriginal(0);
+      const selected = q('[data-review-partial]');
+      if (selected) {
+        selected.value = report.blocked_measure ?? Math.max(0, report.measures.length - 1);
+        selected.onchange = () => {
+          const index = Number(selected.value);
+          followPage(report.measures[index]);
+          showOriginal(index);
+        };
+        selected.onchange();
+      }
       const meter = q('[data-review-retry]').elements.meter;
       meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
+      q('[data-review-retry]').elements.key.value = job.options.key ?? '';
       q('[data-review-retry]').onsubmit = act(async (event) => {
         const form = event.target, values = new FormData(form);
-        await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')) });
+        await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
+          key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,
+          tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null });
         setup();
         await refreshJobs();
       });
@@ -216,6 +264,7 @@ export function bindScoreImport({ sound, installed }) {
       return;
     }
     const form = q('[data-review-form]');
+    form.elements.key.value = draft.key;
     const fields = [...form.querySelectorAll('[data-voice]')];
     const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
     const bar = q('[data-review-bar]');
@@ -235,6 +284,7 @@ export function bindScoreImport({ sound, installed }) {
     };
     function updateScore() {
       showOriginal(current);
+      followPage(report.measures?.find((m) => m.oido === firstBar + current));
       const song = validateSong({ ...draft, ...changes() });
       const compiled = compilePiece(songPiece(song));
       const cut = barExtract(compiled, current, Math.min(current + 3, compiled.bars - 1), { restartTies: true });
@@ -349,6 +399,7 @@ export function bindScoreImport({ sound, installed }) {
     })();
   };
   $('start').onclick = act(async () => { await api('jobs/batch/start', 'POST', {}); await refreshJobs(); });
+  $('retry-failed').onclick = act(async () => { await api('jobs/batch/retry-failed', 'POST', {}); await refreshJobs(); });
   $('jobs').onclick = act(async (event) => {
     const button = event.target.closest('[data-job]');
     if (!button) return;

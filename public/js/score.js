@@ -9,10 +9,13 @@ const STEP_NAMES = { es: ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'], en: [...ST
 export const spelled = (n, sys = 'es') => STEP_NAMES[sys][STEPS.indexOf(n.step)] + ({ 1: '♯', [-1]: '♭', 2: '𝄪', 0: '' }[n.alter]);
 export const DUR = { w: 4, h: 2, q: 1, e: 0.5, s: 0.25, t: 0.125 };
 export const KEYS = { C: 0, G: 1, D: 2, A: 3, E: 4, F: -1, Bb: -2, Eb: -3, Ab: -4,
-  Am: 0, Em: 1, Bm: 2, 'F#m': 3, 'C#m': 4, Dm: -1, Gm: -2, Cm: -3, Fm: -4 };
+  Am: 0, Em: 1, Bm: 2, 'F#m': 3, 'C#m': 4, Dm: -1, Gm: -2, Cm: -3, Fm: -4,
+  Db: -5, Gb: -6, Cb: -7, B: 5, 'F#': 6, 'C#': 7, Bbm: -5, Ebm: -6, Abm: -7, 'G#m': 5, 'D#m': 6, 'A#m': 7 };
 const KEY_NAMES = { C: 'Do mayor', G: 'Sol mayor', D: 'Re mayor', A: 'La mayor', E: 'Mi mayor', F: 'Fa mayor', Bb: 'Si♭ mayor',
   Eb: 'Mi♭ mayor', Ab: 'La♭ mayor', Am: 'La menor', Em: 'Mi menor', Bm: 'Si menor', 'F#m': 'Fa♯ menor', 'C#m': 'Do♯ menor',
-  Dm: 'Re menor', Gm: 'Sol menor', Cm: 'Do menor', Fm: 'Fa menor' };
+  Dm: 'Re menor', Gm: 'Sol menor', Cm: 'Do menor', Fm: 'Fa menor', Db: 'Re♭ mayor', Gb: 'Sol♭ mayor', Cb: 'Do♭ mayor',
+  B: 'Si mayor', 'F#': 'Fa♯ mayor', 'C#': 'Do♯ mayor', Bbm: 'Si♭ menor', Ebm: 'Mi♭ menor', Abm: 'La♭ menor',
+  'G#m': 'Sol♯ menor', 'D#m': 'Re♯ menor', 'A#m': 'La♯ menor' };
 export const keyName = (key) => KEY_NAMES[key] ?? key;
 const SHARPS = 'FCGDAEB', FLATS = 'BEADGCF';
 export function keyAlter(fifths, step) {
@@ -33,7 +36,8 @@ export function parsePitch(text) {
 // Duration: w h q e s t (thirty-second), then 3 for a triplet value (C4e3: a third of a quarter) and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?$/;
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent))?$/;
+const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
 const ORNAMENTS = { m: [0xe56d, 'Mordente inferior'], p: [0xe56c, 'Mordente superior'], g: [0xe562, 'Apoyatura'] };
 export function parseToken(token) {
   const m = TOKEN.exec(token);
@@ -46,6 +50,7 @@ export function parseToken(token) {
   if (ornament && !m[2]) throw new Error('Un adorno necesita una sola nota principal');
   if (arpeggio && !m[1]) throw new Error('Un arpegio necesita un acorde');
   if (m[3]) {
+    if (m[13]) throw new Error('Un silencio no lleva articulación');
     if (m[7]) throw new Error('Un silencio no se liga');
     if (m[8]) throw new Error('Un silencio no lleva digitación');
     return { rest: true, dur, ...shape, notes: [], fermata };
@@ -61,6 +66,7 @@ export function parseToken(token) {
   if (m[8] && m[8].length !== notes.length) throw new Error(`La digitación de ${token} necesita un dedo por nota`);
   if (ornament && ornament.note.midi === notes[0].midi) throw new Error('El adorno y la nota principal necesitan alturas distintas');
   return { rest: false, dur, ...shape, fermata, ...(arpeggio ? { arpeggio: arpeggio.slice(1) || 'plain' } : {}), ...(ornament ? { ornament } : {}),
+    ...(m[13] ? { articulation: m[13] } : {}),
     notes: notes.map(({ own, ...n }, i) => ({ ...n, tieOut: !!m[7] || own, tieIn: false, ...(m[8] ? { finger: Number(m[8][i]) } : {}) })) };
 }
 
@@ -327,8 +333,10 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
       ? Math.min(0.025, beat * 0.20 / Math.max(1, ordered.length - 1), (at(e.beat + e.dur) - t) * 0.45 / Math.max(1, ordered.length - 1)) : 0;
     for (const [i, n] of ordered.entries()) {
       let delay = i * step;
-      const duration = (at(e.beat + durFor(n)) - t) * 0.92;
-      const noteEvent = (midi, start, end) => ({ t: t + start, notes: [midi], dur: end - start, vel: velocity,
+      const length = !n.tieOut && !e.fermata && !e.ornament && !rolled
+        ? (e.articulation === 'staccato' ? 0.55 : e.articulation === 'tenuto' ? 0.99 : 0.92) : 0.92;
+      const duration = (at(e.beat + durFor(n)) - t) * length;
+      const noteEvent = (midi, start, end) => ({ t: t + start, notes: [midi], dur: end - start, vel: e.articulation === 'accent' ? Math.min(1, velocity * 1.17) : velocity,
         ...(trackScore ? { attack: e.perf } : {}) });
       if (trackScore && e.ornament) {
         const { kind, note } = e.ornament;
@@ -780,6 +788,13 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       }
       tipY.set(e, stemTip ?? (dir < 0 ? Math.min(...ys) : Math.max(...ys)));
       if (stemTip !== null) bottomY = Math.max(bottomY, stemTip + 12);
+      if (e.articulation) {
+        const [code, name] = ARTICULATION[e.articulation];
+        const under = dir < 0, y = under ? Math.max(t + 64, ...ys) + 12 : Math.min(t, ...ys) - 12;
+        out += `<g class="articulation" data-articulation="${e.articulation}"><title>${name}</title>${glyph(code + Number(under), x + 7, y)}</g>`;
+        if (under) bottomY = Math.max(bottomY, y + 12);
+        else if (d === 0) highest[k] = Math.min(highest[k], y - 12);
+      }
       if (e.ornament && e.ornament.kind !== 'g') {
         const [code, name] = ORNAMENTS[e.ornament.kind];
         const y = Math.min(t - 8, Math.min(...ys) - 15, stemTip !== null && dir < 0 ? stemTip - 10 : Infinity);

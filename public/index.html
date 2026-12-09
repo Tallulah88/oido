@@ -190,7 +190,10 @@
     <p data-import-message role="status" aria-live="polite"></p>
     <div data-import-setup>
       <section class="import-pane import-lot" aria-labelledby="import-batch-title">
-        <div class="import-header"><h3 id="import-batch-title">Lote guardado</h3><button type="button" class="primary" data-import-start disabled>Convertir lote</button></div>
+        <div class="import-header"><h3 id="import-batch-title">Lote guardado</h3><div class="import-actions">
+          <button type="button" data-import-retry-failed hidden>Reintentar solo fallidas</button>
+          <button type="button" class="primary" data-import-start disabled>Convertir lote</button>
+        </div></div>
         <details data-import-manifests>
           <summary>Cargar un lote preparado</summary>
           <p class="small muted">Guarda un manifiesto llamado <code>lote-nombre.json</code> en la carpeta local <code>data</code>. Al cargarlo, las piezas se añaden sin convertirlas.</p>
