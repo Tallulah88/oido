@@ -271,6 +271,7 @@ def test_duration_repair(page, data):
     expect(row).to_contain_text('Guardada')
     page.get_by_role('button', name='Convertir lote').click()
     row.get_by_role('button', name='Ver error').click()
+    expect(page.locator('[data-review-bar-actions] [data-review-repair]')).to_be_visible()
     page.get_by_text('Corregir compás 1', exact=True).click()
     page.get_by_text('Editar voces como texto', exact=True).click()
     right = page.locator('textarea[name="1:1"]')
@@ -647,9 +648,9 @@ def run_comparison(url, pdf, data, headed):
 
 
 def run_pitch_workflow(url, pdf, screenshots, headed):
-    wrong = note('C8', 8, 'half').replace('<octave>', '<alter>1</alter><octave>')
+    wrong = note('C8', 8, 'half').replace('<note>', '<note><chord/>').replace('<octave>', '<alter>1</alter><octave>')
     xml = (f'<score-partwise><part id="P1"><measure number="8">{ATTR}{note("C4", 8, "half")}</measure>'
-           f'<measure number="8">{wrong}</measure></part></score-partwise>')
+           f'<measure number="8">{note("A3", 8, "half")}{wrong}</measure></part></score-partwise>')
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
         page = browser.new_page(viewport={'width': 1366, 'height': 868}, permissions=['midi', 'midi-sysex'])
@@ -672,6 +673,9 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         expect(page.locator('[data-review-partial]')).to_have_value('1')
         page.locator('[data-review-image] img').evaluate('(img) => img.decode()')
         expect(page.locator('svg .draft-issue')).to_have_count(1)
+        page.get_by_role('button', name='Escuchar compás reconocido').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('1 figura no reproducible')
+        page.get_by_role('button', name='Detener', exact=True).click()
         page.locator('svg .draft-issue .draft-hit').click()
         panel = page.locator('[data-review-note-editor]')
         expect(panel.get_by_label('Octava')).to_have_value('8')

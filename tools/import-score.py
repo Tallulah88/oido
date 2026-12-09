@@ -309,7 +309,7 @@ def rest_tokens(length):
 
 def measure_preview(measure, divisions=1):
     notes = measure.findall('note')
-    positions, cursor, last = [], F(0), F(0)
+    positions, durations, cursor, last = [], [], F(0), F(0)
     for element in measure:
         if element.tag == 'attributes':
             text = element.findtext('divisions')
@@ -324,12 +324,15 @@ def measure_preview(measure, divisions=1):
                 cursor += duration
             elif element.find('chord') is not None:
                 positions.append(float(last))
+                durations.append(float(duration))
             else:
                 last = cursor
                 positions.append(float(cursor))
+                durations.append(float(duration))
                 cursor += duration
     return {'notes': [
-        {'index': index, 'onset': positions[index], 'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
+        {'index': index, 'onset': positions[index], 'duration': durations[index],
+         'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
          'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
          'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
          'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,

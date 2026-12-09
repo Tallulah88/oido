@@ -9,6 +9,27 @@ const engineNames = { audiveris: 'Audiveris', copisteria: 'Copisteria', homr: 'H
 const meterValue = (value) => value.endsWith('/4') ? Number(value.split('/')[0]) : value || null;
 const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['lh', 'Mano izquierda'], ['lh2', 'Izquierda, segunda voz']];
 const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
+function previewMidi(step, octave, alter) {
+  if (octave == null || octave === '') return NaN;
+  return (Number(octave) + 1) * 12 + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[step] + Number(alter ?? 0);
+}
+function previewEvents(notes, bpm) {
+  const seconds = 60 / bpm;
+  const events = [];
+  let omitted = 0;
+  for (const note of notes) {
+    if (note.rest) continue;
+    const midi = previewMidi(note.step, note.octave, note.alter);
+    if (note.grace || !Number.isInteger(midi) || midi < 21 || midi > 108 ||
+        !Number.isFinite(note.onset) || !Number.isFinite(note.duration) ||
+        note.onset < 0 || note.duration <= 0 || note.onset + note.duration > 32) {
+      omitted++;
+      continue;
+    }
+    events.push({ t: .05 + note.onset * seconds, dur: note.duration * seconds, notes: [midi] });
+  }
+  return { events: events.sort((a, b) => a.t - b.t), omitted };
+}
 function writtenPitch(note) {
   return note.rest ? 'Silencio' : `${note.step ?? '?'}${({'-2': '♭♭', '-1': '♭', 1: '♯', 2: '𝄪'})[note.alter] ?? ''}${note.octave ?? ''}`;
 }
@@ -308,7 +329,9 @@ export function bindScoreImport({ sound, midi, installed }) {
           ${report.issues?.length ? `<div class="import-actions"><label>Incidencia <select data-review-locate><option value="">Selecciona una nota marcada</option>${report.issues.map((issue, i) =>
             `<option value="${i}">Compás ${issue.index + 1} · ${escape(issue.message)}</option>`).join('')}</select></label>
             ${report.issues.length > 1 ? '<button type="button" data-review-next-issue>Siguiente incidencia</button>' : ''}</div>` : ''}
-          <div data-review-fragment></div><div data-review-note-editor></div>
+          <div class="import-actions"><button type="button" data-review-draft-play>Escuchar compás reconocido</button>
+            <button type="button" data-review-draft-stop>Detener</button></div>
+          <div data-review-fragment></div><div data-review-note-editor></div><div data-review-bar-actions></div>
           <div data-review-partial-notes></div>`}</section>
       </div>
       ${draft ? `<form data-review-form>
@@ -331,9 +354,9 @@ export function bindScoreImport({ sound, midi, installed }) {
           <p class="small muted">Un cambio de armadura o de compás se aplica desde el comienzo del compás indicado. Cambiar una clave no cambia las alturas.</p>
           <div data-structure-changes></div>
           ${count > 1 ? '<button type="button" data-change-add>Añadir cambio de armadura o compás</button>' : ''}
-          <p class="small muted">Las repeticiones simples no admiten casillas de primera y segunda vez ni saltos.</p>
+          <p class="small muted">Para dos pasadas, puedes indicar casillas contiguas de primera y segunda vez. El final de la repetición es la última barra de la primera casilla. No se admiten saltos complejos.</p>
           <div data-structure-repeats></div>
-          <button type="button" data-repeat-add>Añadir repetición simple</button>
+          <button type="button" data-repeat-add>Añadir repetición</button>
         </details>
         <details>
           <summary>Corregir dinámicas</summary>
@@ -359,7 +382,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <button type="submit" class="primary">Añadir a la biblioteca</button>
       </form>${canReuse && !job.compare ? `<details>
         <summary>Volver a interpretar el MusicXML</summary>
-        <p class="small muted">Crea otro borrador con el importador actual, sin volver a ejecutar Audiveris. Este borrador y sus correcciones no cambian. Guarda primero cualquier edición abierta que quieras conservar.</p>
+        <p class="small muted">Crea otro borrador con el importador actual, sin volver a reconocer el PDF. Este borrador y sus correcciones no cambian. Guarda primero cualquier edición abierta que quieras conservar.</p>
         <button type="button" data-review-reanalyze>Crear otra revisión</button>
       </details>` : ''}` : `${repair ? `<form data-review-repair>
         <details><summary>Corregir compás ${escape(repair.label)}</summary>
@@ -612,7 +635,30 @@ export function bindScoreImport({ sound, midi, installed }) {
     if (!draft) {
       const selected = q('[data-review-partial]');
       const fragment = q('[data-review-fragment]'), editor = q('[data-review-note-editor]');
+      const correction = q('[data-review-repair]');
+      const partialForm = q('[data-review-partial-form]');
+      const play = q('[data-review-draft-play]'), stop = q('[data-review-draft-stop]');
+      const barActions = q('[data-review-bar-actions]');
       const issues = report.issues ?? [];
+      if (correction) barActions.append(correction);
+      if (partialForm) barActions.append(partialForm);
+      const bpm = Number(job.options.tempo) || 80;
+      play.onclick = act(async () => {
+        const measure = report.measures?.[Number(selected?.value)];
+        const { events, omitted } = previewEvents(measure?.notes ?? [], bpm);
+        if (!events.length) throw new Error('No hay notas con altura y duración reproducibles en este compás.');
+        stopAudio();
+        const token = ++audio;
+        recording = true;
+        const result = await sound.play(events);
+        if (token !== audio) return;
+        if (result.cancelled) { recording = false; throw new Error('El motor de sonido está ocupado.'); }
+        const missing = omitted ? ` · ${omitted} ${omitted === 1 ? 'figura no reproducible' : 'figuras no reproducibles'}` : '';
+        const truncated = measure?.notes_truncated ? ' · vista abreviada' : '';
+        message(`Escuchando lectura provisional a ${bpm} BPM${missing}${truncated}.`);
+        setTimeout(() => { if (token === audio) { recording = false; message(''); } }, result.endsIn * 1000);
+      });
+      stop.onclick = () => { stopAudio(); message(''); };
       function editNote(index, event) {
         const note = report.measures[index]?.notes?.[event];
         if (!note?.step) return;
@@ -641,9 +687,8 @@ export function bindScoreImport({ sound, midi, installed }) {
           capture.setAttribute('aria-pressed', 'false');
         });
         form.querySelector('[data-preview-pitch]').onclick = act(async () => {
-          const midi = (Number(form.elements.octave.value) + 1) * 12 +
-            { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[form.elements.step.value] + Number(form.elements.alter.value);
-          if (midi < 21 || midi > 108) throw new Error('Elige una altura dentro del teclado para escucharla.');
+          const midi = previewMidi(form.elements.step.value, form.elements.octave.value, form.elements.alter.value);
+          if (!Number.isInteger(midi) || midi < 21 || midi > 108) throw new Error('Elige una altura dentro del teclado para escucharla.');
           stopAudio();
           recording = true;
           await sound.play([{ t: .05, dur: .45, notes: [midi] }]);
@@ -691,13 +736,17 @@ export function bindScoreImport({ sound, midi, installed }) {
       if (selected) {
         selected.value = report.blocked_measure ?? Math.max(0, report.measures.length - 1);
         selected.onchange = () => {
+          stopAudio();
           const index = Number(selected.value);
           followPage(report.measures[index]);
           showOriginal(index);
           showFragment(index);
+          if (correction) correction.hidden = index !== repair.index;
+          if (partialForm) partialForm.hidden = index !== report.partial_candidate.index;
+          play.disabled = !previewEvents(report.measures[index]?.notes ?? [], bpm).events.length;
         };
         selected.onchange();
-      }
+      } else play.disabled = true;
       const locate = q('[data-review-locate]');
       if (locate) {
         locate.value = String(issues.findIndex((issue) => issue.index === Number(selected.value)));
@@ -717,9 +766,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       const meter = q('[data-review-retry]').elements.meter;
       meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
       q('[data-review-retry]').elements.key.value = job.options.key ?? '';
-      const correction = q('[data-review-repair]');
       let unsavedRepair = false;
-      const partialForm = q('[data-review-partial-form]');
       if (partialForm) partialForm.onsubmit = (e) => {
         e.preventDefault();
         return act(async () => {

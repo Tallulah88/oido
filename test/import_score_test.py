@@ -248,7 +248,8 @@ class ImportScoreTests(unittest.TestCase):
                                                           'legacy-preview', str(blocked / 'original.musicxml')]))
             self.assertEqual([(m['source'], m['page'], m['oido']) for m in preview['measures']],
                              [('10', 4, None), ('11', 4, None)])
-            self.assertTrue(preview['measures'][1]['notes'])
+            self.assertEqual([(n['onset'], n['duration']) for n in preview['measures'][1]['notes']],
+                             [(0, 1), (1, 1), (0, 2)])
             corrected = folder / 'corrected'
             corrected.mkdir()
             args.meter = 2
