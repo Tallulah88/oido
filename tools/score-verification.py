@@ -1,8 +1,13 @@
 """Conservative pitch checks from linked notehead and ink staff coordinates."""
 from contextlib import closing
-from fractions import Fraction
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
+from pathlib import Path
+
+spec = spec_from_file_location('score_document', Path(__file__).with_name('score-document.py'))
+document = module_from_spec(spec)
+spec.loader.exec_module(document)
 
 
 def recover_staff_geometry(pdf, pages, hashes, boxes, find_staves):
@@ -49,49 +54,9 @@ def recover_staff_geometry(pdf, pages, hashes, boxes, find_staves):
     return recovered
 
 
-def octave_shift_notes(measures):
-    """Find affected notes in score time, even when MusicXML backs up to another voice."""
-    if not any(m.find('direction/direction-type/octave-shift') is not None for m in measures):
-        return set()
-    timeline = []
-    divisions = 1
-    for index, measure in enumerate(measures):
-        cursor, last, note = Fraction(0), Fraction(0), -1
-        for order, element in enumerate(measure):
-            if element.tag == 'attributes':
-                value = element.findtext('divisions')
-                if value is not None:
-                    divisions = int(value)
-            elif element.tag in ('backup', 'forward'):
-                duration = Fraction(element.findtext('duration')) / divisions
-                cursor += duration if element.tag == 'forward' else -duration
-            elif element.tag == 'direction':
-                offset = Fraction(element.findtext('offset', '0')) / divisions
-                staff = element.findtext('staff', '1')
-                for mark in element.findall('direction-type/octave-shift'):
-                    timeline.append((index, cursor + offset, 0, order, staff, mark.get('type'), mark.get('number', '1')))
-            elif element.tag == 'note':
-                note += 1
-                if element.find('chord') is None:
-                    last = cursor
-                    if element.find('grace') is None:
-                        cursor += Fraction(element.findtext('duration', '0')) / divisions
-                timeline.append((index, last, 1, order, element.findtext('staff', '1'), 'note', note))
-    active, affected = set(), set()
-    for index, _, _, _, staff, kind, ident in sorted(timeline, key=lambda item: item[:4]):
-        if kind == 'note':
-            if any(s == staff for s, _ in active):
-                affected.add((index, ident))
-        elif kind == 'stop':
-            active.discard((staff, ident))
-        else:
-            active.add((staff, ident))
-    return affected
-
-
 def geometric_pitches(measures, boxes):
     try:
-        shifted = octave_shift_notes(measures)
+        shifted = document.octave_spans(measures)
     except (ValueError, TypeError, ZeroDivisionError):
         # Malformed timing is diagnosed by the compiler; do not infer unaffected spans.
         return {}

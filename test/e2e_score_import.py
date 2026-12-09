@@ -968,6 +968,10 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
             confirmed = page.request.post(url + f'/api/score-import/jobs/{job_id}/verify-bar',
                                           data={'attempt': state['folder'], 'bar': bar, 'verified': True})
             assert confirmed.ok, confirmed.text()
+        stale = page.request.post(url + f'/api/score-import/jobs/{job_id}/save-note',
+                                  data={'attempt': state['folder'], 'index': 0, 'event': 0,
+                                        'noteId': 'm2:n1', 'step': 'C', 'octave': 5, 'alter': 0})
+        assert stale.status == 409, stale.text()
         row.get_by_role('button', name='Revisar').click()
         expect(page.locator('[data-review-issue-status]')).to_contain_text('Sospecha')
         page.get_by_role('button', name='Ver esta figura').click()
@@ -979,7 +983,10 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         related.click()
         page.get_by_role('button', name='Confirmar C5 tras cotejar').click()
         expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)
-        assert review()['verifiedBars'] == [1]
+        corrected = review()
+        assert corrected['verifiedBars'] == [1]
+        assert corrected['report']['review_document'] == report['review_document']
+        assert corrected['report']['measures'][0]['notes'][0]['id'] == report['measures'][0]['notes'][0]['id']
         page.get_by_role('button', name='Deshacer altura').click()
         expect(page.locator('[data-review-score] [data-notes="60"]')).to_have_count(1, timeout=30_000)
         assert review()['verifiedBars'] == [0, 1]

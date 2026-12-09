@@ -21,6 +21,9 @@ from importlib.util import module_from_spec, spec_from_file_location
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+document_spec = spec_from_file_location('score_document', Path(__file__).with_name('score-document.py'))
+document = module_from_spec(document_spec)
+document_spec.loader.exec_module(document)
 LIMIT = 16 * 1024 * 1024
 MAJOR = dict(enumerate(('Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'), -7))
 MINOR = dict(enumerate(('Abm', 'Ebm', 'Bbm', 'Fm', 'Cm', 'Gm', 'Dm', 'Am', 'Em', 'Bm', 'F#m', 'C#m', 'G#m', 'D#m', 'A#m'), -7))
@@ -308,31 +311,14 @@ def rest_tokens(length):
     return tokens
 
 
-def measure_preview(measure, divisions=1):
-    notes = measure.findall('note')
-    positions, durations, cursor, last = [], [], F(0), F(0)
-    for element in measure:
-        if element.tag == 'attributes':
-            text = element.findtext('divisions')
-            if text and text.isdecimal() and int(text) > 0:
-                divisions = int(text)
-        elif element.tag in ('note', 'backup', 'forward'):
-            text = element.findtext('duration', '0')
-            duration = F(int(text), divisions) if text.isdecimal() else F(0)
-            if element.tag == 'backup':
-                cursor -= duration
-            elif element.tag == 'forward':
-                cursor += duration
-            elif element.find('chord') is not None:
-                positions.append(float(last))
-                durations.append(float(duration))
-            else:
-                last = cursor
-                positions.append(float(cursor))
-                durations.append(float(duration))
-                cursor += duration
+def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, transposed=False):
+    notes, _ = document.review_notes(measure, divisions)
     return {'notes': [
-        {'index': index, 'onset': positions[index], 'duration': durations[index],
+        {'index': index, 'id': document.event_id(measure_index, index),
+         'onset': float(onset), 'duration': float(duration),
+         'attack_exact': document.exact_time(onset), 'duration_exact': document.exact_time(duration),
+         'voice_id': n.findtext('voice'), 'hand': None,
+         **document.review_pitch(n, octave_shifts.get((measure_index, index), 0) if octave_shifts is not None else None, transposed),
          'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
          'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
          'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
@@ -340,7 +326,7 @@ def measure_preview(measure, divisions=1):
          'grace': n.find('grace') is not None, 'dots': len(n.findall('dot')),
          'ratio': [n.findtext('time-modification/actual-notes'), n.findtext('time-modification/normal-notes')]
          if n.find('time-modification') is not None else None}
-        for index, n in enumerate(notes[:160])], 'notes_truncated': len(notes) > 160}
+        for index, (n, onset, duration) in enumerate(notes[:160])], 'notes_truncated': len(notes) > 160}
 
 
 def keyboard_issue(note):
@@ -567,32 +553,21 @@ def convert(root, args, report):
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     review_source = getattr(args, 'review_source', False)
     note_edits = getattr(args, 'note_edits', {}) or {}
-    edit_source = getattr(args, 'note_edit_source', None)
-    if note_edits and edit_source and (edit_source['sha256'] != report.get('musicxml_sha256') or
-                                      edit_source['part'] != parts[0].get('id')):
-        raise ImportError('Las correcciones de altura pertenecen a otro MusicXML o parte. No se aplicaron.')
-    for address, change in note_edits.items():
-        bar, event = map(int, address.split(':'))
-        note = measures[bar].findall('note')[event]
-        written = note.find('pitch')
-        if written is None:
-            raise ImportError('La corrección no corresponde a una nota del reconocimiento guardado.')
-        written.find('step').text = change['step']
-        written.find('octave').text = str(change['octave'])
-        for element in written.findall('alter'):
-            written.remove(element)
-        if change['alter']:
-            accidental = ET.Element('alter')
-            accidental.text = str(change['alter'])
-            written.insert(1, accidental)
-        for element in note.findall('accidental'):
-            note.remove(element)
-        if keyboard_issue(note):
-            raise ImportError('La altura elegida queda fuera del teclado de piano.')
+    try:
+        document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None),
+                                   {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')})
+    except ValueError as exc:
+        raise ImportError(str(exc)) from exc
     page_ordinals = defaultdict(int)
     system = 0
     issues = []
     preview_divisions = 1
+    preview_transposed = any(m.find('attributes/transpose') is not None for m in measures)
+    try:
+        octave_shifts = document.octave_spans(measures) if review_source else {}
+    except (ValueError, TypeError, ZeroDivisionError):
+        octave_shifts = None
+        report['warnings'].append({'message': 'No se pudo determinar el alcance de las octavas escritas a partir del MusicXML.'})
     system_marked = any(m.find("print[@new-system='yes']") is not None for m in measures)
     for i, measure in enumerate(measures):
         info = {'source': measure.get('number', str(i + 1)), 'oido': None, 'index': i}
@@ -606,7 +581,7 @@ def convert(root, args, report):
                 info['system'] = system
         report['measures'].append(info)
         if review_source:
-            info.update(measure_preview(measure, preview_divisions))
+            info.update(measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed))
             for division in measure.findall('attributes/divisions'):
                 if division.text and division.text.isdecimal() and int(division.text) > 0:
                     preview_divisions = int(division.text)
@@ -616,6 +591,8 @@ def convert(root, args, report):
     if review_source:
         report['measure_preview_complete'] = True
         report['preview_part'] = parts[0].get('id')
+        if source_hash := report.get('musicxml_sha256'):
+            report['review_document'] = {'version': 1, 'sha256': source_hash, 'part': report['preview_part']}
         report['issues'] = issues
     source_boxes = (report.get('source_note_boxes') or {}).get(parts[0].get('id'), [])
     if source_boxes and review_source:

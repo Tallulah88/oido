@@ -462,7 +462,9 @@ export function bindScoreImport({ sound, midi, installed }) {
         </div><button type="submit">Reintentar conversión</button></form>`}`;
     const q = (selector) => pane.querySelector(selector);
     async function checkPatchedNote(action, payload) {
-      await api(`jobs/${job.id}/${action}`, 'POST', { attempt: job.folder, ...payload });
+      const noteId = action === 'save-note' && report.review_document
+        ? report.measures?.[payload.index]?.notes?.[payload.event]?.id : undefined;
+      await api(`jobs/${job.id}/${action}`, 'POST', { attempt: job.folder, noteId, ...payload });
       if (!dialog.open || pane.hidden) return;
       pendingNote = { id: job.id, folder: job.folder };
       message('Cambio guardado. Oído está comprobando el borrador sin volver a leer el PDF.');

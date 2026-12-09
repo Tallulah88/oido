@@ -33,14 +33,21 @@ def run(action, directory, value):
             return {'measures': []}
         measures = parts[0].findall('measure')
         pages = importer.measure_pages(measures, report.get('pages'), report.get('page_measure_counts'))
+        try:
+            shifts = importer.document.octave_spans(measures)
+        except (ValueError, TypeError, ZeroDivisionError):
+            shifts = None
+        transposed = any(m.find('attributes/transpose') is not None for m in measures)
         recorded = report['measures']
         previews, divisions = [], 1
         for i, measure in enumerate(measures):
             prior = recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}
-            preview = importer.measure_preview(measure, divisions)
+            preview = importer.measure_preview(measure, divisions, i, shifts, transposed)
             if prior.get('notes') and len(prior['notes']) == len(preview['notes']):
                 preview['notes'] = [
-                    {**fresh, **older, 'onset': fresh['onset'], 'duration': fresh['duration']}
+                    {**fresh, **older, **{key: fresh[key] for key in ('id', 'onset', 'duration', 'attack_exact', 'duration_exact')},
+                     **({'written_pitch': None, 'sounding_midi': None}
+                        if any(key in older and older[key] != fresh[key] for key in ('step', 'alter', 'octave')) else {})}
                     for older, fresh in zip(prior['notes'], preview['notes'])]
             previews.append({
                 **prior, 'index': i, **preview,

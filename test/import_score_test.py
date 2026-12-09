@@ -200,6 +200,19 @@ class ImportScoreTests(unittest.TestCase):
         notes = report['measures'][0]['notes']
         self.assertEqual([(n['onset'], n['duration']) for n in notes], [(0, 2), (0, 1)])
 
+    def test_review_document_does_not_conflate_voice_staff_or_printed_and_sounding_pitch(self):
+        xml = '<measure><attributes><divisions>3</divisions></attributes>' \
+              '<direction><direction-type><octave-shift type="down"/></direction-type><staff>1</staff></direction>' \
+              + note('A6', 1, 'eighth', voice=5) + note('F4', 2, 'eighth', staff=2, voice=5) + '</measure>'
+        measure = importer.ET.fromstring(xml)
+        shifts = importer.document.octave_spans([measure])
+        first, second = importer.measure_preview(measure, octave_shifts=shifts)['notes']
+        self.assertEqual((first['voice_id'], second['voice_id']), ('5', '5'))
+        self.assertEqual((first['staff'], second['staff'], first['hand'], second['hand']), ('1', '2', None, None))
+        self.assertEqual((first['written_pitch']['octave'], first['sounding_midi']), (5, [93, 1]))
+        self.assertEqual((second['written_pitch']['octave'], second['attack_exact'], second['duration_exact']), (4, [1, 3], [2, 3]))
+        self.assertNotEqual(first['id'], second['id'])
+
     def test_same_voice_ties_persist_across_system_and_page_markers(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
                                review_source=True)
