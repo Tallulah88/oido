@@ -316,7 +316,10 @@ export class StudyFollower {
   constructor(perf, { holdChord = false } = {}) {
     this.perf = perf; this.i = 0; this.got = new Set(); this.errors = perf.map(() => 0); this.holdChord = holdChord;
   }
-  release(midi) { if (this.holdChord && !this.current?.freeEnding) this.got.delete(midi); }
+  release(midi) {
+    if (this.holdChord && !this.current?.freeEnding && !this.current?.rolled?.includes(midi)) return this.got.delete(midi);
+    return false;
+  }
   resetChord() { this.got.clear(); }
   get done() { return this.i >= this.perf.length; }
   get current() { return this.perf[this.i]; }
@@ -325,6 +328,7 @@ export class StudyFollower {
     const e = this.perf[this.i];
     if (!allowedPitch(e, midi)) {
       if (e.freeEnding) this.resetChord();
+      else if (e.rolled) for (const note of e.rolled) this.got.delete(note);
       this.errors[this.i]++;
       return { type: 'wrong', i: this.i, errors: this.errors[this.i] };
     }

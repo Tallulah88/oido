@@ -33,13 +33,15 @@ export function parsePitch(text) {
 // Duration: w h q e s t (thirty-second), then 3 for a triplet value (C4e3: a third of a quarter) and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)$/;
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?$/;
 export function parseToken(token) {
   const m = TOKEN.exec(token);
   if (!m) throw new Error(`Símbolo no válido: ${token}`);
   const base = DUR[m[4]], tuplet = m[5] ? 3 : 0, dotted = !!m[6];
   const dur = base * (tuplet ? 2 / 3 : 1) * (dotted ? 1.5 : 1), fermata = !!m[9];
   const shape = { base, dotted, ...(tuplet ? { tuplet } : {}) };
+  const arpeggio = m[10];
+  if (arpeggio && !m[1]) throw new Error('Un arpegio necesita un acorde');
   if (m[3]) {
     if (m[7]) throw new Error('Un silencio no se liga');
     if (m[8]) throw new Error('Un silencio no lleva digitación');
@@ -51,9 +53,11 @@ export function parseToken(token) {
     return { ...parsePitch(own ? p.slice(0, -1) : p), own };
   });
   const notes = parts.sort((a, b) => a.d - b.d);
+  if (arpeggio && notes.length < 2) throw new Error('Un arpegio necesita al menos dos notas');
   if (new Set(notes.map((n) => n.midi)).size !== notes.length) throw new Error(`Nota repetida en un acorde: ${token}`);
   if (m[8] && m[8].length !== notes.length) throw new Error(`La digitación de ${token} necesita un dedo por nota`);
-  return { rest: false, dur, ...shape, fermata, notes: notes.map(({ own, ...n }, i) => ({ ...n, tieOut: !!m[7] || own, tieIn: false, ...(m[8] ? { finger: Number(m[8][i]) } : {}) })) };
+  return { rest: false, dur, ...shape, fermata, ...(arpeggio ? { arpeggio: arpeggio.slice(1) || 'plain' } : {}),
+    notes: notes.map(({ own, ...n }, i) => ({ ...n, tieOut: !!m[7] || own, tieIn: false, ...(m[8] ? { finger: Number(m[8][i]) } : {}) })) };
 }
 
 /** Staff directives written between notes: clef changes and octave lines (they change the drawing, never the pitch). */
@@ -221,6 +225,7 @@ export function indexAttacks(staves, holds) {
     const key = Math.round(e.beat * 1000);
     const p = byBeat.get(key) ?? { beat: e.beat, bar: e.bar, inBar: e.inBar, notes: [], refs: [], dur: Infinity, hands: [] };
     for (const n of attacks) if (!p.notes.includes(n.midi)) p.notes.push(n.midi);
+    if (e.arpeggio) p.rolled = [...new Set([...(p.rolled ?? []), ...attacks.map((n) => n.midi)])];
     p.refs.push([e.staff, e.index]); p.dur = Math.min(p.dur, e.dur);
     if (!p.hands.includes(st.hand)) p.hands.push(st.hand);
     byBeat.set(key, p);
@@ -293,8 +298,8 @@ export function handPiece(piece, hand) {
   return { ...piece, staves };
 }
 
-export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity } = {}) {
-  const beat = 60 / bpm, events = [], t0 = heldBeat(compiled, from);
+export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false } = {}) {
+  const beat = 60 / bpm, events = [], shared = new Map(), t0 = heldBeat(compiled, from);
   const at = (b) => (heldBeat(compiled, b) - t0) * beat;
   for (const st of compiled.staves) for (const e of st.events) {
     if (e.rest || e.beat < from || e.beat >= to) continue;
@@ -306,7 +311,26 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
       while (cur.tieOut && st.events[i + 1]) { i++; d += st.events[i].dur; cur = st.events[i].notes.find((x) => x.midi === n.midi) ?? { tieOut: false }; }
       return d;
     };
-    for (const n of notes) events.push({ t: at(e.beat), notes: [n.midi], dur: (at(e.beat + durFor(n)) - at(e.beat)) * 0.92, vel: velocity });
+    const rolled = rollArpeggios && e.arpeggio;
+    const ordered = rolled && e.arpeggio === 'down' ? [...notes].reverse() : notes;
+    const t = at(e.beat), step = rolled
+      ? Math.min(0.025, beat * 0.20 / Math.max(1, ordered.length - 1), (at(e.beat + e.dur) - t) * 0.45 / Math.max(1, ordered.length - 1)) : 0;
+    for (const [i, n] of ordered.entries()) {
+      const delay = i * step;
+      const duration = (at(e.beat + durFor(n)) - t) * 0.92;
+      const event = { t: t + delay, notes: [n.midi], dur: duration - delay, vel: velocity };
+      if (!rollArpeggios) { events.push(event); continue; }
+      // Two voices can share one physical key at the same beat.
+      const key = `${e.beat}:${n.midi}`, prev = shared.get(key);
+      if (prev && (rolled || prev.rolled)) {
+        const onset = rolled ? event.t : prev.event.t;
+        Object.assign(prev.event, { t: onset, dur: Math.max(prev.end, t + duration) - onset });
+        prev.end = Math.max(prev.end, t + duration); prev.rolled = true;
+      } else {
+        events.push(event);
+        shared.set(key, { event, rolled, end: t + duration });
+      }
+    }
   }
   return events.sort((a, b) => a.t - b.t);
 }
@@ -380,6 +404,7 @@ function layout(c, width, maxBars, lists, two) {
     const s = slotOf(e);
     s.dur = Math.min(s.dur, e.dur);
     s.acc = Math.max(s.acc, e.notes.filter((n) => n.show !== null).length);
+    if (e.arpeggio) s.arpeggioW = 14;
   }
   for (const m of c.tempo?.changes ?? []) {
     const s = slotOf(m);
@@ -424,7 +449,7 @@ function layout(c, width, maxBars, lists, two) {
   const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 : 6);
   const bars = slotMaps.map((m, b) => {
     const list = [...m.values()].sort((x, y) => x.inBar - y.inBar);
-    for (const s of list) { s.accW = s.acc ? 12 + 8 * Math.min(2, s.acc) : 0; s.w = Math.max(s.tempoW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
+    for (const s of list) { s.accW = (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0) + (s.arpeggioW ?? 0); s.w = Math.max(s.tempoW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
     // Room for a key or metre change written inside a system.
     const naturals = keyChangeAt(c, b) && !rhythm ? keySigChange(fifthsAt(c, b - 1), fifthsAt(c, b)).length : 0;
     let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
@@ -686,6 +711,15 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       }
       const head = base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
       e.notes.forEach((n, i) => { out += glyph(head, x + shift[i], ys[i]); });
+      if (e.arpeggio) {
+        const ax = x - (e.notes.some((n) => n.show != null) ? 32 + column * 14 : 9);
+        const top = Math.min(...ys) - 5, bottom = Math.max(...ys) + 5;
+        const waves = Math.ceil((bottom - top) / 8), dy = (bottom - top) / waves;
+        const path = Array.from({ length: waves }, (_, i) => `q${i % 2 ? -5 : 5} ${dy / 2} 0 ${dy}`).join('');
+        const arrow = e.arpeggio === 'plain' ? '' : e.arpeggio === 'up'
+          ? `M${ax - 3} ${top + 3}l3 -4 3 4` : `M${ax - 3} ${bottom - 3}l3 4 3 -4`;
+        out += `<path class="arpeggio" data-direction="${e.arpeggio}" d="M${ax} ${top}${path}${arrow}" fill="none" stroke="currentColor" stroke-width="1.5"/>`;
+      }
       if (dotted) {
         for (const y of ys) out += `<circle cx="${(x + HEAD_W + 7 + Math.max(0, ...shift)).toFixed(1)}" cy="${(Math.round((y - t) / 8) % 2 === 0 ? y - 8 : y).toFixed(1)}" r="2.8" fill="currentColor"/>`;
       }
@@ -734,9 +768,9 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
           out += `<path class="tie" d="M${(nx - 26).toFixed(1)} ${ny.toFixed(1)}Q${(nx - 13).toFixed(1)} ${(ny + side * 10).toFixed(1)} ${(nx - 2).toFixed(1)} ${ny.toFixed(1)}Q${(nx - 13).toFixed(1)} ${(ny + side * 7).toFixed(1)} ${(nx - 26).toFixed(1)} ${ny.toFixed(1)}Z" fill="currentColor"/>`;
         }
       }
-      if (labels && e.clef !== 'rhythm') {
+      if (labels && e.clef !== 'rhythm' && (labels !== 'cursor' || e.perf !== undefined)) {
         const ly = t + 64 + (grand && d === 0 ? 40 : 44) + (layer2 ? 15 : 0);
-        out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${ly}" text-anchor="middle" font-size="14">${e.notes.filter((n) => !n.tieIn).map((n) => escape(spelled(n, sys))).reverse().join('/')}</text>`;
+        out += `<text class="note-label${labels === 'cursor' ? ' guide-label' : ''}" x="${(x + HEAD_W / 2).toFixed(1)}" y="${ly}" text-anchor="middle" font-size="14">${e.notes.filter((n) => !n.tieIn).map((n) => escape(spelled(n, sys))).reverse().join('/')}</text>`;
       }
       if (labels && e.clef === 'rhythm') out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${t + 74}" text-anchor="middle" font-size="14">${countLabel(e.inBar)}</text>`;
       out += '</g>';

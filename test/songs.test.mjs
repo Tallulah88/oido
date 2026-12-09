@@ -420,6 +420,26 @@ test('timing feedback locates thirds of a beat as triplets rather than sixteenth
   assert.equal(beatLabel(1.25), 'pulso 2 (1.ª semicorchea)');
 });
 
+test('written arpeggios keep their direction through excerpts and are optional in study', () => {
+  const song = validateSong({ ...tiny, bpm: 60, rh: 'C4w~ | C4w',
+    lh: '[F3 A3 C4]w!up | [F3 Ab3]w!down', sections: [{ name: 'Final', from: 2, to: 2 }] });
+  const c = songMaterial(song, settings()).compiled;
+  assert.match(pieceSVG(c), /class="arpeggio" data-direction="up"/);
+  const cut = songMaterial(song, settings({ songSection: '0', songHand: 'left' })).compiled;
+  assert.match(pieceSVG(cut), /class="arpeggio" data-direction="down"/);
+  const demo = (compiled) => pieceQuestionScript({ compiled, bpm: 60, mode: 'tempo', song: true, visualOnly: true }, { model: true }).events.slice(4);
+  assert.deepEqual(demo(c).slice(0, 3).map((e) => e.notes[0]), [53, 57, 60]);
+  assert.ok(demo(c)[2].dur > 6, 'the shared key keeps the melodic tie duration');
+  assert.deepEqual(demo(cut).map((e) => e.notes[0]), [56, 53]);
+  const follower = new StudyFollower(c.perf, { holdChord: true });
+  assert.equal(follower.press(53).type, 'partial');
+  follower.release(53);
+  assert.equal(follower.press(57).type, 'partial');
+  follower.release(57);
+  assert.equal(follower.press(60).type, 'advance');
+  assert.throws(() => validateSong({ ...tiny, rh: 'C4w!down', lh: '' }), /arpegio necesita un acorde/);
+});
+
 test('free ending displays diamonds but accepts different inversions and doublings, not an unrelated chord', () => {
   const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q F4q | C5w^',
     lh: 'C3w | [C3 E3 G3]w^', freeEnding: true,

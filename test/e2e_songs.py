@@ -39,6 +39,8 @@ HOLD = {'title': 'Calderón de prueba', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q^ 
 DIRECTION = {'title': 'Dirección sin metrónomo', 'level': 1, 'bpm': 240, 'rh': 'C4q D4q E4q F4q | G4q A4q B4q C5q',
              'tempoDirections': [{'bar': 1, 'kind': 'moltoRubato'}, {'bar': 2, 'kind': 'aTempo'}]}
 ENDING = {'title': 'Cierre flexible de prueba', 'level': 1, 'bpm': 120, 'rh': 'C5w^', 'lh': '[C3 E3 G3]w^', 'freeEnding': True}
+GUIDE = {'title': 'Ayuda de notas de prueba', 'level': 1, 'bpm': 120,
+         'rh': 'C#4h~ C#4h', 'lh': '[F2 Ab2 C3]h!down G2h'}
 
 
 def song_ids(page):
@@ -304,6 +306,33 @@ def run(url, headed=False):
             assert report(page)['title'].startswith('✓')
             home(page)
 
+        choose_song(page, next(o['id'] for o in ids if 'Ayuda de notas' in o['text']))
+        set_select(page, '#card-songs [data-practice-setting="songHand"]', 'both')
+        page.check('[data-practice-setting="songGuide"]')
+        start(page)
+        def targets():
+            return sorted(page.locator('#kb .key.target').evaluate_all('els => els.map(e => +e.dataset.note)'))
+        assert targets() == [41, 44, 48, 61]
+        assert page.locator('#p-score .ev-cursor .guide-label:visible').count() == 2
+        assert page.locator('#p-score .arpeggio[data-direction=down]').count() == 1
+        press(page, [62])
+        assert targets() == [41, 44, 48, 61]
+        press(page, [48])
+        assert targets() == [41, 44, 61]
+        page.keyboard.press('p')
+        page.wait_for_function('oido.trainer.phase === "paused"')
+        assert targets() == []
+        page.keyboard.press('p')
+        wait_phase(page, 'answering')
+        assert targets() == [41, 44, 48, 61]
+        for midi in (48, 44, 41, 61):
+            press(page, [midi])
+        assert targets() == [43], 'the tied C sharp is not a new target'
+        press(page, [43])
+        report(page)
+        assert targets() == []
+        home(page)
+
         # Screenshots: both themes, wide and narrow; no horizontal overflow.
         for theme in ('light', 'dark'):
             page.evaluate('(t) => { oido.store.data.settings.theme = t; document.documentElement.dataset.theme = t; }', theme)
@@ -335,6 +364,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'hold.json').write_text(json.dumps(HOLD, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'direction.json').write_text(json.dumps(DIRECTION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'cierre.json').write_text(json.dumps(ENDING, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'ayuda.json').write_text(json.dumps(GUIDE, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'toma-sin-guia.json').write_text(json.dumps(SLOW, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')

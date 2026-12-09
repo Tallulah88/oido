@@ -31,6 +31,8 @@
 .score .ev-missed { color: var(--bad); opacity: .55; }
 .score .ev-timing, .score .ev-partial { color: var(--accent); }
 .score .ev-cursor { color: var(--target); }
+.score .guide-label { display: none; }
+.score .ev-cursor .guide-label { display: inline; font-weight: 700; paint-order: stroke; stroke: #f5eedf; stroke-width: 3px; }
 .score .bar-mark { fill: none; stroke: none; }
 .score .bar-current { fill: color-mix(in srgb, var(--target) 6%, transparent); stroke: var(--target); stroke-width: 1.5; }
 .score .bar-focus { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }

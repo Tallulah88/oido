@@ -112,7 +112,7 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
     return { events: [...lead, ...shifted], endAt: along.length ? end : offset, responseAt, continues: along.length > 0,
       entryAt: offset, scoreEndAt: end };
   }
-  const notes = pieceScript(c, q.bpm).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
+  const notes = pieceScript(c, q.bpm, { rollArpeggios: model && q.song }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
   return { events: [...lead, ...notes, ...shifted], endAt: end, responseAt: end };
 }
 

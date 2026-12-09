@@ -13,7 +13,7 @@ export const DEFAULTS = {
   strictLatency: true, midiIn: '',
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
   readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80, readingMode: 'study', readingBpm: 60,
-  song: 0, songMode: 'study', songTempo: 100, songHand: 'both', songSection: 'all', songClick: true, songAccomp: true,
+  song: 0, songMode: 'study', songTempo: 100, songHand: 'both', songSection: 'all', songClick: true, songAccomp: true, songGuide: false,
   pianoteqPreset: null, // {name, bank} chosen in Sonido for the standalone engine; null = the default SK-EX Warm
   latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
 };
@@ -86,7 +86,7 @@ export function normalizeProgress(raw) {
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
-  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency', 'songClick', 'songAccomp']) {
+  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency', 'songClick', 'songAccomp', 'songGuide']) {
     if (typeof s[k] !== 'boolean') s[k] = DEFAULTS[k];
   }
   s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';
