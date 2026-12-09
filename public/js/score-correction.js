@@ -1,0 +1,172 @@
+import { parseToken, spelled } from './score.js';
+
+const durations = { w: 'Redonda', h: 'Blanca', q: 'Negra', e: 'Corchea', s: 'Semicorchea', t: 'Fusa' };
+const tokens = (text) => text.trim().match(/\[[^\]]*\]\S*|\S+/g) ?? [];
+const figure = /^(\[[^\]]+\]|[A-G](?:#|b|x)?-?\d|r)([whqest])(3?)(\.?)(.*)$/;
+const pitch = /^([A-G])(#|b|x)?(-?\d)(~?)$/;
+const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const label = (match) => `${durations[match[2]]}${match[3] ? ' de tresillo' : ''}${match[4] ? ' con puntillo' : ''}`;
+
+export function correctionToken(source, { pitches, duration, triplet, dotted, rest }) {
+  const old = figure.exec(source);
+  const head = rest ? 'r' : pitches.length === 1 ? pitches[0] : `[${pitches.join(' ')}]`;
+  // Signs attached to the old figure may not apply after replacing it with a rest.
+  const tail = old && (old[1] === 'r') === rest ? old[5] : '';
+  const result = `${head}${duration}${triplet ? '3' : ''}${dotted ? '.' : ''}${tail}`;
+  parseToken(result);
+  return result;
+}
+
+export function mountCorrection(root, fields, commit, reportError) {
+  if (!fields.length) return { reset() {}, select() {} };
+  root.innerHTML = `<fieldset class="import-figure-editor"><legend>Figuras del compás</legend>
+    <div class="import-actions"><label>Voz <select aria-label="Voz" data-voice-choice></select></label>
+    <label>Figura <select aria-label="Figura" data-figure-choice></select></label></div>
+    <div data-figure-detail></div>
+    <div class="import-actions">
+    <button type="button" data-figure-apply>Aplicar figura</button>
+    <button type="button" data-figure-insert>Insertar después</button>
+    <button type="button" data-figure-remove>Quitar figura</button>
+    <button type="button" data-figure-undo>Deshacer</button>
+    <button type="button" data-figure-redo>Rehacer</button></div>
+    <p class="small muted" data-figure-total aria-live="polite"></p></fieldset>`;
+  const q = (name) => root.querySelector(`[data-${name}]`);
+  const voice = q('voice-choice'), selected = q('figure-choice'), detail = q('figure-detail');
+  for (const { label: name } of fields) voice.add(new Option(name, name));
+  const past = [], future = [];
+  const field = () => fields[voice.selectedIndex].input;
+  const snapshot = () => fields.map(({ input }) => input.value);
+  const itemList = () => tokens(field().value).flatMap((token, index) => {
+    const match = figure.exec(token);
+    return match ? [{ match, index, token }] : [];
+  });
+  function controls() {
+    const item = itemList()[selected.selectedIndex];
+    const match = item?.match ?? figure.exec('rq');
+    const rest = match[1] === 'r';
+    const notes = rest ? ['C4'] : match[1].replace(/^\[|\]$/g, '').split(/\s+/);
+    detail.innerHTML = `<div class="import-actions"><label>Tipo <select data-kind><option value="note">Nota o acorde</option><option value="rest">Silencio</option></select></label>
+      <label>Duración <select aria-label="Duración" data-duration>${Object.entries(durations).map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></label>
+      <label><input type="checkbox" data-dotted> Puntillo</label><label><input type="checkbox" data-triplet> Tresillo</label></div>
+      <div data-pitches><div data-pitch-rows></div><div class="import-actions"><button type="button" data-add-pitch>Añadir nota al acorde</button>
+      <button type="button" data-figure-midi aria-pressed="false">Tomar altura del piano MIDI</button><span class="small muted" data-midi-status aria-live="polite"></span></div></div>`;
+    const kind = q('kind'), rows = q('pitch-rows');
+    function addPitch(value) {
+      const parsed = pitch.exec(value);
+      if (!parsed) return;
+      const row = document.createElement('div');
+      row.className = 'import-actions';
+      row.innerHTML = `<label>Nota <select aria-label="Nota">${['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'].map((name, i) => `<option value="${'CDEFGAB'[i]}">${name}</option>`).join('')}</select></label>
+        <label>Alteración <select>${[['', 'Natural'], ['#', 'Sostenido'], ['b', 'Bemol'], ['x', 'Doble sostenido']].map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label>Octava <select>${Array.from({length: 9}, (_, i) => `<option>${i}</option>`).join('')}</select></label>
+        <button type="button">Quitar nota</button>`;
+      row.querySelectorAll('select').forEach((s, i) => { s.value = parsed[i + 1] ?? ''; });
+      row.dataset.tie = parsed[4];
+      row.querySelector('button').onclick = () => {
+        row.remove();
+        q('add-pitch').focus();
+        updateRows();
+      };
+      rows.append(row);
+    }
+    function updateRows() {
+      for (const row of rows.children) row.querySelector('button').disabled = rows.children.length === 1;
+      q('add-pitch').disabled = rows.children.length >= 10;
+    }
+    notes.forEach(addPitch);
+    updateRows();
+    q('add-pitch').onclick = () => { addPitch('C4'); updateRows(); rows.lastElementChild.querySelector('select').focus(); };
+    const midi = q('figure-midi'), midiStatus = q('midi-status');
+    const idle = () => { midi.setAttribute('aria-pressed', 'false'); midiStatus.textContent = ''; };
+    midi.onclick = () => {
+      if (midi.getAttribute('aria-pressed') === 'true') idle();
+      else {
+        midi.focus();
+        midi.setAttribute('aria-pressed', 'true');
+        midiStatus.textContent = 'Toca una tecla para proponer la primera altura.';
+      }
+    };
+    midi.onblur = idle;
+    midi.addEventListener('correction-midi', ({ detail: note }) => {
+      if (!Number.isInteger(note) || note < 21 || note > 108) return;
+      const name = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][note % 12];
+      const [step, alter, octave] = rows.firstElementChild.querySelectorAll('select');
+      step.value = name[0];
+      alter.value = name.slice(1);
+      octave.value = Math.floor(note / 12) - 1;
+      idle();
+      midiStatus.textContent = 'Altura propuesta. Comprueba la alteración antes de aplicar.';
+    });
+    kind.value = rest ? 'rest' : 'note';
+    kind.onchange = () => { q('pitches').hidden = kind.value === 'rest'; };
+    kind.onchange();
+    q('duration').value = match[2];
+    q('dotted').checked = !!match[4];
+    q('triplet').checked = !!match[3];
+    q('figure-remove').disabled = !item;
+    q('figure-apply').disabled = !item;
+    q('figure-undo').disabled = !past.length;
+    q('figure-redo').disabled = !future.length;
+  }
+  function refresh(index = selected.selectedIndex) {
+    let beat = 0, readable = true;
+    selected.replaceChildren();
+    for (const { match, token } of itemList()) {
+      let text = match[1], duration = 0;
+      try {
+        const event = parseToken(token);
+        text = event.rest ? 'Silencio' : event.notes.map((n) => `${spelled(n)}${n.octave}`).join(' + ');
+        duration = event.dur;
+      } catch { readable = false; }
+      selected.add(new Option(`${Number((beat + 1).toFixed(2))} · ${text} · ${label(match)}`));
+      beat += duration;
+    }
+    readable &&= itemList().length === tokens(field().value).filter((token) => !token.startsWith('{')).length;
+    selected.selectedIndex = Math.min(Math.max(0, index), selected.length - 1);
+    selected.disabled = !selected.length;
+    q('figure-total').textContent = readable ? `Duración de la voz: ${Number(beat.toFixed(3))} negras.` : 'La voz contiene una figura que Oído no admite.';
+    controls();
+  }
+  function change(mode) {
+    const list = tokens(field().value), index = selected.selectedIndex, item = itemList()[index];
+    try {
+      if (mode === 'remove') list.splice(item.index, 1);
+      else {
+        const pitches = [...q('pitch-rows').children].map((row) => [...row.querySelectorAll('select')].map((s) => s.value).join('') +
+          (mode === 'apply' && q('pitch-rows').children.length > 1 ? row.dataset.tie : ''));
+        const next = correctionToken(mode === 'apply' ? item.token : '', { pitches, duration: q('duration').value,
+          triplet: q('triplet').checked, dotted: q('dotted').checked, rest: q('kind').value === 'rest' });
+        list.splice(item ? item.index + (mode === 'insert' ? 1 : 0) : list.length, mode === 'apply' ? 1 : 0, next);
+      }
+    } catch (error) { reportError(error.message); return; }
+    past.push(snapshot());
+    future.length = 0;
+    if (past.length > 50) past.shift();
+    field().value = list.join(' ');
+    refresh(index + (mode === 'insert' ? 1 : 0));
+    commit();
+  }
+  function restore(from, to) {
+    to.push(snapshot());
+    from.pop().forEach((text, i) => { fields[i].input.value = text; });
+    refresh();
+    commit();
+  }
+  q('figure-apply').onclick = () => change('apply');
+  q('figure-insert').onclick = () => change('insert');
+  q('figure-remove').onclick = () => change('remove');
+  q('figure-undo').onclick = () => restore(past, future);
+  q('figure-redo').onclick = () => restore(future, past);
+  voice.onchange = () => refresh(0);
+  selected.onchange = controls;
+  for (const { input } of fields) input.addEventListener('input', () => refresh());
+  refresh();
+  return {
+    reset() { past.length = 0; future.length = 0; refresh(0); },
+    select(staff, index) {
+      voice.selectedIndex = staff;
+      refresh(index);
+      selected.focus();
+    },
+  };
+}

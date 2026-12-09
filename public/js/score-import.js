@@ -1,6 +1,7 @@
 import { compilePiece, pieceSVG, KEYS, keyName, DYNAMICS } from './score.js';
 import { pieceQuestionScript, barExtract } from './piece-session.js';
 import { songPiece, validateSong } from './songs.js';
+import { mountCorrection } from './score-correction.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const prefix = '/api/score-import/';
@@ -17,7 +18,9 @@ function warningList(warnings) {
     if (measure != null) groups.get(message).add(measure);
   }
   return [...groups].map(([message, measures]) => `<li>${escape(message)}${measures.size
-    ? ` <span class="muted">· Compases: ${escape([...measures].join(', '))}</span>` : ''}</li>`).join('');
+    ? ` <span class="muted">· Compases:</span> ${[...measures].map((measure) =>
+      `<button type="button" data-review-issue="${escape(measure)}" aria-label="Ir al compás ${escape(measure)}">${escape(measure)}</button>`
+    ).join(' ')}` : ''}</li>`).join('');
 }
 async function api(path, method = 'GET', body) {
   const file = body instanceof Blob;
@@ -43,7 +46,7 @@ function pageSelection(text, max) {
   return [...pages];
 }
 
-export function bindScoreImport({ sound, installed }) {
+export function bindScoreImport({ sound, midi, installed }) {
   const dialog = document.querySelector('#score-import');
   const $ = (name) => dialog.querySelector(`[data-import-${name}]`);
   const message = (text) => { $('message').textContent = text; };
@@ -57,6 +60,13 @@ export function bindScoreImport({ sound, installed }) {
     cancelada: 'Cancelada', error: 'Error bloqueante', revisar: 'Pendiente de revisión musical', instalada: 'En la biblioteca' };
   const act = (fn) => (event) => Promise.resolve().then(() => fn(event)).catch((e) => message(e.message));
   const stopAudio = () => { if (recording) { recording = false; ++audio; void sound.stop(); } };
+  midi.addEventListener('noteon', ({ detail }) => {
+    const target = document.activeElement;
+    if (dialog.open && detail.source === 'midi' && dialog.contains(target) &&
+        target.matches('[data-figure-midi][aria-pressed="true"]')) {
+      target.dispatchEvent(new CustomEvent('correction-midi', { detail: detail.note }));
+    }
+  });
 
   function setImage(container, id, number) {
     const img = document.createElement('img');
@@ -114,7 +124,7 @@ export function bindScoreImport({ sound, installed }) {
       $('recognize').hidden = !jobs.some((j) => j.pdf && !active(j) && j.status !== 'instalada');
       $('recognize').disabled = $('confirm-restart').disabled = jobs.some(active);
       $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
-          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
+          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.archivedReview ? ' · Revisión anterior conservada' : j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
           <div class="import-actions"><span class="small">${status[j.status]}</span>
           ${j.status === 'convirtiendo' ? '<progress aria-label="Conversión en curso"></progress>' : ''}
           ${reviewable(j) ? `<button data-job="${j.id}" data-action="review">${j.status === 'error' ? 'Ver error' : 'Revisar'}</button>` : ''}
@@ -206,6 +216,7 @@ export function bindScoreImport({ sound, installed }) {
           <div data-review-partial-notes></div>`}</section>
       </div>
       ${draft ? `<form data-review-form>
+        <div data-correction></div>
         <details><summary>Corregir título, tempo, notas o silencios</summary>
           <p class="small muted">Corrige el compás seleccionado sin tocar los demás. C4 es do central: C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Deja un espacio entre figuras.</p>
           <div class="import-fields">${[['title','Título'], ['composer','Compositor'], ['arranger','Arreglista'], ['bpm','Tempo (BPM)']].map(([key, label]) => `<label>${label}<input name="${key}" value="${escape(draft[key])}" ${key === 'bpm' ? 'type="number" min="30" max="260"' : ''}></label>`).join('')}
@@ -242,12 +253,14 @@ export function bindScoreImport({ sound, installed }) {
       </details>` : ''}` : `${repair ? `<form data-review-repair>
         <details><summary>Corregir compás ${escape(repair.label)}</summary>
           <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
+          <div data-correction></div>
+          <details><summary>Editar voces como texto</summary>
           <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>
           <div class="import-fields">${Object.entries(savedRepair ?? repair.voices).map(([key, value]) => {
             const [staff, voice] = key.split(':');
             return `<label>${staff === '1' ? 'Mano derecha' : 'Mano izquierda'} · Voz ${escape(voice)}
               <textarea name="${escape(key)}" rows="2" maxlength="2000" required>${escape(value)}</textarea></label>`;
-          }).join('')}</div>
+          }).join('')}</div></details>
           <label><input type="checkbox" data-repair-confirm required> He cotejado todas las voces de este compás con el original.</label>
           <button type="submit">Guardar corrección del compás</button>
         </details></form>` : ''}
@@ -299,6 +312,22 @@ export function bindScoreImport({ sound, installed }) {
         original.onchange();
       }
     }
+    for (const button of pane.querySelectorAll('[data-review-issue]')) {
+      const found = (report.measures ?? []).flatMap((measure, index) =>
+        String(measure.source) === button.dataset.reviewIssue ? [{ measure, index }] : []);
+      const destination = draft ? q('[data-review-bar]') : q('[data-review-partial]');
+      const { measure, index } = found[0] ?? {};
+      const value = draft ? measure?.oido - firstBar : index;
+      if (found.length !== 1 || !destination || ![...destination.options].some((option) => Number(option.value) === value)) {
+        button.replaceWith(document.createTextNode(button.dataset.reviewIssue));
+        continue;
+      }
+      button.onclick = () => {
+        destination.value = value;
+        destination.onchange();
+        destination.focus();
+      };
+    }
     if (!draft) {
       const selected = q('[data-review-partial]');
       if (selected) {
@@ -329,11 +358,15 @@ export function bindScoreImport({ sound, installed }) {
         })();
       };
       if (correction) {
-        correction.addEventListener('input', (event) => {
-          if (event.target.tagName !== 'TEXTAREA') return;
+        const markEdited = () => {
           unsavedRepair = true;
           q('[data-repair-confirm]').checked = false;
-        });
+        };
+        const inputs = [...correction.querySelectorAll('textarea')];
+        mountCorrection(q('[data-correction]'), inputs.map((input) => ({
+          input, label: input.labels[0].textContent.trim(),
+        })), markEdited, message);
+        for (const input of inputs) input.addEventListener('input', markEdited);
         correction.onsubmit = (event) => {
           event.preventDefault();
           void act(async () => {
@@ -371,6 +404,7 @@ export function bindScoreImport({ sound, installed }) {
     const reanalyze = q('[data-review-reanalyze]');
     if (reanalyze) reanalyze.onclick = act(async () => {
       if (reanalyze.disabled) return;
+      await saveQueue;
       if (JSON.stringify(changes()) !== savedChanges) throw new Error('Guarda los cambios del borrador antes de crear otra revisión.');
       reanalyze.disabled = true;
       try {
@@ -491,20 +525,69 @@ export function bindScoreImport({ sound, installed }) {
         ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
     let savedChanges = JSON.stringify(changes());
+    let saveQueue = Promise.resolve();
+    function persistEdits(edits) {
+      const content = JSON.stringify(edits);
+      const request = saveQueue.then(async () => {
+        if (content !== savedChanges) {
+          await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
+          savedChanges = content;
+        }
+      });
+      saveQueue = request.catch(() => {});
+      return request;
+    }
+    let editableFragment;
+    const editor = mountCorrection(q('[data-correction]'), fields.map((input) => ({
+      input, label: voiceFields.find(([key]) => key === input.dataset.voice)[1],
+    })), () => {
+      stopAudio();
+      form.elements.approved.checked = false;
+      try {
+        updateScore();
+        const edits = changes();
+        message('Guardando el borrador…');
+        void persistEdits(edits).then(() => {
+          if (pane.contains(form) && JSON.stringify(changes()) === JSON.stringify(edits)) message('Borrador guardado automáticamente. Falta el cotejo musical.');
+        }).catch((error) => { if (pane.contains(form)) message(`No se guardó el borrador: ${error.message}`); });
+      }
+      catch (error) { message(`${error.message} · La partitura aún muestra la última versión válida.`); }
+    }, message);
     function updateScore() {
+      editableFragment = null;
       showOriginal(current);
       followPage(report.measures?.find((m) => m.oido === firstBar + current));
       const song = validateSong({ ...draft, ...changes() });
       const compiled = compilePiece(songPiece(song));
       const cut = barExtract(compiled, current, Math.min(current + 3, compiled.bars - 1), { restartTies: true });
-      q('[data-review-score]').innerHTML = pieceSVG(cut, { width: 660, maxBars: 2 });
+      q('[data-review-score]').innerHTML = pieceSVG(cut, { width: 660, maxBars: 2, editEvents: true });
+      editableFragment = cut;
       return cut;
     }
+    q('[data-review-score]').onclick = act((event) => {
+      const group = event.target.closest('[data-figure-staff]');
+      if (!group) return;
+      if (!editableFragment) throw new Error('Corrige primero la edición en curso o deshaz el cambio.');
+      const staff = Number(group.dataset.figureStaff);
+      const events = editableFragment.staves[staff].events;
+      const figure = events[Number(group.dataset.figureIndex)];
+      if (figure.bar) {
+        stopAudio();
+        readBar();
+        current += figure.bar;
+        bar.value = current;
+        showBar();
+        editor.reset();
+        updateScore();
+      }
+      editor.select(staff, events.filter((entry) => entry.bar === figure.bar && entry.index < figure.index).length);
+    });
     bar.onchange = act(() => {
       try { readBar(); } catch (error) { bar.value = current; throw error; }
       stopAudio();
       current = Number(bar.value);
       showBar();
+      editor.reset();
       message('');
       updateScore();
     });
@@ -512,9 +595,7 @@ export function bindScoreImport({ sound, installed }) {
     q('[data-review-update]').onclick = act(() => { updateScore(); message('Cambios válidos. Falta el cotejo musical.'); });
     q('[data-review-save]').onclick = act(async () => {
       updateScore();
-      const edits = changes();
-      await api(`jobs/${job.id}/save`, 'POST', { edits });
-      savedChanges = JSON.stringify(edits);
+      await persistEdits(changes());
       message('Borrador guardado. No se ha añadido a la biblioteca.');
     });
     q('[data-review-play]').onclick = act(async () => {
@@ -534,7 +615,8 @@ export function bindScoreImport({ sound, installed }) {
       event.preventDefault();
       void act(async () => {
         updateScore();
-        await api(`jobs/${job.id}/install`, 'POST', { approved: form.elements.approved.checked, edits: changes() });
+        await saveQueue;
+        await api(`jobs/${job.id}/install`, 'POST', { attempt: job.folder, approved: form.elements.approved.checked, edits: changes() });
         setup();
         await refreshJobs();
         await installed(job.id);

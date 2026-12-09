@@ -362,6 +362,9 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 .import-mark { align-items: end; padding-bottom: .4rem; min-inline-size: 0; }
 #score-import .import-mark label { margin: 0; }
 .import-mark input[type="number"] { width: 5rem; }
+#score-import .import-figure-editor { min-inline-size: 0; margin: .8rem 0; border: 1px solid var(--line); border-radius: 6px; }
+#score-import [data-figure-staff] { cursor: pointer; }
+#score-import [data-figure-staff]:hover { color: var(--accent); }
 @media (max-width: 680px) {
   .import-grid, .import-fields { grid-template-columns: minmax(0, 1fr); }
 }

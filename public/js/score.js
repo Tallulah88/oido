@@ -656,7 +656,7 @@ export function expressionWindows(c, { includeFermatas = false } = {}) {
  * Engrave a compiled piece. statuses: {perfIndex: 'ok'|'wrong'|'missed'|'timing'|'extra'|'cursor'}.
  * Each attack group carries data-ev so the practice screen can mark it without re-engraving.
  */
-export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '' } = {}) {
+export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '', editEvents = false } = {}) {
   const c = compiled;
   const tempoMarks = c.tempo ? [{ bar: 0, inBar: c.pickup ? c.barBeats - c.pickup : 0, bpm: c.tempo.bpm, text: c.openingTempoText }, ...c.tempo.changes] : [];
   for (const st of c.staves) for (const e of st.events) { e.vshift = false; e.clef ??= st.clef; e.ott ??= 0; }
@@ -812,17 +812,18 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     for (const e of st.events) {
       const k = bars[e.bar].system, t = staffTop(k, d), x = xOf(e), { base, dotted } = shapeOf(e);
       const above = layer2 ? false : isTwo(e) ? true : upperDraw(d);
+      const edit = editEvents ? ` data-figure-staff="${e.staff}" data-figure-index="${e.index}"` : '';
       if (e.rest) {
         if (layer2 && !isTwo(e)) continue; // an idle second voice is not printed
         const shared = isTwo(e) && (layer2 ? rests1 : rests2).has(restKey(d, e));
         if (shared && layer2) continue;
         const dy = isTwo(e) && !shared ? (layer2 ? 16 : -16) : 0;
-        out += restGlyph(e, x, t + dy, st.clef);
+        out += edit ? `<g${edit}>${restGlyph(e, x, t + dy, st.clef)}</g>` : restGlyph(e, x, t + dy, st.clef);
         if (e.fermata) out += above ? glyph(0xe4c0, x, Math.min(t - 8, t + dy - 8)) : glyph(0xe4c1, x, Math.max(t + 64 + 10, t + dy + 64 + 10));
         continue;
       }
       const cls = ['score-event', ...(e.perf !== undefined && statuses[e.perf] ? [`ev-${statuses[e.perf]}`] : [])].join(' ');
-      out += `<g class="${cls}"${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
+      out += `<g class="${cls}"${edit}${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
       if (e.freeEnding) {
         const middle = t + 32, sx = above ? x + HEAD_W : x;
         out += `<g class="free-ending">${glyph(0xe104, x, middle)}${line(sx, middle, sx, middle + (above ? -3 : 3) * SP, 1.6)}</g>`;

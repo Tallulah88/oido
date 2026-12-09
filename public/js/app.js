@@ -418,7 +418,7 @@ function songSetup(es) {
     <button type="button" data-score-import>Importar partituras</button>`;
 }
 
-bindScoreImport({ sound, installed: async (id) => {
+bindScoreImport({ sound, midi, installed: async (id) => {
   await loadSongLibrary();
   renderHome();
   if (!allSongs().some((song) => song.file === `import-${id}.json`)) {
