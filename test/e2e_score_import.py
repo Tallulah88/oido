@@ -964,6 +964,10 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
             {'index': 1, 'event': 0, 'cause': 'geometría', 'message': 'Segunda figura sintética.'},
         ]
         filename.write_text(json.dumps(report), encoding='utf-8')
+        for bar in (0, 1):
+            confirmed = page.request.post(url + f'/api/score-import/jobs/{job_id}/verify-bar',
+                                          data={'attempt': state['folder'], 'bar': bar, 'verified': True})
+            assert confirmed.ok, confirmed.text()
         row.get_by_role('button', name='Revisar').click()
         expect(page.locator('[data-review-issue-status]')).to_contain_text('Sospecha')
         page.get_by_role('button', name='Ver esta figura').click()
@@ -975,8 +979,10 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         related.click()
         page.get_by_role('button', name='Confirmar C5 tras cotejar').click()
         expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)
+        assert review()['verifiedBars'] == [1]
         page.get_by_role('button', name='Deshacer altura').click()
         expect(page.locator('[data-review-score] [data-notes="60"]')).to_have_count(1, timeout=30_000)
+        assert review()['verifiedBars'] == [0, 1]
 
         header = browser.new_page()
         header.set_content('<p>Study 103</p><p>quarter note = 94</p><p style="margin-top: 700px">quarter note = 112</p>')

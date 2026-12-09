@@ -17,9 +17,22 @@ test('upgrades old confirmations and invalidates only the edited measure', () =>
 test('invalidates inherited signatures and both sides of a tie without touching unrelated measures', () => {
   const tied = { ...draft, rh: 'C4h~ | C4h | E4h' };
   const state = { folder: 'original' };
-  for (const bar of [0, 1, 2]) state.coverage = setReviewCoverage(tied, state, bar, true);
+  for (const bar of [0, 1, 2]) state.coverage = setReviewCoverage(tied, state, null, bar, true);
   state.edits = { rh: 'C4h~ | C4q D4q | E4h' };
   assert.deepEqual(reviewCoverage(tied, state), [2]);
   state.edits = { changes: [{ bar: 2, key: 'G' }] };
   assert.deepEqual(reviewCoverage(tied, state), [0]);
+});
+
+test('only explicit reuse of the same export and part transfers unchanged confirmations across attempts', () => {
+  const report = { musicxml_sha256: 'same-bytes', preview_part: 'P1' };
+  const state = { folder: 'original' };
+  for (const bar of [0, 1, 2]) state.coverage = setReviewCoverage(draft, state, report, bar, true);
+  state.folder = 'reinterpreted';
+  const corrected = { ...draft, rh: 'C4h | F4h | E4h' };
+  const reused = { ...report, reused_musicxml: true, review_origin: 'original' };
+  assert.deepEqual(reviewCoverage(corrected, state, reused), [0, 2]);
+  assert.deepEqual(reviewCoverage(corrected, state, report), []);
+  assert.deepEqual(reviewCoverage(corrected, state, { ...reused, review_origin: 'other-run' }), []);
+  assert.deepEqual(reviewCoverage(corrected, state, { ...reused, preview_part: 'P2' }), []);
 });
