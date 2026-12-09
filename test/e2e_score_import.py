@@ -297,6 +297,23 @@ def test_duration_repair(page, data):
     expect(editor.get_by_label('Nota', exact=True)).to_have_value('F')
     expect(page.locator('[data-review-score] [data-notes="64"]')).to_have_count(1)
     page.evaluate("() => oido.midi.simulate('noteoff', { note: 66, source: 'midi', voice: 'test' })")
+    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .music-glyph').first.click()
+    editor.get_by_label('Duración', exact=True).select_option('h')
+    editor.get_by_role('button', name='Aplicar figura').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Figuras en curso guardadas')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Figuras en curso recuperadas')
+    expect(page.locator('[data-review-score] [data-notes="64"]')).to_have_count(1)
+    page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    expect(page.locator('[data-voice="rh"]')).to_have_value('C4q E4h')
+    editor.locator('[data-figure-choice]').select_option(index=1)
+    editor.get_by_label('Duración', exact=True).select_option('q')
+    editor.get_by_role('button', name='Aplicar figura').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-import-message]')).not_to_contain_text('Figuras en curso recuperadas')
     assert source.read_text(encoding='utf-8') == xml
 
 

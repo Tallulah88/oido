@@ -170,7 +170,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft, pages, canReuse, savedRepair, savedPartial } = await api(`jobs/${job.id}/review`);
+    const { report, draft, pages, canReuse, savedRepair, savedPartial, pendingFigures } = await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
     const count = draft ? validateSong(draft).bars : 0;
@@ -525,17 +525,22 @@ export function bindScoreImport({ sound, midi, installed }) {
         ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
     let savedChanges = JSON.stringify(changes());
+    let figuresPending = Boolean(pendingFigures);
     let saveQueue = Promise.resolve();
-    function persistEdits(edits) {
-      const content = JSON.stringify(edits);
-      const request = saveQueue.then(async () => {
-        if (content !== savedChanges) {
-          await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
-          savedChanges = content;
-        }
-      });
+    function queueSave(write) {
+      const request = saveQueue.then(write);
       saveQueue = request.catch(() => {});
       return request;
+    }
+    function persistEdits(edits) {
+      const content = JSON.stringify(edits);
+      return queueSave(async () => {
+        if (content !== savedChanges || figuresPending) {
+          await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
+          savedChanges = content;
+          figuresPending = false;
+        }
+      });
     }
     let editableFragment;
     const editor = mountCorrection(q('[data-correction]'), fields.map((input) => ({
@@ -543,15 +548,32 @@ export function bindScoreImport({ sound, midi, installed }) {
     })), () => {
       stopAudio();
       form.elements.approved.checked = false;
+      let edits;
+      try {
+        edits = changes();
+      } catch (error) {
+        message(error.message);
+        return;
+      }
+      const notify = (text) => {
+        if (pane.contains(form) && JSON.stringify(changes()) === JSON.stringify(edits)) message(text);
+      };
       try {
         updateScore();
-        const edits = changes();
-        message('Guardando el borrador…');
-        void persistEdits(edits).then(() => {
-          if (pane.contains(form) && JSON.stringify(changes()) === JSON.stringify(edits)) message('Borrador guardado automáticamente. Falta el cotejo musical.');
-        }).catch((error) => { if (pane.contains(form)) message(`No se guardó el borrador: ${error.message}`); });
+      } catch (error) {
+        const pending = { attempt: job.folder, bar: current,
+          voices: Object.fromEntries(Object.keys(voices).map((key) => [key, edits[key]])) };
+        message(`${error.message} · Guardando las figuras en curso…`);
+        void queueSave(async () => {
+          await api(`jobs/${job.id}/save-figures`, 'POST', pending);
+          figuresPending = true;
+        }).then(() => notify(`${error.message} · Figuras en curso guardadas. La partitura muestra la última versión válida.`))
+          .catch((failure) => { if (pane.contains(form)) message(`No se guardaron las figuras: ${failure.message}`); });
+        return;
       }
-      catch (error) { message(`${error.message} · La partitura aún muestra la última versión válida.`); }
+      message('Guardando el borrador…');
+      void persistEdits(edits).then(() => notify('Borrador guardado automáticamente. Falta el cotejo musical.'))
+        .catch((error) => { if (pane.contains(form)) message(`No se guardó el borrador: ${error.message}`); });
     }, message);
     function updateScore() {
       editableFragment = null;
@@ -624,7 +646,17 @@ export function bindScoreImport({ sound, midi, installed }) {
         $('start').focus();
       })();
     };
-    updateScore();
+    if (pendingFigures) {
+      current = pendingFigures.bar;
+      bar.value = current;
+      showBar();
+      updateScore();
+      for (const key of Object.keys(voices)) voices[key] = pendingFigures.voices[key].split('|').map((value) => value.trim());
+      showBar();
+      editor.reset();
+      editableFragment = null;
+      message('Figuras en curso recuperadas. La partitura muestra la última versión válida hasta que termines de corregirlas.');
+    } else updateScore();
   }
 
   document.addEventListener('click', act(async (event) => {
