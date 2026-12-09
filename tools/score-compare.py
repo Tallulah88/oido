@@ -45,7 +45,7 @@ def invoke(argv, cwd, log, cancel, deadline, env=None):
             raise ValueError(f'El motor terminó con código {child.returncode}. Consulta {log.name}.')
 
 
-def merge_pages(importer, outputs):
+def merge_pages(importer, outputs, report=None):
     roots = [importer.read_score(output) for output in outputs]
     if len(roots) == 1:
         return roots[0]
@@ -53,6 +53,8 @@ def merge_pages(importer, outputs):
     parts = [root.findall('part') for root in roots]
     if any(len(page) != 1 or not page[0].findall('measure') for page in parts):
         raise ValueError('No se unieron las páginas: hay exportaciones vacías o con varias partes.')
+    if report is not None:
+        report['page_measure_counts'] = [len(page[0].findall('measure')) for page in parts]
     for page in parts[1:]:
         measures = page[0].findall('measure')
         marker = measures[0].find('print')
@@ -88,6 +90,8 @@ def copisteria_regions(images, pages):
             right, bottom = min(width, x2 + px), min(height, y2 + py)
             regions.append({'page': page, 'box': [left / width, top / height,
                                                   (right - left) / width, (bottom - top) / height],
+                            'highlight': [(x1 - left) / (right - left), (y1 - top) / (bottom - top),
+                                          (x2 - x1) / (right - left), (y2 - y1) / (bottom - top)],
                             'kind': str(change.get('cls', ''))[:50]})
     return regions
 
@@ -153,7 +157,7 @@ def recognize(importer, source, args, workspace, report):
     if engine == 'copisteria':
         report['source_regions'] = copisteria_regions(images, pages)
     merged = workspace / 'original.musicxml'
-    importer.ET.ElementTree(merge_pages(importer, outputs)).write(merged, encoding='utf-8', xml_declaration=True)
+    importer.ET.ElementTree(merge_pages(importer, outputs, report)).write(merged, encoding='utf-8', xml_declaration=True)
     if len(pages) > 1:
         report['warnings'].append({'message': 'Lectura independiente por página. Coteja la continuidad de compases, voces y ligaduras entre páginas.'})
     return merged

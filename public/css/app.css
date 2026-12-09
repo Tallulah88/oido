@@ -331,6 +331,20 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
   border: 1px solid var(--line); border-radius: var(--radius);
 }
 #score-import::backdrop { background: var(--backdrop); }
+#score-import.import-review-open { width: calc(100% - 1rem); height: calc(100% - 1rem); }
+#score-import.import-comparison-open [data-import-setup] > .import-grid,
+#score-import.import-comparison-open :is([data-import-batch-controls], [data-import-manifests], [data-import-restart]) { display: none; }
+.import-review-header { position: sticky; top: 0; z-index: 2; background: var(--bg2); padding-block: .5rem; }
+.import-fragment { display: flex; flex-wrap: wrap; gap: .35rem; max-height: 12rem; overflow: auto; padding: .25rem; }
+.import-fragment button { display: grid; text-align: start; gap: .15rem; }
+.import-fragment button[data-problem="true"], .import-fragment button[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.import-staff-scroll { overflow: auto; color: #242424; background: #fff; border-radius: 4px; }
+.import-staff-scroll :is(line, ellipse, path) { stroke: currentColor; fill: currentColor; }
+.import-staff-scroll .draft-open { fill: #fff; }
+.import-staff-scroll .draft-hit { fill: transparent; stroke: transparent; cursor: pointer; }
+.import-staff-scroll :is(.draft-issue, [aria-pressed="true"]) { color: #9c321e; fill: currentColor; }
+.import-staff-scroll [aria-pressed="true"] .draft-hit { stroke: currentColor; }
+.import-region-highlight { position: absolute; outline: 2px solid #9c321e; background: #f2af302e; pointer-events: none; }
 #score-import :is(h2, h3, h4) { margin: 0; }
 #score-import h2 { font-size: 1.45rem; }
 #score-import p { margin: .4rem 0 .8rem; }

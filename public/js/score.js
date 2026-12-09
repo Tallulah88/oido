@@ -190,7 +190,12 @@ export function compilePiece(piece) {
   for (const m of piece.repeats ?? []) {
     if (!Number.isInteger(m.from) || !Number.isInteger(m.to) || m.from < afterRepeat || m.to < m.from ||
         m.to >= bars || ![2, 3, 4].includes(m.times)) throw new Error('Los tramos de repetición deben estar ordenados y no solaparse.');
-    afterRepeat = m.to + 1;
+    if ((m.firstEnding != null || m.secondEndingEnd != null) && (m.times !== 2 ||
+        !Number.isInteger(m.firstEnding) || m.firstEnding <= m.from || m.firstEnding > m.to ||
+        !Number.isInteger(m.secondEndingEnd) || m.secondEndingEnd <= m.to || m.secondEndingEnd >= bars)) {
+      throw new Error('Las casillas deben seguir el orden: tramo común, primera vez y segunda vez.');
+    }
+    afterRepeat = (m.secondEndingEnd ?? m.to) + 1;
   }
   let drawn = -1;
   const staves = piece.staves.map((st, si) => {
@@ -725,6 +730,14 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const mark = barMarks[b];
       if (mark || trackBars) out += `<rect class="bar-mark${mark ? ` bar-${mark}` : ''}" data-score-bar="${b}" x="${bars[b].x.toFixed(1)}" y="${yTop - 22}" width="${(bars[b].end - bars[b].x).toFixed(1)}" height="${yBot - yTop + 44}" rx="6"/>`;
       const { startRepeat, endRepeat, x, lead, end } = bars[b];
+      const ending = c.repeats?.find((m) => m.firstEnding <= b && b <= m.secondEndingEnd);
+      if (ending) {
+        const first = b <= ending.to;
+        const start = b === (first ? ending.firstEnding : ending.to + 1);
+        const y = yTop - 27;
+        out += `<g class="repeat-ending"><title>${first ? 'Primera' : 'Segunda'} vez</title>${line(x + 2, y, end, y, 1.3)}${start
+          ? line(x + 2, y, x + 2, y + 8, 1.3) + `<text x="${x + 7}" y="${y + 13}" font-size="12">${first ? 1 : 2}.</text>` : ''}</g>`;
+      }
       if (startRepeat) {
         const at = x + lead + 3;
         out += `<g class="repeat-start"><title>Inicio de repetición</title>${line(at, yTop, at, yBot, 4.5)}${line(at + 5, yTop, at + 5, yBot, 1.3)}${repeatDots(at + 12, k)}</g>`;

@@ -138,6 +138,12 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
       };
       let from = 0;
       for (const repeat of c.repeats) {
+        if (repeat.firstEnding != null) {
+          append(from, repeat.to + 1);
+          append(repeat.from, repeat.firstEnding);
+          from = repeat.to + 1;
+          continue;
+        }
         // Keep the last pass continuous with the music that follows, including outgoing ties.
         for (let pass = 1; pass < repeat.times; pass++) {
           append(from, repeat.to + 1);
@@ -195,8 +201,9 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   const wedgePlayback = Object.fromEntries(['left', 'right'].map((hand) => [hand, (compiled.wedgePlayback?.[hand] ?? [])
     .filter((m) => m.from < base + totalBeats && m.to > base).map((m) => ({ ...m, from: m.from - base, to: m.to - base }))]));
   const partialBars = compiled.partialBars?.filter(inRange).map((m) => ({ ...m, bar: m.bar - from }));
-  const repeats = compiled.repeats?.filter((m) => m.from >= from && m.to <= to)
-    .map((m) => ({ ...m, from: m.from - from, to: m.to - from }));
+  const repeats = compiled.repeats?.filter((m) => m.from >= from && (m.secondEndingEnd ?? m.to) <= to)
+    .map((m) => ({ ...m, from: m.from - from, to: m.to - from, ...(m.firstEnding != null &&
+      { firstEnding: m.firstEnding - from, secondEndingEnd: m.secondEndingEnd - from }) }));
   const initialDynamics = Object.fromEntries(['left', 'right'].map((hand) => [hand, dynamicAt(compiled, hand, base - 1e-6)]));
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'

@@ -33,7 +33,7 @@ def run(action, directory, value):
         pages = importer.measure_pages(measures, report.get('pages'))
         recorded = report['measures']
         return {'measures': [
-            {**(recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}),
+            {**(recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}), 'index': i,
              **importer.measure_preview(measure), **({'page': pages[i]} if i in pages else {})}
             for i, measure in enumerate(measures)
         ]}

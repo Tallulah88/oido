@@ -307,20 +307,59 @@ def rest_tokens(length):
     return tokens
 
 
-def measure_preview(measure):
+def measure_preview(measure, divisions=1):
     notes = measure.findall('note')
+    positions, cursor, last = [], F(0), F(0)
+    for element in measure:
+        if element.tag == 'attributes':
+            text = element.findtext('divisions')
+            if text and text.isdecimal() and int(text) > 0:
+                divisions = int(text)
+        elif element.tag in ('note', 'backup', 'forward'):
+            text = element.findtext('duration', '0')
+            duration = F(int(text), divisions) if text.isdecimal() else F(0)
+            if element.tag == 'backup':
+                cursor -= duration
+            elif element.tag == 'forward':
+                cursor += duration
+            elif element.find('chord') is not None:
+                positions.append(float(last))
+            else:
+                last = cursor
+                positions.append(float(cursor))
+                cursor += duration
     return {'notes': [
-        {'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
+        {'index': index, 'onset': positions[index], 'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
          'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
          'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
          'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,
          'grace': n.find('grace') is not None, 'dots': len(n.findall('dot')),
          'ratio': [n.findtext('time-modification/actual-notes'), n.findtext('time-modification/normal-notes')]
          if n.find('time-modification') is not None else None}
-        for n in notes[:160]], 'notes_truncated': len(notes) > 160}
+        for index, n in enumerate(notes[:160])], 'notes_truncated': len(notes) > 160}
 
 
-def measure_pages(measures, pages):
+def keyboard_issue(note):
+    if note.find('pitch') is None:
+        return None
+    step, octave = note.findtext('pitch/step', ''), note.findtext('pitch/octave', '')
+    if step not in PITCH_CLASSES or not re.fullmatch(r'-?\d+', octave):
+        return None
+    accidental = note.findtext('pitch/alter', '0')
+    if not re.fullmatch(r'-?\d+(?:\.\d+)?', accidental):
+        return None
+    semitones = F(accidental)
+    if not 21 <= (int(octave) + 1) * 12 + PITCH_CLASSES[step] + semitones <= 108:
+        return f'Nota fuera del teclado: {step}{PITCH.get(semitones, "")}{octave}. Corrige su altura mirando el original.'
+    return None
+
+
+PITCH_CLASSES = dict(zip('CDEFGAB', (0, 2, 4, 5, 7, 9, 11)))
+
+
+def measure_pages(measures, pages, counts=None):
+    if pages and counts and len(pages) == len(counts) and sum(counts) == len(measures):
+        return dict(enumerate(page for page, count in zip(pages, counts) for _ in range(count)))
     starts = [i for i, measure in enumerate(measures)
               if i and measure.find("print[@new-page='yes']") is not None]
     if not pages or len(starts) + 1 != len(pages):
@@ -360,9 +399,11 @@ def simple_repeats(measures, tied_entries, report, first):
     """Translate only an unambiguous, non-nested written repeat sequence."""
     start, cursor = None, 0
     repeats, problems, controls = [], [], []
+    endings = defaultdict(list)
+    open_endings = {}
 
     def issue(i, message, element=None):
-        warning = {'measure': measures[i].get('number', str(i + 1)), 'message': message}
+        warning = {'measure': measures[i].get('number', str(i + 1)), 'index': i, 'message': message}
         if element is not None:
             warning['musicxml'] = ET.tostring(element, encoding='unicode').strip()
         problems.append(warning)
@@ -389,11 +430,39 @@ def simple_repeats(measures, tied_entries, report, first):
                     else:
                         issue(i, 'Barra de repetición no interpretada: posición, anidamiento o número de pasadas no admitido.', repeat)
         for ending in measure.findall('barline/ending'):
-            issue(i, 'Casilla de repetición no interpretada; coteja las distintas pasadas con el original.', ending)
+            number, kind = ending.get('number'), ending.get('type')
+            if number in ('1', '2') and kind == 'start' and number not in open_endings:
+                open_endings[number] = i
+            elif kind in ('stop', 'discontinue') and number in open_endings:
+                endings[number].append((open_endings.pop(number) + first, i + first))
+            else:
+                issue(i, 'Casilla de repetición no interpretada; coteja las distintas pasadas con el original.', ending)
         if any(b.get('location', 'right') not in ('left', 'middle', 'right') for b in measure.findall('barline[repeat]')):
             issue(i, 'Barra de repetición en una posición no válida.')
     if start is not None:
         issue(start, 'Barra de inicio de repetición sin un cierre reconocido.')
+    for i in open_endings.values():
+        issue(i, 'Casilla de repetición abierta sin final reconocido.')
+    consumed = set()
+    for one, end in endings['1']:
+        repeat = next((r for r in repeats if r['from'] < one <= r['to'] == end and r['times'] == 2), None)
+        two = next((span for span in endings['2'] if span[0] == end + 1), None)
+        if not repeat or not two or two[0] - first in tied_entries:
+            issue(one - first, 'No se puede vincular esta primera casilla con una segunda casilla y una barra de repetición.')
+            continue
+        tail = next((r for r in repeats if r is not repeat and r['from'] == two[0] and r['to'] <= two[1]), None)
+        if tail and (tail['explicitStart'] or tail['times'] != 2 or tail['to'] != two[1]):
+            issue(two[0] - first, 'La segunda casilla contiene otra repetición ambigua.')
+            continue
+        if tail:
+            repeats.remove(tail)
+            report['warnings'].append({'index': two[1] - first, 'measure': measures[two[1] - first].get('number'),
+                                       'message': 'La segunda casilla termina con otra barra de vuelta. Se toca una vez; coteja si esa barra inicia otro recorrido.'})
+        repeat.update(firstEnding=one, secondEndingEnd=two[1])
+        consumed.add(two)
+    for two in endings['2']:
+        if two not in consumed:
+            issue(two[0] - first, 'Segunda casilla sin una primera casilla compatible.')
     if repeats and controls:
         issue(controls[0][0], 'Hay saltos de navegación además de barras de repetición; el recorrido no se puede confirmar.', controls[0][1])
     if problems:
@@ -466,19 +535,56 @@ def convert(root, args, report):
     open_slurs, slurs, voice_layers, repaired_bars = {}, [], {}, set()
     open_wedges, wedges = {}, []
 
-    mapped_pages = measure_pages(measures, report.get('pages'))
+    mapped_pages = measure_pages(measures, report.get('pages'), report.get('page_measure_counts'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     review_source = getattr(args, 'review_source', False)
+    note_edits = getattr(args, 'note_edits', {}) or {}
+    for address, change in note_edits.items():
+        bar, event = map(int, address.split(':'))
+        note = measures[bar].findall('note')[event]
+        written = note.find('pitch')
+        if written is None:
+            raise ImportError('La corrección no corresponde a una nota del reconocimiento guardado.')
+        written.find('step').text = change['step']
+        written.find('octave').text = str(change['octave'])
+        for element in written.findall('alter'):
+            written.remove(element)
+        if change['alter']:
+            accidental = ET.Element('alter')
+            accidental.text = str(change['alter'])
+            written.insert(1, accidental)
+        for element in note.findall('accidental'):
+            note.remove(element)
+        if keyboard_issue(note):
+            raise ImportError('La altura elegida queda fuera del teclado de piano.')
+    page_ordinals = defaultdict(int)
+    system = 0
+    issues = []
+    preview_divisions = 1
+    system_marked = any(m.find("print[@new-system='yes']") is not None for m in measures)
     for i, measure in enumerate(measures):
-        info = {'source': measure.get('number', str(i + 1)), 'oido': None}
+        info = {'source': measure.get('number', str(i + 1)), 'oido': None, 'index': i}
         if i in mapped_pages:
-            info['page'] = mapped_pages[i]
+            page = mapped_pages[i]
+            if not page_ordinals[page] or measure.find("print[@new-system='yes']") is not None:
+                system = 1 if not page_ordinals[page] else system + 1
+            page_ordinals[page] += 1
+            info.update(page=page, page_measure=page_ordinals[page])
+            if system_marked:
+                info['system'] = system
         report['measures'].append(info)
         if review_source:
-            info.update(measure_preview(measure))
+            info.update(measure_preview(measure, preview_divisions))
+            for division in measure.findall('attributes/divisions'):
+                if division.text and division.text.isdecimal() and int(division.text) > 0:
+                    preview_divisions = int(division.text)
+            issues.extend({'index': i, 'event': note['index'], 'message': reason}
+                          for note, element in zip(info['notes'], measure.findall('note'))
+                          if (reason := keyboard_issue(element)))
     if review_source:
         report['measure_preview_complete'] = True
+        report['issues'] = issues
 
     for i, measure in enumerate(measures):
         if any(ties.values()):
@@ -487,7 +593,7 @@ def convert(root, args, report):
         label = info['source']
 
         def warn(message, element=None):
-            item = {'measure': label, 'message': message}
+            item = {'measure': label, 'index': i, 'message': message}
             if element is not None:
                 item['musicxml'] = ET.tostring(element, encoding='unicode').strip()
             report['warnings'].append(item)
@@ -765,7 +871,9 @@ def convert(root, args, report):
                           f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.')
                 tied_notes = any(n.find('tie') is not None or n.find('notations/tied') is not None
                                  for n in measure.findall('note'))
-                can_repair = (getattr(args, 'review_source', False) and streams and length > 0 and
+                empty = (not streams and not len(measure.findall('note')) and not any(clef_marks.values()) and
+                         getattr(args, 'compare_engine', None) != 'homr')
+                can_repair = (getattr(args, 'review_source', False) and (streams or empty) and length > 0 and
                               not tied_notes and not any(ties.values()) and
                               not any(pos for positions in clef_marks.values() for pos in positions) and
                               not any(bar == i and offset for bar, offset in tempi) and
@@ -776,6 +884,10 @@ def convert(root, args, report):
                     recognized = {f'{s}:{v}': '' if (s, v) in overlapping else
                                   render_voice(events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
                                   for (s, v), events in sorted(streams.items())}
+                    if empty:
+                        recognized = {'1:1': ''}
+                        if clefs.get(2) or measure.findtext('attributes/staves') == '2':
+                            recognized['2:1'] = ''
                 except ImportError:
                     raise ImportError(reason) from None
                 part_id = parts[0].get('id', '')
@@ -788,6 +900,10 @@ def convert(root, args, report):
                         part_id, label, float(length), set(recognized)):
                     raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')
                 corrected = repair['voices']
+                if empty:
+                    for voice in corrected:
+                        staff, voice = map(int, voice.split(':'))
+                        streams[staff, voice] = []
                 repaired_bars.add(i)
                 warn('Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
             number = i + (0 if pick else 1)
@@ -830,6 +946,8 @@ def convert(root, args, report):
 
     if repairs or confirmed_partials:
         raise ImportError('Una corrección guardada no coincide con un compás incompleto. No se aplicó.')
+    if repaired_bars and 'issues' in report:
+        report['issues'] = [issue for issue in report['issues'] if issue['index'] not in repaired_bars]
     if any(ties.values()):
         raise ImportError('El final de la partitura contiene una ligadura de prolongación sin destino.')
     for staff, voices in max_voices.items():
@@ -1256,6 +1374,10 @@ def make_draft(source, args, workspace):
         if getattr(args, 'compare_engine', None) == 'homr':
             homr_header_measures(root, report, getattr(args, 'homr_header_confirmed', False))
         song = convert(root, args, report)
+        if report.get('issues'):
+            issue = report['issues'][0]
+            report['blocked_measure'] = issue['index']
+            raise ImportError(issue['message'])
         candidate = workspace / 'borrador.json'
         candidate.write_text(json.dumps(song, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         report['stage'] = 'model'

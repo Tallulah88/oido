@@ -50,6 +50,53 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_duplicate_measure_numbers_do_not_alias_note_patches(self):
+        head = '<score-partwise><part id="P1">'
+        tail = '</part></score-partwise>'
+        xml = (head + f'<measure number="8">{ATTR}{note("C4", 8, "half")}</measure>' +
+               f'<measure number="8"><print new-page="yes"/>{note("C8", 8, "half").replace("<octave>", "<alter>1</alter><octave>")}</measure>'
+               + tail).encode()
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': [], 'pages': [20, 21]}
+        importer.convert(importer.xml_root(xml), args, report)
+        self.assertEqual([(m['page'], m['source'], m['index']) for m in report['measures']], [(20, '8', 0), (21, '8', 1)])
+        self.assertEqual([(i['index'], i['event']) for i in report['issues']], [(1, 0)])
+        args.note_edits = {'1:0': {'step': 'D', 'alter': 0, 'octave': 4}}
+        report = {'measures': [], 'warnings': [], 'pages': [20, 21]}
+        corrected = importer.convert(importer.xml_root(xml), args, report)
+        self.assertEqual(corrected['rh'], 'C4h | D4h')
+        self.assertEqual(report['issues'], [])
+
+    def test_first_and_second_endings_are_transferred(self):
+        ending = lambda n, kind: f'<ending number="{n}" type="{kind}"/>'
+        left = lambda xml: f'<barline location="left">{xml}</barline>'
+        right = lambda xml: f'<barline location="right">{xml}</barline>'
+        backward = '<repeat direction="backward"/>'
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure>'
+               f'<measure number="2">{left(ending(1, "start"))}{note("D4", 8, "half")}'
+               f'{right(ending(1, "stop") + backward)}</measure>'
+               f'<measure number="3">{left(ending(2, "start"))}{note("E4", 8, "half")}'
+               f'{right(ending(2, "stop"))}</measure></part></score-partwise>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertEqual(song['repeats'][0], {'from': 1, 'to': 2, 'times': 2, 'explicitStart': False,
+                                             'firstEnding': 2, 'secondEndingEnd': 3})
+
+    def test_empty_measure_requires_a_confirmed_reconstruction(self):
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure>'
+               '<measure number="2"/></part></score-partwise>').encode()
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        with self.assertRaisesRegex(importer.ImportError, '0 negras'):
+            importer.convert(importer.xml_root(xml), args, report)
+        self.assertEqual(report['repair']['voices'], {'1:1': '', '2:1': ''})
+        args.repairs = {'1': {**report['repair'], 'voices': {'1:1': 'D4h', '2:1': 'rh'}}}
+        song = importer.convert(importer.xml_root(xml), args, {'measures': [], 'warnings': []})
+        self.assertEqual(song['rh'], 'C4h | D4h')
+
     def test_homr_header_is_only_moved_after_confirmation(self):
         root = importer.xml_root((f'<score-partwise><part id="P1"><measure number="1">{ATTR}</measure>'
                                   f'<measure number="2">{note("C4", 8, "half")}</measure>'
@@ -353,7 +400,7 @@ class ImportScoreTests(unittest.TestCase):
                                                'start': {'bar': 1, 'beat': 2}, 'end': {'bar': 2, 'beat': 3}}])
             review = json.loads((folder / 'revision.json').read_text(encoding='utf-8'))
             self.assertTrue(review['draft_valid'])
-            self.assertEqual(review['measures'], [{'source': '10', 'oido': 1}, {'source': '11', 'oido': 2}])
+            self.assertEqual(review['measures'], [{'source': '10', 'oido': 1, 'index': 0}, {'source': '11', 'oido': 2, 'index': 1}])
             self.assertFalse(any('<pp' in w.get('musicxml', '') for w in review['warnings']))
             self.assertFalse(any('<slur' in w.get('musicxml', '') for w in review['warnings']))
             self.assertEqual(song['repeats'], [{'from': 1, 'to': 2, 'times': 2, 'explicitStart': False}])

@@ -54,6 +54,19 @@ test('simple repeat visits the same written bars and cuts ties at the jump but n
     /no solaparse/);
 });
 
+test('first and second endings follow the written branches without altering practice bars', () => {
+  const song = validateSong({ title: 'Casillas', time: [2, 4], rh: 'C4h | D4h | E4h | F4h | G4h',
+    repeats: [{ from: 1, to: 3, times: 2, explicitStart: true, firstEnding: 3, secondEndingEnd: 4 }] });
+  const c = compilePiece(songPiece(song));
+  const { demonstration } = pieceQuestionScript({ compiled: c, bpm: 120, song: true }, { model: true });
+  assert.deepEqual(demonstration.barOrder, [0, 1, 2, 0, 1, 3, 4]);
+  assert.deepEqual(demonstration.notes.map((e) => e.notes[0]), [60, 62, 64, 60, 62, 65, 67]);
+  assert.match(pieceSVG(c), /Primera vez/);
+  assert.match(pieceSVG(c), /Segunda vez/);
+  assert.deepEqual(barExtract(c, 0, 2).repeats, []);
+  assert.equal(c.bars, 5);
+});
+
 test('6/8 keeps its signature and dotted-quarter pulse even next to an equally long 3/4 bar', () => {
   const compiled = compilePiece({ key: 'C', time: [3, 4], bpm: 120, changes: [{ bar: 1, time: [6, 8] }],
     staves: [{ clef: 'treble', voice: 'C4h. | C4e D4e E4e F4e G4e A4e' }] });

@@ -190,14 +190,14 @@
     <p data-import-message role="status" aria-live="polite"></p>
     <div data-import-setup>
       <section class="import-pane import-lot" aria-labelledby="import-batch-title">
-        <div class="import-header"><h3 id="import-batch-title">Lote guardado</h3><div class="import-actions">
+        <div class="import-header" data-import-batch-controls><h3 id="import-batch-title">Lote guardado</h3><div class="import-actions">
           <button type="button" data-import-retry-failed hidden>Reintentar solo fallidas</button>
           <button type="button" data-import-recognize hidden>Volver a reconocer todos los PDF</button>
           <button type="button" class="primary" data-import-start disabled>Convertir lote</button>
         </div></div>
         <details data-import-restart hidden>
           <summary>Confirmar reconocimiento desde cero</summary>
-          <p class="small">Oído volverá a leer todos los PDF del lote, incluso los pendientes de revisión. Comparará varias lecturas y conservará los intentos anteriores en local. Las correcciones de compases no se aplicarán a las nuevas lecturas. Las piezas ya instaladas y los MusicXML añadidos directamente no cambian.</p>
+          <p class="small">Copisteria volverá a leer los PDF pendientes del lote. Las correcciones anteriores se conservan aparte: no se aplican a una lectura nueva. Las piezas instaladas, los MusicXML directos y las comparaciones no cambian.</p>
           <button type="button" data-import-confirm-restart>Iniciar reconocimiento desde cero</button>
         </details>
         <details data-import-manifests>
@@ -208,7 +208,8 @@
             <button type="button" data-import-load disabled>Cargar lote</button>
           </div>
         </details>
-        <div class="import-actions"><progress data-import-progress aria-label="Avance del lote"></progress><span data-import-progress-text class="small"></span></div>
+        <div class="import-actions"><progress data-import-progress aria-label="Avance del lote"></progress><span data-import-progress-text class="small"></span>
+          <span data-import-progress-detail class="small muted"></span></div>
         <ul data-import-jobs></ul>
       </section>
       <div class="import-grid">
@@ -239,7 +240,7 @@
             <label>Compositor (opcional) <input name="composer" maxlength="120"></label>
             <label>Arreglista (opcional) <input name="arranger" maxlength="120"></label>
             <label>Tempo de estudio (opcional) <input name="tempo" type="number" min="30" max="260"></label>
-            <details><summary>Si Audiveris no lee la cabecera</summary>
+            <details><summary>Si el motor no lee la cabecera</summary>
               <label>Parte de piano (ID, opcional) <input name="part" maxlength="40" placeholder="P1"></label>
               <label>Compás inicial (opcional)
                 <select name="meter"><option value="">Detectar</option><option>2/4</option><option>3/4</option><option>4/4</option>

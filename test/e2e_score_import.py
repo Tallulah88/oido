@@ -60,6 +60,10 @@ def run(url, pdf, weak_pdf, data, headed):
         page.reload()
         open_panel.click()
         expect(jobs.locator('li')).to_have_count(3)
+        piece = jobs.get_by_role('listitem').filter(has_text='Minueto público de prueba')
+        piece_id = piece.locator('[data-action="compare"]').get_attribute('data-job')
+        response = page.request.post(url + f'/api/score-import/jobs/{piece_id}/start', data={'dpi': 300})
+        assert response.ok, response.text()
         page.get_by_role('button', name='Convertir lote').click()
         cancelled = jobs.get_by_role('listitem').filter(has_text='Cancelar en cola')
         cancelled.get_by_role('button', name='Cancelar', exact=True).click()
@@ -68,11 +72,10 @@ def run(url, pdf, weak_pdf, data, headed):
         problem.get_by_role('button', name='Ver error').click(timeout=30_000)
         expect(page.locator('[data-import-review]')).to_contain_text('No se reconoció el compás inicial')
         expect(page.locator('[data-review-partial-notes]')).to_contain_text('Compás 10')
-        page.locator('[data-review-partial]').select_option(label='11 · no validado')
+        page.locator('[data-review-partial]').select_option(value='1')
         expect(page.locator('[data-review-partial-notes]')).to_contain_text('Compás 11')
         page.locator('[data-review-retry] select[name="meter"]').select_option('2/4')
         page.get_by_role('button', name='Reintentar conversión').click()
-        piece = jobs.get_by_role('listitem').filter(has_text='Minueto público de prueba')
         expect(piece).to_contain_text('Pendiente de revisión musical', timeout=150_000)
         expect(problem).to_contain_text('Pendiente de revisión musical', timeout=30_000)
         cancelled.get_by_role('button', name='Reintentar').click()
@@ -364,12 +367,15 @@ def test_contrast_retry(page, pdf):
     page.get_by_role('button', name='Guardar pieza en el lote').click()
     row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(
         has_text='Escaneo tenue de prueba', has_not_text='Revisión anterior conservada')
-    page.get_by_role('button', name='Convertir lote').click()
+    job_id = row.locator('[data-action="compare"]').get_attribute('data-job')
+    response = page.request.post(f'/api/score-import/jobs/{job_id}/start', data={'dpi': 300})
+    assert response.ok, response.text()
+    row.get_by_role('button', name='Ver error').click(timeout=240_000)
+    retry = page.locator('[data-review-retry]')
+    retry.locator('select[name="dpi"]').select_option('contrast')
+    retry.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click(timeout=240_000)
     review = page.locator('[data-import-review]')
-    review.get_by_text(re.compile(r'Comparar \d+ estrategias')).click()
-    expect(review).to_contain_text('Páginas sin sistemas: 2')
-    expect(review).to_contain_text('Contraste ajustado en las páginas 2')
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
     assert not page.locator('[data-song] option').filter(has_text='Escaneo tenue de prueba').count()
@@ -606,6 +612,17 @@ def run_comparison(url, pdf, data, headed):
                 expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
                 page.wait_for_timeout(11_000)
             page.locator('[data-review-back]').click()
+        expect(page.locator('[data-import-progress-text]')).to_have_text('0 de 1 procesadas')
+        page.get_by_role('button', name='Volver al lote', exact=True).click()
+        page.get_by_role('button', name='Comparar motores').click()
+        expect(rows).to_have_count(4)
+        result = rows.filter(has_text='Comparación · Copisteria')
+        result.get_by_role('button', name='Archivar resultado').click()
+        expect(result).to_have_count(0)
+        page.get_by_text('Resultados archivados', exact=True).click()
+        page.get_by_role('button', name='Restaurar resultado').click()
+        expect(result.get_by_role('button', name=re.compile('Revisar|Ver error'))).to_be_visible()
+        expect(page.locator('[data-import-progress-text]')).to_have_text('0 de 1 procesadas')
         jobs = data / 'imports/gui/jobs'
         states = [json.loads(p.read_text(encoding='utf-8')) for p in jobs.glob('*/state.json')]
         candidates = [s for s in states if s.get('compare')]
@@ -622,19 +639,84 @@ def run_comparison(url, pdf, data, headed):
         assert not failures, failures
 
 
+def run_pitch_workflow(url, pdf, screenshots, headed):
+    wrong = note('C8', 8, 'half').replace('<octave>', '<alter>1</alter><octave>')
+    xml = (f'<score-partwise><part id="P1"><measure number="8">{ATTR}{note("C4", 8, "half")}</measure>'
+           f'<measure number="8">{wrong}</measure></part></score-partwise>')
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 868}, permissions=['midi', 'midi-sysex'])
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.locator('[data-import-files]').set_input_files([{'name': pdf.name, 'mimeType': 'application/pdf',
+            'buffer': pdf.read_bytes()}, {'name': 'revision.musicxml',
+            'mimeType': 'application/xml', 'buffer': xml.encode()}])
+        page.locator('[data-import-source]').select_option(label='revision.musicxml')
+        page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+        page.locator('[data-import-reference-source]').select_option(index=1)
+        page.locator('[data-import-reference-pages]').fill('1')
+        page.get_by_label('Título', exact=True).fill('Ejercicio de revisión')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        page.get_by_role('button', name='Ver error').click()
+        expect(page.locator('[data-review-partial]')).to_have_value('1')
+        page.locator('[data-review-image] img').evaluate('(img) => img.decode()')
+        expect(page.locator('svg .draft-issue')).to_have_count(1)
+        page.locator('svg .draft-issue .draft-hit').click()
+        panel = page.locator('[data-review-note-editor]')
+        expect(panel.get_by_label('Octava')).to_have_value('8')
+        assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
+        if screenshots:
+            screenshots.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=screenshots / 'oido-revision-altura.png', animations='disabled')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
+            panel.scroll_into_view_if_needed()
+            page.screenshot(path=screenshots / 'oido-revision-altura-estrecha.png', animations='disabled')
+            page.set_viewport_size({'width': 1366, 'height': 868})
+        start_at = time.perf_counter()
+        panel.get_by_label('Nota', exact=True).select_option('D')
+        panel.get_by_label('Alteración').select_option('0')
+        panel.get_by_label('Octava').fill('4')
+        panel.get_by_role('button', name='Guardar altura').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible(timeout=30_000)
+        print(f'Pitch correction: 4 control actions, {time.perf_counter() - start_at:.2f} s including revalidation (automated)')
+        page.get_by_role('button', name='Deshacer altura').click()
+        expect(page.locator('svg .draft-issue')).to_be_visible()
+        page.get_by_role('button', name='Rehacer altura').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        page.locator('[name="approved"]').check()
+        page.get_by_role('button', name='Añadir a la biblioteca').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Añadida a la biblioteca')
+        page.locator('[data-import-source]').select_option(label=f'{pdf.name} · 1 páginas')
+        page.get_by_label('Título', exact=True).fill('Control del motor principal')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control del motor principal')
+        row.get_by_role('button', name=re.compile('Revisar|Ver error')).click(timeout=45_000)
+        report = page.request.get(url + '/api/score-import/jobs/' + row.locator('[data-action="review"]').get_attribute('data-job') + '/review').json()['report']
+        assert report['engine'] == 'copisteria' and report.get('musicxml'), report.get('error')
+        assert not errors, errors
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('pdf', type=Path, help='One-page public-domain Petzold minuet (Mutopia A4)')
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--install-root', type=Path, default=ROOT)
     parser.add_argument('--compare', action='store_true', help='Exercise all engines on the two-page Bach BWV 846 benchmark PDF')
+    parser.add_argument('--repair-pitch', action='store_true', help='Exercise a synthetic bad pitch next to a reference PDF')
+    parser.add_argument('--screenshots', type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
         work = Path(tmp)
         env = os.environ.copy()
         python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
         pdf = work / 'minueto.pdf'
-        if not args.compare:
+        if not args.compare and not args.repair_pitch:
             subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
                 'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
                 str(args.pdf), str(pdf)], check=True)
@@ -656,6 +738,8 @@ if __name__ == '__main__':
             if args.compare:
                 run_comparison(url, args.pdf, work / 'data', args.headed)
                 print('COMPARISON E2E OK: Edge, tres motores, PDF original y esfuerzo local')
+            elif args.repair_pitch:
+                run_pitch_workflow(url, args.pdf, args.screenshots, args.headed)
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
