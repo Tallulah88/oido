@@ -1,4 +1,51 @@
 """Conservative pitch checks from linked notehead and ink staff coordinates."""
+from contextlib import closing
+from hashlib import sha256
+from io import BytesIO
+
+
+def recover_staff_geometry(pdf, pages, hashes, boxes, find_staves):
+    """Recover advisory evidence only, from the same pixels the export was linked to."""
+    recovered = [{} for row in boxes]
+    if len(pages) != len(hashes):
+        return recovered
+    by_page = {}
+    for i, row in enumerate(boxes):
+        for ordinal, region in row.items():
+            by_page.setdefault(region['page'], []).append((i, ordinal, region))
+    for page, fingerprint in zip(pages, hashes):
+        if not 1 <= page <= len(pdf) or page not in by_page:
+            continue
+        with closing(pdf[page - 1]) as sheet:
+            width, height = sheet.get_size()
+            if width * height * (300 / 72) ** 2 > 25_000_000:
+                continue
+            with closing(sheet.render(scale=300 / 72)) as bitmap:
+                image = bitmap.to_pil().convert('RGB')
+        with BytesIO() as png:
+            image.save(png, format='PNG')
+            if sha256(png.getbuffer()).hexdigest() != fingerprint:
+                continue
+        regions = by_page[page]
+        staves = find_staves(image).staves
+        if len(staves) != 2 * max(region['system'] for _, _, region in regions):
+            continue
+        for i, ordinal, region in regions:
+            system = region['system'] - 1
+            if not 0 <= system < len(staves) // 2 or region.get('geometry'):
+                continue
+            left, top, width, height = region['box']
+            dx, dy, dw, dh = region['highlight']
+            x, y = (left + dx * width) * image.width, (top + dy * height) * image.height
+            w, h = dw * width * image.width, dh * height * image.height
+            upper, lower = staves[2 * system:2 * system + 2]
+            if not (upper.bottom < y + h / 2 < lower.top and
+                    all(s.x0 <= x < x + w <= s.x1 for s in (upper, lower)) and
+                    .8 <= upper.spacing / lower.spacing <= 1.25):
+                continue
+            recovered[i][ordinal] = {'geometry': {'head': [x, y, x + w, y + h],
+                                                  'staves': [[s.top, s.bottom] for s in (upper, lower)]}}
+    return recovered
 
 
 def geometric_pitches(measures, boxes):

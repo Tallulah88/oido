@@ -22,6 +22,8 @@ def comparison_module():
 def run(action, directory, value):
     if action == 'engines':
         return comparison_module().capabilities(importer)
+    if action == 'legacy-pitches':
+        return legacy_pitches(directory, Path(value))
     if action == 'legacy-preview':
         report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
         parts = importer.read_score(directory).findall('part')
@@ -84,6 +86,28 @@ def run(action, directory, value):
         options.compare_recognize = lambda *arguments: comparison.recognize(importer, *arguments)
     importer.make_draft(source, options, workspace)
     return {}
+
+
+def legacy_pitches(directory, source_folder):
+    from copisteria.vision.page.staves import find_staves
+    import pypdfium2
+
+    report = json.loads((directory / 'revision.json').read_text(encoding='utf-8'))
+    spec = importlib.util.spec_from_file_location('score_verification', Path(__file__).with_name('score-verification.py'))
+    verification = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verification)
+    parts = importer.read_score(directory / report['musicxml']).findall('part')
+    if part_id := report.get('preview_part'):
+        parts = [part for part in parts if part.get('id') == part_id]
+    if len(parts) != 1:
+        return {'findings': []}
+    measures = parts[0].findall('measure')
+    boxes = report['source_note_boxes'].get(parts[0].get('id'), [])
+    if len(boxes) != len(measures):
+        return {'findings': []}
+    with pypdfium2.PdfDocument(source_folder / 'source.pdf') as pdf:
+        recovered = verification.recover_staff_geometry(pdf, report['pages'], report['image_sha256'], boxes, find_staves)
+    return {'findings': list(verification.geometric_pitches(measures, recovered).values())}
 
 
 try:

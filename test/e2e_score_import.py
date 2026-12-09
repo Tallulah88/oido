@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 from urllib.request import Request, urlopen
+from xml.etree import ElementTree as ET
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -876,10 +877,43 @@ def run_valid_source_workflow(url, work, headed):
         expect(row.get_by_role('button', name='Revisar')).to_be_visible(timeout=45_000)
         job_id = row.locator('[data-action="review"]').get_attribute('data-job')
         job = work / 'data' / 'imports' / 'gui' / 'jobs' / job_id
-        state = json.loads((job / 'state.json').read_text(encoding='utf-8'))
+        state_path = job / 'state.json'
+        saved_state = state_path.read_bytes()
+        state = json.loads(saved_state)
         filename = job / state['folder'] / 'revision.json'
         report = json.loads(filename.read_text(encoding='utf-8'))
         assert report['measures'][0]['notes'][0]['step'] == 'C'
+        older = json.loads(json.dumps(report))
+        older.pop('pitch_suspicions', None)
+        for part in older['source_note_boxes'].values():
+            for bar in part:
+                for box in bar.values():
+                    box.pop('geometry', None)
+        export = filename.parent / report['musicxml']
+        original = export.read_bytes()
+        old_xml = ET.fromstring(original)
+        old_xml.find('part/measure/note/pitch/octave').text = '6'
+        older['measures'][0]['notes'][0]['octave'] = 6
+        old_export = ET.tostring(old_xml, encoding='utf-8')
+        export.write_bytes(old_export)
+        old_report = json.dumps(older).encode('utf-8')
+        filename.write_bytes(old_report)
+        draft_path = filename.parent / 'borrador.json'
+        saved_draft = draft_path.read_bytes()
+        recovered = [item for item in review()['pitchSuspicions'] if item['cause'] == 'entre-pentagramas']
+        assert [(item['index'], item['event']) for item in recovered] == [(0, 0)], recovered
+        assert 'proposal' not in recovered[0]
+        row.get_by_role('button', name='Revisar').click()
+        expect(page.locator('[data-review-issue-status]')).to_contain_text('Sospecha')
+        page.get_by_role('button', name='Ver esta figura').click()
+        expect(highlight).to_be_visible()
+        page.get_by_role('button', name='Volver al lote').click()
+        assert filename.read_bytes() == old_report and state_path.read_bytes() == saved_state
+        assert export.read_bytes() == old_export and draft_path.read_bytes() == saved_draft
+        older['image_sha256'] = ['0' * 64]
+        filename.write_text(json.dumps(older), encoding='utf-8')
+        assert not any(item['cause'] == 'entre-pentagramas' for item in review()['pitchSuspicions'])
+        export.write_bytes(original)
         report['pitch_suspicions'] = [
             {'index': 0, 'event': 0, 'cause': 'geometría', 'message': 'Propuesta sintética.',
              'proposal': {'step': 'C', 'octave': 5, 'alter': 0}},
