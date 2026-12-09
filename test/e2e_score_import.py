@@ -314,6 +314,23 @@ def test_duration_repair(page, data):
     page.get_by_role('button', name='Volver al lote').click()
     row.get_by_role('button', name='Revisar').click()
     expect(page.locator('[data-import-message]')).not_to_contain_text('Figuras en curso recuperadas')
+    editor.locator('[data-figure-choice]').select_option(index=1)
+    editor.get_by_text('Articulación, arpegio y adorno', exact=True).click()
+    editor.get_by_label('Articulación', exact=True).select_option('accent')
+    editor.get_by_label('Adorno', exact=True).select_option('p')
+    editor.get_by_label('Nota auxiliar', exact=True).select_option('F')
+    editor.get_by_role('button', name='Aplicar figura').click()
+    expect(page.locator('[data-review-score] [data-articulation="accent"]')).to_have_count(1)
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    editor.locator('[data-figure-choice]').select_option(index=1)
+    editor.get_by_text('Articulación, arpegio y adorno', exact=True).click()
+    expect(editor.get_by_label('Adorno', exact=True)).to_have_value('p')
+    editor.get_by_label('Adorno', exact=True).select_option('')
+    editor.get_by_role('button', name='Aplicar figura').click()
+    expect(page.locator('[data-review-score] [data-articulation="accent"]')).to_have_count(1)
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
     assert source.read_text(encoding='utf-8') == xml
 
 

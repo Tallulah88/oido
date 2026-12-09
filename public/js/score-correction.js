@@ -6,12 +6,19 @@ const figure = /^(\[[^\]]+\]|[A-G](?:#|b|x)?-?\d|r)([whqest])(3?)(\.?)(.*)$/;
 const pitch = /^([A-G])(#|b|x)?(-?\d)(~?)$/;
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const label = (match) => `${durations[match[2]]}${match[3] ? ' de tresillo' : ''}${match[4] ? ' con puntillo' : ''}`;
+const figureMarks = /(?:!(up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent))?$/;
 
-export function correctionToken(source, { pitches, duration, triplet, dotted, rest }) {
+export function correctionToken(source, { pitches, duration, triplet, dotted, rest = false, marks }) {
   const old = figure.exec(source);
   const head = rest ? 'r' : pitches.length === 1 ? pitches[0] : `[${pitches.join(' ')}]`;
   // Signs attached to the old figure may not apply after replacing it with a rest.
-  const tail = old && (old[1] === 'r') === rest ? old[5] : '';
+  let tail = old && (old[1] === 'r') === rest ? old[5] : '';
+  if (marks && !rest) {
+    tail = tail.replace(figureMarks, '');
+    if (marks.arpeggio) tail += `!${marks.arpeggio === 'plain' ? '' : marks.arpeggio}`;
+    if (marks.ornament) tail += `@${marks.ornament}${marks.auxiliary}`;
+    if (marks.articulation) tail += `%${marks.articulation}`;
+  }
   const result = `${head}${duration}${triplet ? '3' : ''}${dotted ? '.' : ''}${tail}`;
   parseToken(result);
   return result;
@@ -45,11 +52,25 @@ export function mountCorrection(root, fields, commit, reportError) {
     const match = item?.match ?? figure.exec('rq');
     const rest = match[1] === 'r';
     const notes = rest ? ['C4'] : match[1].replace(/^\[|\]$/g, '').split(/\s+/);
+    const marksOpen = q('marks')?.open;
     detail.innerHTML = `<div class="import-actions"><label>Tipo <select data-kind><option value="note">Nota o acorde</option><option value="rest">Silencio</option></select></label>
       <label>Duración <select aria-label="Duración" data-duration>${Object.entries(durations).map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></label>
       <label><input type="checkbox" data-dotted> Puntillo</label><label><input type="checkbox" data-triplet> Tresillo</label></div>
       <div data-pitches><div data-pitch-rows></div><div class="import-actions"><button type="button" data-add-pitch>Añadir nota al acorde</button>
-      <button type="button" data-figure-midi aria-pressed="false">Tomar altura del piano MIDI</button><span class="small muted" data-midi-status aria-live="polite"></span></div></div>`;
+      <button type="button" data-figure-midi aria-pressed="false">Tomar altura del piano MIDI</button><span class="small muted" data-midi-status aria-live="polite"></span></div></div>
+      <details data-marks ${marksOpen ? 'open' : ''}><summary>Articulación, arpegio y adorno</summary>
+        <div class="import-actions"><label>Articulación <select aria-label="Articulación" data-articulation><option value="">Ninguna</option>
+          <option value="staccato">Staccato</option><option value="tenuto">Tenuto</option><option value="accent">Acento</option></select></label>
+        <label data-arpeggio-field>Arpegio <select aria-label="Arpegio" data-arpeggio><option value="">Ninguno</option><option value="plain">Sin dirección</option>
+          <option value="up">Ascendente</option><option value="down">Descendente</option></select></label>
+        <label data-ornament-field>Adorno <select aria-label="Adorno" data-ornament><option value="">Ninguno</option><option value="m">Mordente inferior</option>
+          <option value="p">Mordente superior</option><option value="g">Apoyatura</option></select></label>
+        <div data-auxiliary-field><div class="import-actions"><label>Nota auxiliar <select aria-label="Nota auxiliar" data-auxiliary-step>
+          ${['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'].map((name, i) => `<option value="${'CDEFGAB'[i]}">${name}</option>`).join('')}</select></label>
+        <label>Alteración auxiliar <select aria-label="Alteración auxiliar" data-auxiliary-alter><option value="">Natural</option><option value="#">Sostenido</option>
+          <option value="b">Bemol</option><option value="x">Doble sostenido</option></select></label>
+        <label>Octava auxiliar <select aria-label="Octava auxiliar" data-auxiliary-octave>${Array.from({ length: 9 }, (_, i) => `<option>${i}</option>`).join('')}</select></label></div></div></div>
+      </details>`;
     const kind = q('kind'), rows = q('pitch-rows');
     function addPitch(value) {
       const parsed = pitch.exec(value);
@@ -72,7 +93,18 @@ export function mountCorrection(root, fields, commit, reportError) {
     function updateRows() {
       for (const row of rows.children) row.querySelector('button').disabled = rows.children.length === 1;
       q('add-pitch').disabled = rows.children.length >= 10;
+      const chord = rows.children.length > 1;
+      q('arpeggio-field').hidden = !chord;
+      q('ornament-field').hidden = chord;
+      q('auxiliary-field').hidden = chord || !q('ornament').value;
     }
+    const suffix = figureMarks.exec(match[5]);
+    q('articulation').value = suffix[4] ?? '';
+    q('arpeggio').value = suffix[0].startsWith('!') ? suffix[1] || 'plain' : '';
+    q('ornament').value = suffix[2] ?? '';
+    const auxiliary = pitch.exec(suffix[3] ?? `C${pitch.exec(notes[0])?.[3] ?? 4}`);
+    for (const [i, key] of ['step', 'alter', 'octave'].entries()) q(`auxiliary-${key}`).value = auxiliary?.[i + 1] ?? '';
+    q('ornament').onchange = updateRows;
     notes.forEach(addPitch);
     updateRows();
     q('add-pitch').onclick = () => { addPitch('C4'); updateRows(); rows.lastElementChild.querySelector('select').focus(); };
@@ -98,7 +130,10 @@ export function mountCorrection(root, fields, commit, reportError) {
       midiStatus.textContent = 'Altura propuesta. Comprueba la alteración antes de aplicar.';
     });
     kind.value = rest ? 'rest' : 'note';
-    kind.onchange = () => { q('pitches').hidden = kind.value === 'rest'; };
+    kind.onchange = () => {
+      q('pitches').hidden = kind.value === 'rest';
+      q('marks').hidden = kind.value === 'rest';
+    };
     kind.onchange();
     q('duration').value = match[2];
     q('dotted').checked = !!match[4];
@@ -135,7 +170,10 @@ export function mountCorrection(root, fields, commit, reportError) {
         const pitches = [...q('pitch-rows').children].map((row) => [...row.querySelectorAll('select')].map((s) => s.value).join('') +
           (mode === 'apply' && q('pitch-rows').children.length > 1 ? row.dataset.tie : ''));
         const next = correctionToken(mode === 'apply' ? item.token : '', { pitches, duration: q('duration').value,
-          triplet: q('triplet').checked, dotted: q('dotted').checked, rest: q('kind').value === 'rest' });
+          triplet: q('triplet').checked, dotted: q('dotted').checked, rest: q('kind').value === 'rest',
+          marks: { articulation: q('articulation').value, arpeggio: pitches.length > 1 ? q('arpeggio').value : '',
+            ornament: pitches.length === 1 ? q('ornament').value : '',
+            auxiliary: ['step', 'alter', 'octave'].map((key) => q(`auxiliary-${key}`).value).join('') } });
         list.splice(item ? item.index + (mode === 'insert' ? 1 : 0) : list.length, mode === 'apply' ? 1 : 0, next);
       }
     } catch (error) { reportError(error.message); return; }

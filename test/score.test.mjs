@@ -4,6 +4,18 @@ import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece,
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
 import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
 import { songPiece, validateSong } from '../public/js/songs.js';
+import { correctionToken } from '../public/js/score-correction.js';
+
+test('figure corrections replace selected marks without discarding fingering or fermata', () => {
+  const note = { pitches: ['C4'], duration: 'q' };
+  assert.equal(correctionToken('C4q/2^@mB3%staccato', { ...note,
+    marks: { ornament: 'p', auxiliary: 'D4', articulation: 'tenuto' } }), 'C4q/2^@pD4%tenuto');
+  assert.equal(correctionToken('C4q/2^@mB3%staccato', { ...note, marks: {} }), 'C4q/2^');
+  assert.equal(correctionToken('[C4 E4]q/13!down', { ...note, pitches: ['C4', 'E4'],
+    marks: { arpeggio: 'plain' } }), '[C4 E4]q/13!');
+  assert.throws(() => correctionToken('C4q', { ...note, marks: { ornament: 'p', auxiliary: 'C4' } }),
+    /alturas distintas/);
+});
 
 // Expected values below are written by hand from the notation, not produced by the compiler or the scorer.
 const ODE = { key: 'C', time: [4, 4], staves: [{ clef: 'treble', voice: 'E4q E4q F4q G4q | G4q F4q E4q D4q | C4q C4q D4q E4q | E4q. D4e D4h' }] };
