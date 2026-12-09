@@ -1,4 +1,5 @@
 """MusicXML note index for review; the source tree remains the authority."""
+from collections import defaultdict
 from fractions import Fraction
 from xml.etree import ElementTree as ET
 
@@ -49,6 +50,55 @@ def exact_time(value):
 
 def event_id(measure, note):
     return f'm{measure + 1}:n{note + 1}'
+
+
+def tie_links(measures):
+    """Link explicit, adjacent tie endpoints without using staff as voice identity."""
+    if not any(m.find('note/tie') is not None or m.find('note/notations/tied') is not None for m in measures):
+        return {}
+    starts, stops = defaultdict(list), defaultdict(list)
+    divisions, bar_length = 1, None
+    for bar, measure in enumerate(measures):
+        notes, divisions = review_notes(measure, divisions)
+        times = measure.findall('attributes/time')
+        if times:
+            time = times[0]
+            beats, unit = time.findall('beats'), time.findall('beat-type')
+            simple = len(times) == len(beats) == len(unit) == 1 and time.get('number') is None
+            signature = [beats[0].text or '', unit[0].text or ''] if simple else []
+            bar_length = (Fraction(4 * int(signature[0]), int(signature[1]))
+                          if signature and all(s.isdecimal() and int(s) > 0 for s in signature) else None)
+        boundary = bar_length
+        if measure.get('implicit') == 'yes':
+            boundary = (max((attack + duration for _, attack, duration in notes), default=None)
+                        if measure.find('forward') is None else None)
+        for ordinal, (element, attack, duration) in enumerate(notes):
+            marks = element.findall('tie') + element.findall('notations/tied')
+            if not marks or any(mark.get('time-only') for mark in marks) or duration <= 0 or attack < 0:
+                continue
+            if element.find('grace') is not None:
+                continue
+            voice, pitch = element.findtext('voice'), pitch_coordinates(element)
+            if not voice or pitch is None:
+                continue
+            types = {mark.get('type') for mark in marks}
+            endpoint = ((bar, ordinal), element.findtext('staff', '1'))
+            if types & {'stop', 'continue'}:
+                stops[bar, attack, voice, pitch].append(endpoint)
+            if types & {'start', 'continue'}:
+                end = attack + duration
+                target = (bar + 1, Fraction(0)) if boundary == end else (bar, end)
+                starts[(*target, voice, pitch)].append(endpoint)
+
+    links = defaultdict(dict)
+    for key, sources in starts.items():
+        targets = stops.get(key, ())
+        if len(sources) == len(targets) == 1:
+            (source, source_staff), (target, target_staff) = sources[0], targets[0]
+            cross_staff = source_staff != target_staff
+            links[source]['tie_next'] = {'id': event_id(*target), 'cross_staff': cross_staff}
+            links[target]['tie_previous'] = {'id': event_id(*source), 'cross_staff': cross_staff}
+    return links
 
 
 def apply_pitch_edits(measures, edits, bound_source, current_source):

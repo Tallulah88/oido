@@ -558,6 +558,7 @@ def convert(root, args, report):
                                    {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')})
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
+    tie_links = document.tie_links(measures)
     page_ordinals = defaultdict(int)
     system = 0
     issues = []
@@ -582,6 +583,8 @@ def convert(root, args, report):
         report['measures'].append(info)
         if review_source:
             info.update(measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed))
+            for note in info['notes']:
+                note.update(tie_links.get((i, note['index']), {}))
             for division in measure.findall('attributes/divisions'):
                 if division.text and division.text.isdecimal() and int(division.text) > 0:
                     preview_divisions = int(division.text)
@@ -620,7 +623,7 @@ def convert(root, args, report):
             cursor, end = F(0), F(0)
             streams, last, grace, clef_marks = defaultdict(list), {}, {}, defaultdict(dict)
             boxes = source_boxes[i] if i < len(source_boxes) else {}
-            note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes or review_source else {}
+            note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes or review_source or tie_links else {}
             for el in measure:
                 if el.tag == 'attributes':
                     divisions = int(el.findtext('divisions', str(divisions)))
@@ -786,6 +789,10 @@ def convert(root, args, report):
                     if not rest:
                         name = pitch(el)
                         tie = {x.get('type') for x in el.findall('tie') + el.findall('notations/tied')}
+                        previous = tie_links.get((i, note_ordinals[el]), {}).get('tie_previous') if tie_links else None
+                        if previous and previous['cross_staff']:
+                            raise ImportError(f'Límite de práctica de Oído: la ligadura de {name} cambia de pentagrama. '
+                                              'Se conservan sus dos extremos en el MusicXML.')
                         tied = ties.setdefault(track, set())
                         if ('stop' in tie or 'continue' in tie) != (name in tied):
                             raise ImportError(f'Ligadura sin pareja para {name}, pentagrama {staff}, voz {voice}.')

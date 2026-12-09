@@ -224,6 +224,33 @@ class ImportScoreTests(unittest.TestCase):
         song = importer.convert(importer.ET.fromstring(source), args, {'measures': [], 'warnings': [], 'pages': [12, 13]})
         self.assertEqual(song['rh'], 'C4h~ | C4h~ | C4h')
 
+    def test_cross_staff_ties_link_exact_review_events_across_pages(self):
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
+                               review_source=True)
+        first = note('C4', 8, 'half', voice=5, other='<tie type="start"/>')
+        second = note('C4', 8, 'half', staff=2, voice=5, other='<tie type="stop"/>')
+        source = ('<score-partwise><part id="P1">'
+                  f'<measure number="1">{ATTR}{first}</measure>'
+                  f'<measure number="1"><print new-page="yes"/>{second}'
+                  '</measure></part></score-partwise>')
+        report = {'measures': [], 'warnings': [], 'pages': [20, 21]}
+        with self.assertRaisesRegex(importer.ImportError, 'Límite de práctica.*cambia de pentagrama'):
+            importer.convert(importer.ET.fromstring(source), args, report)
+        start, stop = (measure['notes'][0] for measure in report['measures'])
+        self.assertEqual(start['tie_next'], {'id': stop['id'], 'cross_staff': True})
+        self.assertEqual(stop['tie_previous'], {'id': start['id'], 'cross_staff': True})
+        self.assertEqual([measure['page'] for measure in report['measures']], [20, 21])
+
+    def test_review_ties_abstain_on_unisons_wrong_voice_or_a_gap(self):
+        start, stop = '<tie type="start"/>', '<tie type="stop"/>'
+        first = f'<measure>{ATTR}{note("C4", 8, "half", voice=5, other=start)}</measure>'
+        destination = note('C4', 4, 'quarter', staff=2, voice=5, other=stop)
+        ambiguous = destination + '<backup><duration>4</duration></backup>' + destination.replace('<staff>2', '<staff>1')
+        for second in (ambiguous, destination.replace('<voice>5', '<voice>6'), '<forward><duration>4</duration></forward>' + destination):
+            with self.subTest(second=second):
+                part = importer.ET.fromstring(f'<part>{first}<measure>{second}</measure></part>')
+                self.assertFalse(importer.document.tie_links(part.findall('measure')))
+
     def test_page_join_remaps_part_ids_without_shifting_source_rows(self):
         spec = importlib.util.spec_from_file_location('score_compare', ROOT / 'tools' / 'score-compare.py')
         adapter = importlib.util.module_from_spec(spec)
