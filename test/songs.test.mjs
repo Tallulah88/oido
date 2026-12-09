@@ -2,9 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
 import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
-import { pieceQuestionScript, pieceClicks, songTiming, pieceFeedback, beatLabel } from '../public/js/piece-session.js';
+import { barExtract, pieceQuestionScript, pieceClicks, songTiming, pieceFeedback, beatLabel } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
+
+test('cross-staff tied notes are drawn and sustained, not expected as a second attack', () => {
+  const raw = { title: 'Ligadura entre pentagramas', bpm: 60, time: [2, 4],
+    rh: 'C4h | D4h | rh', lh: 'rh | C4h~ | C4h',
+    crossStaffTies: [{ pitch: 'C4', start: { bar: 1, beat: 1, lane: 'rh' }, end: { bar: 2, beat: 1, lane: 'lh' } }],
+  };
+  const song = validateSong(raw);
+  const { compiled, hand, accomp } = songMaterial(song, { songHand: 'left' });
+  assert.equal(hand, 'both');
+  assert.equal(accomp, null);
+  assert.deepEqual(compiled.perf.map((e) => [e.beat, e.notes]), [[0, [60]], [2, [62]]]);
+  const script = pieceScript(compiled, 60);
+  assert.deepEqual(script.map((e) => [e.t, e.notes]), [[0, [60]], [2, [62]]]);
+  assert.equal(script[0].dur, 6 * 0.92);
+  assert.equal(pieceScript(barExtract(compiled, 0, 1), 60)[0].dur, 4 * 0.92);
+  const isolated = barExtract(compiled, 1, 1, { restartTies: true });
+  assert.deepEqual(isolated.perf.map((e) => e.notes), [[60, 62]]);
+  assert.match(pieceSVG(isolated), /class="tie tie-cross-staff"/);
+  assert.equal((pieceSVG(compiled, { maxBars: 1 }).match(/class="tie tie-cross-staff"/g) ?? []).length, 2);
+  assert.equal((pieceSVG(compiled, { maxBars: 3 }).match(/class="tie tie-cross-staff"/g) ?? []).length, 1);
+  assert.throws(() => validateSong({ ...raw, lh: 'rh | B3h~ | B3h' }), /Ligadura entre pentagramas sin extremos/);
+});
 
 const settings = (o = {}) => ({ songHand: 'both', songSection: 'all', songMode: 'study', songTempo: 100, songClick: true, songAccomp: true, ...o });
 const tiny = { title: 'Prueba', key: 'C', time: [4, 4], bpm: 90, rh: 'C4q D4q E4q F4q | G4w', lh: 'C3w | G2w' };

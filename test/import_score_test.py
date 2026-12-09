@@ -234,8 +234,11 @@ class ImportScoreTests(unittest.TestCase):
                   f'<measure number="1"><print new-page="yes"/>{second}'
                   '</measure></part></score-partwise>')
         report = {'measures': [], 'warnings': [], 'pages': [20, 21]}
-        with self.assertRaisesRegex(importer.ImportError, 'Límite de práctica.*cambia de pentagrama'):
-            importer.convert(importer.ET.fromstring(source), args, report)
+        song = importer.convert(importer.ET.fromstring(source), args, report)
+        self.assertEqual((song['rh'], song['lh']), ('C4h | rh', 'rh | C4h'))
+        self.assertEqual(song['crossStaffTies'], [{
+            'pitch': 'C4', 'start': {'bar': 1, 'beat': 1, 'lane': 'rh'},
+            'end': {'bar': 2, 'beat': 1, 'lane': 'lh'}}])
         start, stop = (measure['notes'][0] for measure in report['measures'])
         self.assertEqual(start['tie_next'], {'id': stop['id'], 'cross_staff': True})
         self.assertEqual(stop['tie_previous'], {'id': start['id'], 'cross_staff': True})

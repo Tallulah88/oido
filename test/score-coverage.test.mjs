@@ -24,6 +24,15 @@ test('invalidates inherited signatures and both sides of a tie without touching 
   assert.deepEqual(reviewCoverage(tied, state), [0]);
 });
 
+test('a cross-staff tie keeps both endpoint measures in the same review context', () => {
+  const tied = { ...draft, lh: 'C3h | C4h | E3h',
+    crossStaffTies: [{ pitch: 'C4', start: { bar: 1, beat: 1, lane: 'rh' }, end: { bar: 2, beat: 1, lane: 'lh' } }] };
+  const state = { folder: 'original' };
+  for (const bar of [0, 1, 2]) state.coverage = setReviewCoverage(tied, state, null, bar, true);
+  state.edits = { lh: 'C3h | C4q E3q | E3h' };
+  assert.deepEqual(reviewCoverage(tied, state), [2]);
+});
+
 test('only explicit reuse of the same export and part transfers unchanged confirmations across attempts', () => {
   const report = { musicxml_sha256: 'same-bytes', preview_part: 'P1' };
   const state = { folder: 'original' };

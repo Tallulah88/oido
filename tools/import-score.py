@@ -559,6 +559,7 @@ def convert(root, args, report):
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
     tie_links = document.tie_links(measures)
+    bridges = {}
     page_ordinals = defaultdict(int)
     system = 0
     issues = []
@@ -789,15 +790,19 @@ def convert(root, args, report):
                     if not rest:
                         name = pitch(el)
                         tie = {x.get('type') for x in el.findall('tie') + el.findall('notations/tied')}
-                        previous = tie_links.get((i, note_ordinals[el]), {}).get('tie_previous') if tie_links else None
-                        if previous and previous['cross_staff']:
-                            raise ImportError(f'Límite de práctica de Oído: la ligadura de {name} cambia de pentagrama. '
-                                              'Se conservan sus dos extremos en el MusicXML.')
+                        ordinal = note_ordinals.get(el)
+                        links = tie_links.get((i, ordinal), {})
+                        bridge_in = links.get('tie_previous', {}).get('cross_staff', False)
+                        bridge_out = links.get('tie_next', {}).get('cross_staff', False)
+                        if bridge_in or bridge_out:
+                            bridges[document.event_id(i, ordinal)] = ((i, event['start']), track, name)
+                        if bridge_in:
+                            tied_entries.add(i)
                         tied = ties.setdefault(track, set())
-                        if ('stop' in tie or 'continue' in tie) != (name in tied):
+                        if (not bridge_in and bool(tie & {'stop', 'continue'})) != (name in tied):
                             raise ImportError(f'Ligadura sin pareja para {name}, pentagrama {staff}, voz {voice}.')
                         tied.discard(name)
-                        starts_tie = 'start' in tie or 'continue' in tie
+                        starts_tie = not bridge_out and bool(tie & {'start', 'continue'})
                         if starts_tie:
                             tied.add(name)
                         event['notes'].append(name + ('~' if starts_tie else ''))
@@ -1045,6 +1050,23 @@ def convert(root, args, report):
     def span_warning(anchor, message, element):
         report['warnings'].append({'measure': report['measures'][anchor[0]]['source'],
                                    'message': message, 'musicxml': ET.tostring(element, encoding='unicode').strip()})
+
+    def bridge_point(anchor, track):
+        staff, voice = track
+        layer = voice_layers[anchor[0], staff, voice]
+        return {**point(anchor), 'lane': ('rh' if staff == 1 else 'lh') + ('2' if layer else '')}
+
+    for (bar, ordinal), links in tie_links.items():
+        following = links.get('tie_next', {})
+        if not following.get('cross_staff'):
+            continue
+        start, start_track, name = bridges[document.event_id(bar, ordinal)]
+        end, end_track, _ = bridges[following['id']]
+        song.setdefault('crossStaffTies', []).append({
+            'pitch': name, 'start': bridge_point(start, start_track), 'end': bridge_point(end, end_track)})
+    if song.get('crossStaffTies'):
+        report['warnings'].append({'message': 'Se conservaron ligaduras entre pentagramas. Estudia la pieza con ambas manos: '
+                                               'el MusicXML no identifica qué mano sostiene esas notas.'})
 
     for start in open_slurs.values():
         if start:

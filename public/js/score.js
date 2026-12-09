@@ -239,6 +239,7 @@ export function compilePiece(piece) {
     });
     return { clef, hand: st.hand ?? (clef === 'bass' ? 'left' : 'right'), layer, draw: drawn, events, marks };
   });
+  resolveCrossStaffTies(staves, piece.crossStaffTies);
   // Clef and octave line per event, shared by every voice drawn on the same staff.
   for (let d = 0; d <= drawn; d++) {
     const group = staves.filter((st) => st.draw === d);
@@ -316,6 +317,34 @@ export function compilePiece(piece) {
   }));
   return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
     barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics, wedges, wedgePlayback };
+}
+
+function resolveCrossStaffTies(staves, ties) {
+  if (!ties?.length) return;
+  const lanes = new Map(staves.map((st) => [
+    (st.hand === 'right' ? 'rh' : 'lh') + (st.layer === 2 ? '2' : ''),
+    new Map(st.events.filter((e) => !e.rest).map((e) => [notePosition(e), e])),
+  ]));
+  for (const [id, { pitch, start, end }] of ties.entries()) {
+    const { d, alter } = parsePitch(pitch);
+    const a = lanes.get(start.lane)?.get(notePosition(start)), b = lanes.get(end.lane)?.get(notePosition(end));
+    const source = a?.notes.find((n) => n.d === d && n.alter === alter);
+    const target = b?.notes.find((n) => n.d === d && n.alter === alter);
+    if (!source || !target || source.tieOut || target.tieIn || start.lane.slice(0, 2) === end.lane.slice(0, 2) ||
+        b.beat <= a.beat || Math.abs(a.beat + a.dur - b.beat) > EPS) {
+      throw new Error(`Ligadura entre pentagramas sin extremos contiguos de la misma altura (${pitch}).`);
+    }
+    source.tieOut = target.tieIn = true;
+    source.crossTieTo = target.crossTieFrom = id;
+  }
+}
+
+function crossTieTargets(staves) {
+  const targets = new Map();
+  for (const st of staves) for (const event of st.events) for (const note of event.notes) {
+    if (note.crossTieFrom !== undefined) targets.set(note.crossTieFrom, { event, note, st });
+  }
+  return targets;
 }
 
 export function indexAttacks(staves, holds) {
@@ -398,6 +427,7 @@ const voiceKey = (st) => `${st.hand ?? (st.clef === 'bass' ? 'left' : 'right')}:
 const notePosition = (e) => `${e.bar}:${Math.round(e.inBar * 1e6)}`;
 
 export function handPiece(piece, hand) {
+  if (piece.crossStaffTies?.length) throw new Error('Esta pieza se practica con ambas manos: contiene ligaduras entre pentagramas.');
   const staves = piece.staves.filter((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === hand);
   if (!staves.length) throw new Error('La pieza no tiene esa mano');
   return { ...piece, staves, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
@@ -406,14 +436,26 @@ export function handPiece(piece, hand) {
 export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false, trackScore = false } = {}) {
   const beat = 60 / bpm, events = [], shared = new Map(), t0 = heldBeat(compiled, from);
   const at = (b) => (heldBeat(compiled, b) - t0) * beat;
+  const targets = compiled.crossStaffTies?.length ? crossTieTargets(compiled.staves) : null;
   for (const st of compiled.staves) for (const e of st.events) {
     if (e.rest || e.beat < from || e.beat >= to) continue;
     const notes = e.notes.filter((n) => !n.tieIn);
     if (!notes.length) continue;
     // A tied note sounds for the sum of its tied durations.
     const durFor = (n) => {
-      let d = e.dur, i = e.index, cur = n;
-      while (cur.tieOut && st.events[i + 1]) { i++; d += st.events[i].dur; cur = st.events[i].notes.find((x) => x.midi === n.midi) ?? { tieOut: false }; }
+      let d = e.dur, event = e, staff = st, cur = n;
+      while (cur?.tieOut) {
+        if (cur.crossTieTo !== undefined) {
+          const target = targets?.get(cur.crossTieTo);
+          if (!target) break;
+          ({ event, st: staff, note: cur } = target);
+        } else {
+          event = staff.events[event.index + 1];
+          if (!event) break;
+          cur = event.notes.find((x) => x.midi === n.midi);
+        }
+        d += event.dur;
+      }
       return d;
     };
     const rolled = rollArpeggios && e.arpeggio;
@@ -684,6 +726,13 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const xOf = (e) => slotAt(e.bar, e.inBar).x + (e.vshift ? HEAD_W - 1 : 0);
   const staffTop = (sysIndex, d) => sysIndex * sysH + top + (d === 1 ? 64 + staffGap : 0);
   const yOf = (e, n, t) => (e.clef === 'rhythm' ? t + 32 : t + 64 - 8 * (n.d - 7 * e.ott - BOTTOM_REF[e.clef]));
+  const targets = c.crossStaffTies?.length ? crossTieTargets(c.staves) : null;
+  const crossSources = targets && new Set(c.staves.flatMap((st) => st.events.flatMap((e) =>
+    e.notes.filter((n) => n.crossTieTo !== undefined).map((n) => n.crossTieTo))));
+  const crossCurve = (x1, y1, x2, y2, side) => {
+    const mx = ((x1 + x2) / 2).toFixed(1), y = (y1 + y2) / 2;
+    return `<path class="tie tie-cross-staff" d="M${x1.toFixed(1)} ${y1.toFixed(1)}Q${mx} ${(y + side * 12).toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}Q${mx} ${(y + side * 8).toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}Z" fill="currentColor"/>`;
+  };
   const highest = systems.map(() => Infinity); // per system: the top of what is printed above the upper staff
   let bottomY = systems.length * sysH + (rhythm ? 0 : 8);
   const upperDraw = (d) => (grand ? d === 0 : drawn[d].clef !== 'bass');
@@ -943,6 +992,23 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         highest[k] = Math.min(highest[k], Math.min(...ys) - 10, stemTip !== null && dir < 0 ? stemTip - 4 : Infinity);
       }
       for (const [i, n] of e.notes.entries()) {
+        if (n.crossTieFrom !== undefined && !crossSources?.has(n.crossTieFrom)) {
+          const side = d === 0 ? -1 : 1, y = ys[i] + side * 9;
+          out += crossCurve(x - 26, y, x - 2, y, side);
+        }
+        if (n.crossTieTo !== undefined) {
+          const target = targets?.get(n.crossTieTo);
+          const side = d === 0 ? 1 : -1, fx = x + HEAD_W + 3, fy = ys[i] + side * 9;
+          if (!target) {
+            out += crossCurve(fx, fy, Math.min(fx + 24, systems[k].end - 4), fy, side);
+            continue;
+          }
+          const next = target.event, nk = bars[next.bar].system, nx = xOf(next);
+          const ny = yOf(next, target.note, staffTop(nk, drawOf(target.st, next.staff))) + side * 9;
+          out += nk === k ? crossCurve(fx, fy, nx - 2, ny, side)
+            : crossCurve(fx, fy, systems[k].end - 4, fy, side) + crossCurve(nx - 26, ny, nx - 2, ny, side);
+          continue;
+        }
         if (!n.tieOut) continue;
         const next = st.events[e.index + 1], nb = bars[next.bar];
         const tx = nb.system === k ? xOf(next) - 2 : systems[k].end - 4;

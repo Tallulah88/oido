@@ -119,12 +119,17 @@ export function songPiece(song) {
     ...(song.partialBars?.length ? { partialBars: song.partialBars.map((m) => ({ ...m, bar: m.bar - first })) } : {}),
     ...(song.repeats?.length ? { repeats: song.repeats.map((m) => ({ ...m, from: m.from - first, to: m.to - first,
       ...(m.firstEnding != null && { firstEnding: m.firstEnding - first, secondEndingEnd: m.secondEndingEnd - first }) })) } : {}),
+    ...(song.crossStaffTies?.length ? { crossStaffTies: song.crossStaffTies.map(({ pitch, start, end }) => ({
+      pitch, start: { ...start, bar: start.bar - first, inBar: start.beat - 1 },
+      end: { ...end, bar: end.bar - first, inBar: end.beat - 1 },
+    })) } : {}),
     ...Object.fromEntries(['slurs', 'wedges'].filter((key) => song[key]?.length).map((key) => [key,
       song[key].map(({ start, end, ...m }) => ({ ...m, start: { bar: start.bar - first, inBar: start.beat - 1 },
         end: { bar: end.bar - first, inBar: end.beat - 1 } }))])),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
-export const songHands = (song) => ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
+export const songHands = (song) => song.crossStaffTies?.length ? ['both']
+  : ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
 
 /**
  * Check a song (built-in or from the local library) and return a clean copy. Every problem is a Spanish message that
@@ -210,6 +215,17 @@ export function validateSong(raw) {
     if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beat) || m.beat < 1) throw new Error('Extremo de indicación musical no válido.');
     return { bar: m.bar, beat: m.beat };
   };
+  if (raw.crossStaffTies !== undefined) {
+    if (!Array.isArray(raw.crossStaffTies) || raw.crossStaffTies.length > 2000) throw new Error('Se admiten hasta 2000 ligaduras entre pentagramas.');
+    const endpoint = (point) => {
+      if (!['rh', 'rh2', 'lh', 'lh2'].includes(point?.lane)) throw new Error('Voz no válida en una ligadura entre pentagramas.');
+      return { ...spanPoint(point), lane: point.lane };
+    };
+    song.crossStaffTies = raw.crossStaffTies.map((tie) => {
+      if (typeof tie?.pitch !== 'string') throw new Error('Falta la altura de una ligadura entre pentagramas.');
+      return { pitch: tie.pitch, start: endpoint(tie.start), end: endpoint(tie.end) };
+    });
+  }
   if (raw.slurs !== undefined) {
     if (!Array.isArray(raw.slurs) || raw.slurs.length > 1000) throw new Error('Se admiten hasta 1000 ligaduras de fraseo.');
     song.slurs = raw.slurs.map((m) => {
@@ -412,7 +428,9 @@ export const songs = {
     const song = settings ? currentSong(settings, level) : songById(item);
     const full = compiledSong(song);
     return { compiled: barExtract(full, 0, Math.min(full.bars - 1, (full.pickup ? 1 : 0) + 3)), bpm: song.bpm,
-      text: 'Elige la canción, la mano y la sección en la tarjeta. <b>A mi ritmo</b>: la partitura espera todo lo que necesites en cada nota o acorde y te muestra el nombre si fallas dos veces. <b>Con ritmo</b>: hay una cuenta previa, metrónomo opcional y, si tocas una sola mano, la otra suena de acompañamiento; puedes bajar o subir el tempo. Lo que más ayuda: primero manos separadas a tu ritmo, después juntas despacio y, al final, subir poco a poco hacia el tempo recomendado.' };
+      text: song.crossStaffTies?.length
+        ? 'Esta pieza se practica con ambas manos: algunas ligaduras pasan de un pentagrama al otro. Mantén la nota ligada sin volver a pulsarla. Empieza <b>A mi ritmo</b> y después prueba <b>Con ritmo</b> a un tempo más lento.'
+        : 'Elige la canción, la mano y la sección en la tarjeta. <b>A mi ritmo</b>: la partitura espera todo lo que necesites en cada nota o acorde y te muestra el nombre si fallas dos veces. <b>Con ritmo</b>: hay una cuenta previa, metrónomo opcional y, si tocas una sola mano, la otra suena de acompañamiento; puedes bajar o subir el tempo. Lo que más ayuda: primero manos separadas a tu ritmo, después juntas despacio y, al final, subir poco a poco hacia el tempo recomendado.' };
   },
   lessonQuestion: () => null,
   describe: (q) => `${q.material.song.title} · ${keyName(q.material.song.key)}`,

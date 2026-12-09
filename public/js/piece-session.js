@@ -167,11 +167,20 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   const pickup = from === 0 ? compiled.pickup ?? 0 : 0;
   const base = from === 0 ? 0 : starts[from];
   // Songs can rearticulate notes tied in from outside the excerpt; outgoing ties always end at the cut.
+  const sources = new Set(), targets = new Set();
+  if (compiled.crossStaffTies?.length) {
+    for (const st of compiled.staves) for (const e of st.events) if (inRange(e)) for (const n of e.notes) {
+      if (n.crossTieFrom !== undefined) targets.add(n.crossTieFrom);
+      if (n.crossTieTo !== undefined) sources.add(n.crossTieTo);
+    }
+  }
   const staves = compiled.staves.map((st) => {
     const events = st.events.filter(inRange);
     return { ...st, events: events.map((e, index) => ({ ...e, index, bar: e.bar - from, beat: e.beat - base,
-      notes: index === 0 || index === events.length - 1 ? e.notes.map((n) => ({ ...n,
-        tieIn: (index > 0 || !restartTies) && n.tieIn, tieOut: index < events.length - 1 && n.tieOut })) : e.notes })) };
+      notes: compiled.crossStaffTies?.length || index === 0 || index === events.length - 1 ? e.notes.map((n) => ({ ...n,
+        tieIn: n.tieIn && (!restartTies || (n.crossTieFrom === undefined ? index > 0 : sources.has(n.crossTieFrom))),
+        tieOut: n.tieOut && (n.crossTieTo === undefined ? index < events.length - 1 : targets.has(n.crossTieTo)),
+      })) : e.notes })) };
   });
   const totalBeats = starts[to] + lens[to] - base;
   const holds = (compiled.holds ?? []).filter((h) => h.end > base + 1e-9 && h.beat < base + totalBeats - 1e-9)
