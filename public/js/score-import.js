@@ -268,7 +268,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   async function renderReview(job) {
     await repairSave;
     const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars,
-      pitchSuspicions = [], consistencySuspicions = [], canPatchPitch, verifiedBars = [] } =
+      incidents = [], deferredIncidents = [], canPatchPitch, verifiedBars = [] } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -283,16 +283,9 @@ export function bindScoreImport({ sound, midi, installed }) {
       const position = draft ? measure.oido - firstBar : index;
       return Number.isInteger(position) && position >= 0 && position < (draft ? count : measures.length) ? position : null;
     };
-    const notesToReview = draft ? [] : (report.issues ?? []);
-    const block = !draft && (repair || !notesToReview.some(({ index }) => index === report.blocked_measure))
-      && (report.error || job.error) ? [{ index: report.blocked_measure, message: report.error || job.error, kind: 'Bloqueo' }] : [];
-    const navigableIssues = [...block, ...notesToReview.map((issue) => ({ ...issue, kind: 'Error confirmado' })),
-      ...pitchSuspicions.map((issue) => ({ ...issue, kind: 'Sospecha' })),
-      ...consistencySuspicions.map((issue) => ({ ...issue, kind: 'Sospecha' })),
-      ...(report.warnings ?? []).map((issue) => ({ ...issue, kind: 'Aviso' }))]
-      .filter(({ index }) => positionOf(index) !== null);
     const seen = new Set();
-    const reviewIssues = navigableIssues.filter(({ index, event, message }) => {
+    const reviewIssues = incidents.filter(({ index, event, message }) => {
+      if (positionOf(index) === null) return false;
       const key = JSON.stringify([index, event, message]);
       if (seen.has(key)) return false;
       seen.add(key);
@@ -784,20 +777,23 @@ export function bindScoreImport({ sound, midi, installed }) {
       const status = q('[data-review-issue-status]');
       const proposal = q('[data-review-proposal]');
       const focusIssue = q('[data-review-focus-issue]'), relatedIssue = q('[data-review-related-issue]');
-      const deferred = new Set();
-      let currentIssue = reviewIssues.findIndex(({ index }) => positionOf(index) === selectedPosition);
+      const saved = new Set(deferredIncidents);
+      const deferred = new Set(reviewIssues.flatMap(({ id }, index) => saved.has(id) ? [index] : []));
+      let currentIssue = reviewIssues.findIndex(({ index }, i) => !deferred.has(i) && positionOf(index) === selectedPosition);
+      let saving = false;
       const active = () => reviewIssues.map((_, i) => i).filter((i) => !deferred.has(i));
       const relatedTo = (issue) => issue?.cause ? active().filter((i) => reviewIssues[i].cause === issue.cause) : [];
       function update() {
         const pending = active(), issue = reviewIssues[currentIssue];
         previous.disabled = next.disabled = pending.length === 0;
-        defer.disabled = !issue;
+        defer.disabled = saving || !issue;
         focusIssue.hidden = !Number.isInteger(issue?.event);
         const related = relatedTo(issue);
         relatedIssue.hidden = related.length < 2;
         proposal.hidden = !issue?.proposal || !canPatchPitch || !!referencePdf;
         if (!proposal.hidden) proposal.textContent = `Confirmar ${writtenPitch(issue.proposal)} tras cotejar`;
         restore.hidden = !deferred.size;
+        restore.disabled = saving;
         if (!issue) {
           status.textContent = pending.length ? `${pending.length} incidencias localizables. Pulsa Siguiente incidencia para empezar.`
             : 'Todas las incidencias están pospuestas. Los avisos y validaciones siguen vigentes.';
@@ -833,9 +829,17 @@ export function bindScoreImport({ sound, midi, installed }) {
         try { await checkPatchedNote('save-note', { index: issue.index, event: issue.event, ...issue.proposal }); }
         finally { proposal.disabled = false; }
       });
-      defer.onclick = act(() => {
-        if (currentIssue < 0) return;
+      defer.onclick = act(async () => {
+        if (currentIssue < 0 || saving) return;
         const postponed = currentIssue;
+        saving = true;
+        update();
+        try {
+          await api(`jobs/${job.id}/defer-incident`, 'POST', { attempt: job.folder, incident: reviewIssues[postponed].id });
+        } finally {
+          saving = false;
+          update();
+        }
         deferred.add(postponed);
         currentIssue = -1;
         update();
@@ -843,11 +847,16 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (after !== undefined) showIssue(after);
         else restore.focus();
       });
-      restore.onclick = () => {
+      restore.onclick = act(async () => {
+        if (saving) return;
+        saving = true;
+        update();
+        try { await api(`jobs/${job.id}/restore-incidents`, 'POST', { attempt: job.folder }); }
+        finally { saving = false; update(); }
         deferred.clear();
         update();
         next.focus();
-      };
+      });
       syncIssueNavigation = (position) => {
         if (currentIssue >= 0 && positionOf(reviewIssues[currentIssue].index) !== position) {
           currentIssue = -1;
