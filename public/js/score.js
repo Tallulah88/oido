@@ -33,7 +33,8 @@ export function parsePitch(text) {
 // Duration: w h q e s t (thirty-second), then 3 for a triplet value (C4e3: a third of a quarter) and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?$/;
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?$/;
+const ORNAMENTS = { m: [0xe56d, 'Mordente inferior'], p: [0xe56c, 'Mordente superior'], g: [0xe562, 'Apoyatura'] };
 export function parseToken(token) {
   const m = TOKEN.exec(token);
   if (!m) throw new Error(`Símbolo no válido: ${token}`);
@@ -41,6 +42,8 @@ export function parseToken(token) {
   const dur = base * (tuplet ? 2 / 3 : 1) * (dotted ? 1.5 : 1), fermata = !!m[9];
   const shape = { base, dotted, ...(tuplet ? { tuplet } : {}) };
   const arpeggio = m[10];
+  const ornament = m[11] && { kind: m[11], note: parsePitch(m[12]) };
+  if (ornament && !m[2]) throw new Error('Un adorno necesita una sola nota principal');
   if (arpeggio && !m[1]) throw new Error('Un arpegio necesita un acorde');
   if (m[3]) {
     if (m[7]) throw new Error('Un silencio no se liga');
@@ -56,7 +59,8 @@ export function parseToken(token) {
   if (arpeggio && notes.length < 2) throw new Error('Un arpegio necesita al menos dos notas');
   if (new Set(notes.map((n) => n.midi)).size !== notes.length) throw new Error(`Nota repetida en un acorde: ${token}`);
   if (m[8] && m[8].length !== notes.length) throw new Error(`La digitación de ${token} necesita un dedo por nota`);
-  return { rest: false, dur, ...shape, fermata, ...(arpeggio ? { arpeggio: arpeggio.slice(1) || 'plain' } : {}),
+  if (ornament && ornament.note.midi === notes[0].midi) throw new Error('El adorno y la nota principal necesitan alturas distintas');
+  return { rest: false, dur, ...shape, fermata, ...(arpeggio ? { arpeggio: arpeggio.slice(1) || 'plain' } : {}), ...(ornament ? { ornament } : {}),
     notes: notes.map(({ own, ...n }, i) => ({ ...n, tieOut: !!m[7] || own, tieIn: false, ...(m[8] ? { finger: Number(m[8][i]) } : {}) })) };
 }
 
@@ -168,6 +172,7 @@ export function compilePiece(piece) {
           continue;
         }
         const e = parseToken(tok);
+        if (e.ornament && clef === 'rhythm') throw new Error('Una línea de ritmo no admite adornos de altura');
         events.push({ ...e, staff: si, bar, inBar, beat: barStarts[bar] + inBar, index: events.length });
         inBar += e.dur;
       }
@@ -316,10 +321,22 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
     const t = at(e.beat), step = rolled
       ? Math.min(0.025, beat * 0.20 / Math.max(1, ordered.length - 1), (at(e.beat + e.dur) - t) * 0.45 / Math.max(1, ordered.length - 1)) : 0;
     for (const [i, n] of ordered.entries()) {
-      const delay = i * step;
+      let delay = i * step;
       const duration = (at(e.beat + durFor(n)) - t) * 0.92;
-      const event = { t: t + delay, notes: [n.midi], dur: duration - delay, vel: velocity,
-        ...(trackScore ? { attack: e.perf } : {}) };
+      const noteEvent = (midi, start, end) => ({ t: t + start, notes: [midi], dur: end - start, vel: velocity,
+        ...(trackScore ? { attack: e.perf } : {}) });
+      if (trackScore && e.ornament) {
+        const { kind, note } = e.ornament;
+        const figures = kind === 'g' ? [note.midi] : [n.midi, note.midi];
+        const part = Math.min(beat * (kind === 'g' ? 0.5 : 0.125), (at(e.beat + e.dur) - t) / (figures.length + 2));
+        for (const midi of figures) {
+          events.push(noteEvent(midi, delay, delay + part * 0.9));
+          delay += part;
+        }
+        events.push(noteEvent(n.midi, delay, duration));
+        continue;
+      }
+      const event = noteEvent(n.midi, delay, duration);
       if (!rollArpeggios) { events.push(event); continue; }
       // Two voices can share one physical key at the same beat.
       const key = `${e.beat}:${n.midi}`, prev = shared.get(key);
@@ -393,7 +410,10 @@ function markAccidentals(c, lists) {
   }
 }
 
-const guideNames = (e, sys) => [...e.notes].reverse().map((n) => spelled(n, sys)).join('/');
+const guideNames = (e, sys) => {
+  const names = [...e.notes].reverse().map((n) => spelled(n, sys)).join('/');
+  return e.ornament?.kind === 'g' ? `${spelled(e.ornament.note, sys)} → ${names}` : names;
+};
 
 function layout(c, width, maxBars, lists, two, guideSys) {
   const rhythm = c.staves.every((st) => st.clef === 'rhythm');
@@ -408,6 +428,7 @@ function layout(c, width, maxBars, lists, two, guideSys) {
     s.dur = Math.min(s.dur, e.dur);
     s.acc = Math.max(s.acc, e.notes.filter((n) => n.show !== null).length);
     if (e.arpeggio) s.arpeggioW = 14;
+    if (e.ornament?.kind === 'g') s.graceW = 28;
     if (guideSys && !e.freeEnding && !e.rest) s.labelW = Math.max(s.labelW ?? 0, 8 + [...guideNames(e, guideSys)].length * 10);
   }
   for (const m of c.tempo?.changes ?? []) {
@@ -453,7 +474,7 @@ function layout(c, width, maxBars, lists, two, guideSys) {
   const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 : 6);
   const bars = slotMaps.map((m, b) => {
     const list = [...m.values()].sort((x, y) => x.inBar - y.inBar);
-    for (const s of list) { s.accW = (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0) + (s.arpeggioW ?? 0); s.w = Math.max(s.tempoW ?? 0, s.labelW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
+    for (const s of list) { s.accW = (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0) + (s.arpeggioW ?? 0) + (s.graceW ?? 0); s.w = Math.max(s.tempoW ?? 0, s.labelW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
     // Room for a key or metre change written inside a system.
     const naturals = keyChangeAt(c, b) && !rhythm ? keySigChange(fifthsAt(c, b - 1), fifthsAt(c, b)).length : 0;
     let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
@@ -716,6 +737,16 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       }
       const head = base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
       e.notes.forEach((n, i) => { out += glyph(head, x + shift[i], ys[i]); });
+      if (e.ornament?.kind === 'g') {
+        const { note } = e.ornament, gx = x - (e.notes[0].show == null ? 24 : 44), gy = yOf(e, note, t);
+        out += `<g class="ornament" data-ornament="g"><title>Apoyatura: ${escape(spelled(note, sys))}</title>`;
+        for (let ly = t + 64 + SP; ly <= gy + 0.1; ly += SP) out += line(gx - 3, ly, gx + 15, ly, 1.4);
+        for (let ly = t - SP; ly >= gy - 0.1; ly -= SP) out += line(gx - 3, ly, gx + 15, ly, 1.4);
+        const alter = keyAlter(fifthsAt(c, e.bar), note.step);
+        if (note.alter !== alter) out += `<g transform="translate(${gx - 10} ${gy}) scale(.62)">${glyph(ACC[note.alter], 0, 0)}</g>`;
+        out += `<g transform="translate(${gx} ${gy}) scale(.62)">${glyph(ORNAMENTS.g[0], 0, 0)}</g>`;
+        out += `<path d="M${gx + 6} ${gy + 8}Q${x - 5} ${Math.max(gy, ys[0]) + 20} ${x + 6} ${ys[0] + 9}" fill="none" stroke="currentColor" stroke-width="1.4"/></g>`;
+      }
       if (e.arpeggio) {
         const ax = x - (e.notes.some((n) => n.show != null) ? 32 + column * 14 : 9);
         const top = Math.min(...ys) - 5, bottom = Math.max(...ys) + 5;
@@ -744,6 +775,12 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       }
       tipY.set(e, stemTip ?? (dir < 0 ? Math.min(...ys) : Math.max(...ys)));
       if (stemTip !== null) bottomY = Math.max(bottomY, stemTip + 12);
+      if (e.ornament && e.ornament.kind !== 'g') {
+        const [code, name] = ORNAMENTS[e.ornament.kind];
+        const y = Math.min(t - 8, Math.min(...ys) - 15, stemTip !== null && dir < 0 ? stemTip - 10 : Infinity);
+        out += `<g class="ornament" data-ornament="${e.ornament.kind}"><title>${name}</title>${glyph(code, x - 5, y)}</g>`;
+        if (d === 0) highest[k] = Math.min(highest[k], y - 13);
+      }
       // Fingering and fermata go outside the staff: above the upper staff, below the lower one, clear of the stem.
       if (e.clef !== 'rhythm' && (e.fermata || e.notes.some((n) => n.finger))) {
         const cx = x + HEAD_W / 2;

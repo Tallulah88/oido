@@ -9,6 +9,21 @@ import { normalizeProgress } from '../public/js/model.js';
 const settings = (o = {}) => ({ songHand: 'both', songSection: 'all', songMode: 'study', songTempo: 100, songClick: true, songAccomp: true, ...o });
 const tiny = { title: 'Prueba', key: 'C', time: [4, 4], bpm: 90, rh: 'C4q D4q E4q F4q | G4w', lh: 'C3w | G2w' };
 
+test('song ornaments are engraved and demonstrated without adding required attacks or stretching the bar', () => {
+  const song = validateSong({ ...tiny, time: [3, 4], bpm: 120, rh: 'C5q@mB4 B4q@pC5 A4q@gB4', lh: 'C3h.' });
+  const compiled = compilePiece(songPiece(song));
+  assert.deepEqual(compiled.perf.map((e) => e.notes), [[48, 72], [71], [69]]);
+  const svg = pieceSVG(compiled, { labels: 'guide' });
+  for (const kind of ['g', 'm', 'p']) assert.ok(svg.includes(`data-ornament="${kind}"`));
+  assert.match(svg, /Si → La/);
+  const demo = pieceQuestionScript({ compiled, bpm: 120, mode: 'study', song: true }, { model: true }).demonstration;
+  const right = demo.notes.filter((e) => e.notes[0] >= 69);
+  assert.deepEqual(right.map((e) => [e.attack, e.notes[0]]), [[0, 72], [0, 71], [0, 72], [1, 71], [1, 72], [1, 71], [2, 71], [2, 69]]);
+  assert.ok(right.every((e) => e.dur > 0 && e.t + e.dur <= demo.barTimes[0] + 1.5));
+  assert.equal(pieceScript(compiled, 120).length, 4);
+  assert.throws(() => validateSong({ ...tiny, rh: '[A4 B4]w@mG4 | G4w' }), /una sola nota principal/);
+});
+
 test('every built-in song compiles, has unique ids and a level per id range', () => {
   assert.equal(new Set(BUILTIN_SONGS.map((s) => s.id)).size, BUILTIN_SONGS.length);
   for (const s of allSongs().filter((x) => x.builtin)) {
