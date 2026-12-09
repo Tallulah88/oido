@@ -79,10 +79,15 @@ class ImportScoreTests(unittest.TestCase):
                f'<measure number="3">{left(ending(2, "start"))}{note("E4", 8, "half")}'
                f'{right(ending(2, "stop"))}</measure></part></score-partwise>')
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
-        report = {'measures': [], 'warnings': []}
-        song = importer.convert(importer.xml_root(xml.encode()), args, report)
-        self.assertEqual(song['repeats'][0], {'from': 1, 'to': 2, 'times': 2, 'explicitStart': False,
-                                             'firstEnding': 2, 'secondEndingEnd': 3})
+        for extra in ('', backward):
+            with self.subTest(extra_repeat=bool(extra)):
+                source = xml.replace(ending(2, 'stop'), ending(2, 'stop') + extra)
+                report = {'measures': [], 'warnings': []}
+                song = importer.convert(importer.xml_root(source.encode()), args, report)
+                self.assertEqual(song['repeats'], [{'from': 1, 'to': 2, 'times': 2, 'explicitStart': False,
+                                                    'firstEnding': 2, 'secondEndingEnd': 3}])
+                self.assertEqual(any(w.get('index') == 2 and 'otra barra de vuelta' in w['message']
+                                     for w in report['warnings']), bool(extra))
 
     def test_empty_measure_requires_a_confirmed_reconstruction(self):
         xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure>'

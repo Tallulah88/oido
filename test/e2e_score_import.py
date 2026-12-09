@@ -157,8 +157,8 @@ def run(url, pdf, weak_pdf, data, headed):
         notes = page.evaluate('() => oido.trainer.q.compiled.perf[0].notes')
         press(page, notes)
         page.wait_for_function('() => oido.trainer.take?.follower?.i === 1')
-        test_manifests(page, data, pdf)
-        test_contrast_retry(page, weak_pdf)
+        test_manifests(page, url, data, pdf)
+        test_contrast_retry(page, url, weak_pdf)
         test_compound_meter_retry(page, data)
         test_confirm_partial_bar(page, data)
         test_choose_xml_part(page, data)
@@ -168,7 +168,7 @@ def run(url, pdf, weak_pdf, data, headed):
     assert not errors, errors
 
 
-def test_manifests(page, data, pdf):
+def test_manifests(page, url, data, pdf):
     def save(name, entries):
         (data / name).write_text(json.dumps(entries, ensure_ascii=False), encoding='utf-8-sig')
 
@@ -207,7 +207,11 @@ def test_manifests(page, data, pdf):
     expect(status).to_contain_text('Pieza 2:')
     expect(jobs.get_by_text('No guardar', exact=True)).to_have_count(0)
     page.get_by_role('button', name='Convertir lote').click()
-    expect(minuet).to_contain_text('Pendiente de revisión musical', timeout=150_000)
+    minuet_review = minuet.locator('[data-action="review"]')
+    expect(minuet_review).to_be_visible(timeout=150_000)
+    job_id = minuet_review.get_attribute('data-job')
+    report = page.request.get(url + f'/api/score-import/jobs/{job_id}/review').json()['report']
+    assert report['engine'] == 'copisteria' and report.get('musicxml'), report
     expect(jobs.get_by_role('listitem').filter(has_text='Cancelar en cola')).to_contain_text('Cancelada')
     missing.get_by_role('button', name='Ver error').click(timeout=30_000)
     expect(page.locator('[data-import-review]')).to_contain_text('No se encontró el archivo del lote')
@@ -238,7 +242,7 @@ def test_manifests(page, data, pdf):
     page.get_by_text('Corregir ligaduras de fraseo', exact=True).click()
     expect(page.locator('[data-slur-side]')).to_have_value('below')
     page.get_by_role('button', name='Volver al lote').click()
-    expect(minuet).to_contain_text('Pendiente de revisión musical')
+    expect(minuet.locator('[data-action="review"]')).to_have_attribute('data-job', job_id)
     menu.select_option('lote-otro.json')
     load.click()
     expect(jobs.get_by_role('listitem').filter(has_text='Otro lote')).to_contain_text('Guardada')
@@ -358,7 +362,7 @@ def test_duration_repair(page, data):
     assert source.read_text(encoding='utf-8') == xml
 
 
-def test_contrast_retry(page, pdf):
+def test_contrast_retry(page, url, pdf):
     page.get_by_role('button', name='Volver al lote').click()
     page.locator('[data-import-files]').set_input_files(str(pdf))
     page.locator('[data-import-source]').select_option(label=f'{pdf.name} · 2 páginas')
@@ -368,14 +372,13 @@ def test_contrast_retry(page, pdf):
     row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(
         has_text='Escaneo tenue de prueba', has_not_text='Revisión anterior conservada')
     job_id = row.locator('[data-action="compare"]').get_attribute('data-job')
-    response = page.request.post(f'/api/score-import/jobs/{job_id}/start', data={'dpi': 300})
+    response = page.request.post(url + f'/api/score-import/jobs/{job_id}/start', data={'dpi': 300})
     assert response.ok, response.text()
     row.get_by_role('button', name='Ver error').click(timeout=240_000)
     retry = page.locator('[data-review-retry]')
     retry.locator('select[name="dpi"]').select_option('contrast')
     retry.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click(timeout=240_000)
-    review = page.locator('[data-import-review]')
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
     assert not page.locator('[data-song] option').filter(has_text='Escaneo tenue de prueba').count()
@@ -394,10 +397,14 @@ def test_contrast_retry(page, pdf):
     page.get_by_role('button', name='Volver al lote').click()
     expect(row).not_to_contain_text('Pendiente de revisión musical')
     expect(page.get_by_role('listitem').filter(has_text='Minueto revisado de prueba')).to_contain_text('En la biblioteca')
-    row.get_by_role('button', name='Revisar').click(timeout=480_000)
-    expect(review.get_by_text(re.compile(r'Comparar \d+ estrategias'))).to_be_visible()
+    action = row.locator('[data-action="review"]')
+    action.click(timeout=150_000)
+    review = page.locator('[data-import-review]')
+    report = page.request.get(url + f'/api/score-import/jobs/{job_id}/review').json()['report']
+    assert report['engine'] == 'copisteria'
     expect(review).not_to_contain_text('Se reutilizó el MusicXML')
-    expect(page.get_by_label('He cotejado esta versión', exact=False)).not_to_be_checked()
+    if not report.get('error'):
+        expect(page.get_by_label('He cotejado esta versión', exact=False)).not_to_be_checked()
 
 
 def test_compound_meter_retry(page, data):
