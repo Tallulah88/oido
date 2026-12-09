@@ -587,6 +587,7 @@ def convert(root, args, report):
                           if (reason := keyboard_issue(element)))
     if review_source:
         report['measure_preview_complete'] = True
+        report['preview_part'] = parts[0].get('id')
         report['issues'] = issues
 
     for i, measure in enumerate(measures):

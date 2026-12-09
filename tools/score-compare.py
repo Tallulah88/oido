@@ -45,8 +45,15 @@ def invoke(argv, cwd, log, cancel, deadline, env=None):
             raise ValueError(f'El motor terminó con código {child.returncode}. Consulta {log.name}.')
 
 
-def merge_pages(importer, outputs, report=None):
+def merge_pages(importer, outputs, report=None, original_pages=None):
     roots = [importer.read_score(output) for output in outputs]
+    if original_pages is not None:
+        source_boxes = {}
+        for root, output, (image, page) in zip(roots, outputs, original_pages):
+            for part, rows in copisteria_note_boxes(root, output, image, page).items():
+                source_boxes.setdefault(part, []).extend(rows)
+        if any(any(rows) for rows in source_boxes.values()):
+            report['source_note_boxes'] = source_boxes
     if len(roots) == 1:
         return roots[0]
     target = roots[0]
@@ -66,6 +73,51 @@ def merge_pages(importer, outputs, report=None):
     return target
 
 
+def image_region(box, width, height):
+    if not isinstance(box, list) or len(box) != 4 or not all(
+            isinstance(v, (int, float)) and math.isfinite(v) for v in box):
+        return None
+    x1, y1, x2, y2 = box
+    if not 0 <= x1 < x2 <= width or not 0 <= y1 < y2 <= height:
+        return None
+    px, py = width * .08, height * .045
+    left, top = max(0, x1 - px), max(0, y1 - py)
+    right, bottom = min(width, x2 + px), min(height, y2 + py)
+    return {'box': [left / width, top / height, (right - left) / width, (bottom - top) / height],
+            'highlight': [(x1 - left) / (right - left), (y1 - top) / (bottom - top),
+                          (x2 - x1) / (right - left), (y2 - y1) / (bottom - top)]}
+
+
+def copisteria_note_boxes(root, output, image, page):
+    from collections import Counter
+    from PIL import Image
+
+    parts = {part.get('id'): part.findall('measure') for part in root.findall('part')}
+    regions = {part: [{} for _ in measures] for part, measures in parts.items()}
+    sidecar = output.with_suffix('.locations.json')
+    if not sidecar.is_file():
+        return regions
+    trace = json.loads(sidecar.read_text(encoding='utf-8'))
+    with Image.open(image) as bitmap:
+        width, height = bitmap.size
+    if trace['size'] != [width, height] or trace['musicxml_sha256'] != hashlib.sha256(output.read_bytes()).hexdigest():
+        return regions
+    for part, measures in parts.items():
+        rows = trace['parts'].get(part, [])
+        if len(rows) != len(measures) or any(row['number'] != measure.get('number') for row, measure in zip(rows, measures)):
+            continue
+        frequency = Counter(note['symbol'] for row in rows for note in row['notes'].values())
+        for index, (row, measure) in enumerate(zip(rows, measures)):
+            count = len(measure.findall('note'))
+            for ordinal, note in row['notes'].items():
+                if not ordinal.isdecimal() or int(ordinal) >= count or frequency[note['symbol']] != 1:
+                    continue
+                region = image_region(note['box'], width, height)
+                if region is not None:
+                    regions[part][index][ordinal] = {**region, 'page': page, 'system': note['system'], 'symbol': note['symbol']}
+    return regions
+
+
 def copisteria_regions(images, pages):
     from PIL import Image
 
@@ -78,21 +130,9 @@ def copisteria_regions(images, pages):
             continue
         report = json.loads(filename.read_text(encoding='utf-8'))
         for change in report['changes'][:40]:
-            box = change.get('box')
-            if not isinstance(box, list) or len(box) != 4 or not all(
-                    isinstance(v, (int, float)) and math.isfinite(v) for v in box):
-                continue
-            x1, y1, x2, y2 = box
-            if not 0 <= x1 < x2 <= width or not 0 <= y1 < y2 <= height:
-                continue
-            px, py = width * .08, height * .045
-            left, top = max(0, x1 - px), max(0, y1 - py)
-            right, bottom = min(width, x2 + px), min(height, y2 + py)
-            regions.append({'page': page, 'box': [left / width, top / height,
-                                                  (right - left) / width, (bottom - top) / height],
-                            'highlight': [(x1 - left) / (right - left), (y1 - top) / (bottom - top),
-                                          (x2 - x1) / (right - left), (y2 - y1) / (bottom - top)],
-                            'kind': str(change.get('cls', ''))[:50]})
+            region = image_region(change.get('box'), width, height)
+            if region is not None:
+                regions.append({**region, 'page': page, 'kind': str(change.get('cls', ''))[:50]})
     return regions
 
 
@@ -125,7 +165,7 @@ def recognize(importer, source, args, workspace, report):
     try:
         if engine == 'copisteria':
             checkout = lab / 'copisteria'
-            invoke([str(lab / 'env/Scripts/python.exe'), '-m', 'copisteria.pipeline', *map(str, images),
+            invoke([str(lab / 'env/Scripts/python.exe'), str(Path(__file__).with_name('copisteria-locate.py')), *map(str, images),
                     '--out', str(workspace), '--device', 'cpu'], checkout, workspace / 'copisteria.log', cancel,
                    deadline, {**env, 'PYTHONPATH': str(checkout / 'src')})
             outputs = [image.with_suffix('.musicxml') for image in images]
@@ -157,7 +197,8 @@ def recognize(importer, source, args, workspace, report):
     if engine == 'copisteria':
         report['source_regions'] = copisteria_regions(images, pages)
     merged = workspace / 'original.musicxml'
-    importer.ET.ElementTree(merge_pages(importer, outputs, report)).write(merged, encoding='utf-8', xml_declaration=True)
+    tracked = list(zip(images, pages)) if engine == 'copisteria' else None
+    importer.ET.ElementTree(merge_pages(importer, outputs, report, tracked)).write(merged, encoding='utf-8', xml_declaration=True)
     if len(pages) > 1:
         report['warnings'].append({'message': 'Lectura independiente por página. Coteja la continuidad de compases, voces y ligaduras entre páginas.'})
     return merged

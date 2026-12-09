@@ -626,7 +626,22 @@ def run_comparison(url, pdf, data, headed):
                 expect(page.locator('[data-review-crop-status]')).not_to_be_empty()
             if engine == 'Copisteria':
                 expect(page.locator('[data-import-review]')).to_contain_text('se solapan')
-                page.get_by_text('Corregir compás 1', exact=True).click()
+                job_id = row.locator('[data-action="review"]').get_attribute('data-job')
+                report = page.request.get(url + f'/api/score-import/jobs/{job_id}/review').json()['report']
+                boxes = report['source_note_boxes'][report['preview_part']]
+                for page_number in (2, 1):
+                    index, event = next((index, event) for index, notes in enumerate(boxes)
+                                        for event, box in notes.items() if box['page'] == page_number and
+                                        report['measures'][index]['notes'][int(event)].get('step'))
+                    page.locator('[data-review-partial]').select_option(str(index))
+                    page.locator(f'.import-fragment [data-fragment-note="{event}"]').click()
+                    expect(page.locator('[data-review-page]')).to_have_value(str(page_number))
+                    expect(page.locator('.import-region-highlight')).to_be_visible()
+                    expect(page.locator('[data-review-crop-status]')).to_contain_text('Símbolo detectado')
+                page.locator('[data-review-partial]').select_option('0')
+                toggle = page.get_by_role('button', name='Corregir compás 1', exact=True)
+                if toggle.get_attribute('aria-expanded') == 'false':
+                    toggle.click()
                 expect(page.locator('[data-review-repair]')).to_contain_text('voces con figuras solapadas')
                 page.get_by_text('Editar voces como texto', exact=True).click()
                 page.locator('textarea[name="1:2"]').fill('rw')  # The reference has no sounding notes in this extra voice.
@@ -696,6 +711,8 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         page.locator('svg .draft-issue .draft-hit').click()
         panel = page.locator('[data-review-note-editor]')
         expect(panel.get_by_label('Octava')).to_have_value('8')
+        expect(panel).to_contain_text('No hay una posición fiable')
+        expect(page.locator('.import-region-highlight')).to_have_count(0)
         assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
         if screenshots:
             screenshots.mkdir(parents=True, exist_ok=True)

@@ -483,11 +483,12 @@ export function bindScoreImport({ sound, midi, installed }) {
     q('[data-review-back]').onclick = () => { setup(); message(''); $('start').focus(); };
     q('[data-review-back]').focus();
     const original = q('[data-review-page]');
+    let locateSourceNote = () => false;
     if (original) {
       const image = q('[data-review-image]'), zoom = q('[data-review-zoom]');
       const crop = q('[data-review-crop]'), header = q('[data-review-header]'), full = q('[data-review-full]');
       const status = q('[data-review-crop-status]');
-      let pageImage, selection, drag;
+      let pageImage, selection, drag, zoomRequest = 0, noteCrop = false;
       function arm(active) {
         crop.setAttribute('aria-pressed', String(active));
         image.classList.toggle('import-crop-selecting', active);
@@ -497,6 +498,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         }
       }
       function update() {
+        zoomRequest++;
+        noteCrop = false;
         arm(false);
         full.hidden = true;
         crop.hidden = false;
@@ -506,11 +509,13 @@ export function bindScoreImport({ sound, midi, installed }) {
         pageImage.draggable = false;
         image.scrollTo(0, 0);
       }
-      function focus(left, top, width, height, highlight) {
+      function focus(left, top, width, height, highlight, fromNote = false) {
         if (!pageImage.naturalWidth || !image.contains(pageImage)) {
           status.textContent = 'Espera a que cargue la página antes de ampliar una zona.';
           return;
         }
+        zoomRequest++;
+        noteCrop = fromNote;
         arm(false);
         const view = document.createElement('div');
         view.className = 'import-pdf-crop';
@@ -530,10 +535,12 @@ export function bindScoreImport({ sound, midi, installed }) {
         crop.hidden = true;
         full.hidden = false;
         zoom.disabled = true;
-        status.textContent = 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
+        status.textContent = fromNote ? 'Símbolo detectado en el PDF original. Usa Ver página completa para salir.'
+          : 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
       }
       crop.onclick = () => {
         const active = crop.getAttribute('aria-pressed') !== 'true';
+        if (active) zoomRequest++;
         arm(active);
         status.textContent = active ? 'Arrastra sobre el PDF para delimitar la zona.' : '';
       };
@@ -545,6 +552,30 @@ export function bindScoreImport({ sound, midi, installed }) {
       };
       header.onclick = () => focus(0, 0, 1, .35);
       full.onclick = () => { update(); crop.focus(); };
+      function showRegionOnPage(region, fromNote = false) {
+        if (Number(original.value) !== region.page) {
+          original.value = region.page;
+          update();
+        }
+        const img = pageImage, request = ++zoomRequest;
+        const zoomRegion = () => {
+          if (pageImage === img && request === zoomRequest) focus(...region.box, region.highlight, fromNote);
+        };
+        if (img.naturalWidth) zoomRegion();
+        else img.addEventListener('load', zoomRegion, { once: true });
+      }
+      locateSourceNote = (index, event) => {
+        const measure = report.measures?.[index];
+        const region = report.source_note_boxes?.[report.preview_part]?.[index]?.[event];
+        if (referencePdf || !region || measure?.page !== region.page || !pages.includes(region.page)) {
+          zoomRequest++;
+          if (noteCrop) update();
+          if (event != null) status.textContent = 'No hay una posición fiable para esta figura. Se muestra el PDF sin señalarla.';
+          return false;
+        }
+        showRegionOnPage(region, true);
+        return true;
+      };
       const showRegion = q('[data-review-region-open]');
       if (showRegion) showRegion.onclick = () => {
         const value = q('[data-review-region]').value;
@@ -553,14 +584,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           status.textContent = 'Elige una zona detectada.';
           return;
         }
-        if (Number(original.value) !== region.page) {
-          original.value = region.page;
-          update();
-        }
-        const img = pageImage;
-        const zoomRegion = () => { if (pageImage === img) focus(...region.box, region.highlight); };
-        if (img.naturalWidth) zoomRegion();
-        else img.addEventListener('load', zoomRegion, { once: true });
+        showRegionOnPage(region);
       };
       function normalized(event) {
         const { left, top, width, height } = pageImage.getBoundingClientRect();
@@ -671,12 +695,14 @@ export function bindScoreImport({ sound, midi, installed }) {
         setTimeout(() => { if (token === audio) { recording = false; message(''); } }, result.endsIn * 1000);
       });
       stop.onclick = () => { stopAudio(); message(''); };
-      function editNote(index, event) {
+      function editNote(index, event, linked = locateSourceNote(index, event)) {
         const note = report.measures[index]?.notes?.[event];
         if (!note?.step) return;
         const altered = ['Doble bemol', 'Bemol', 'Natural', 'Sostenido', 'Doble sostenido'];
         editor.innerHTML = `<form>
-          <p class="small muted">No hay una posición fiable para esta nota en el PDF. Se muestra la página correspondiente.</p>
+          <p class="small muted">${linked ? 'Se señala la caja del detector vinculada al reconocimiento, no una altura confirmada.'
+            : original ? 'No hay una posición fiable para esta nota en el PDF. Se muestra la página correspondiente.'
+              : 'No hay un PDF original abierto para este compás.'}</p>
           <div class="import-actions"><label>Nota <select name="step" aria-label="Nota">${'CDEFGAB'.split('').map((step, i) =>
             `<option value="${step}">${['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'][i]}</option>`).join('')}</select></label>
           <label>Alteración <select name="alter" aria-label="Alteración">${altered.map((text, i) => `<option value="${i - 2}">${text}</option>`).join('')}</select></label>
@@ -729,6 +755,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       function selectFigure(index, event) {
         const note = report.measures[index]?.notes?.[event];
         if (!note) return;
+        const linked = locateSourceNote(index, event);
         if (repairEditor && index === repair.index && !note.grace) {
           const voice = [...correction.querySelectorAll('textarea')].findIndex((input) => input.name === `${note.staff}:${note.voice}`);
           const midi = previewMidi(note.step, note.octave, note.alter);
@@ -748,7 +775,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           }
           showRepair(wasOpen);
         }
-        editNote(index, event);
+        editNote(index, event, linked);
       }
       function showFragment(index) {
         const notes = report.measures[index]?.notes ?? [];
@@ -773,6 +800,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         };
         const issue = issues.find((item) => item.index === index);
         if (issue) editNote(index, issue.event);
+        else locateSourceNote(index);
       }
       if (selected) {
         selected.value = report.blocked_measure ?? Math.max(0, report.measures.length - 1);

@@ -50,6 +50,56 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_copisteria_trace_does_not_annotate_or_guess_exported_notes(self):
+        import hashlib
+        from PIL import Image
+
+        adapter_spec = importlib.util.spec_from_file_location('copisteria_locate', ROOT / 'tools' / 'copisteria-locate.py')
+        adapter = importlib.util.module_from_spec(adapter_spec)
+        adapter_spec.loader.exec_module(adapter)
+        writer = SimpleNamespace(_sub=importer.ET.SubElement)
+        writer._note = lambda measure, event: writer._sub(measure, 'note')
+
+        def write(_reading):
+            root = importer.ET.Element('score-partwise')
+            part = writer._sub(root, 'part', id='P1')
+            first = writer._sub(part, 'measure', number='8')
+            writer._sub(first, 'note', print_object='no')
+            writer._note(first, SimpleNamespace(si=0, copied=False))
+            second = writer._sub(part, 'measure', number='8')
+            writer._note(second, SimpleNamespace(si=0, copied=True))
+            return importer.ET.tostring(root, encoding='unicode')
+
+        writer.write = write
+        layout = SimpleNamespace(width=300, height=400, systems=[None, None],
+                                 syms=[SimpleNamespace(i=0, synthetic=False, staff=0, box=[30, 40, 45, 60])],
+                                 staves=[SimpleNamespace(system=1)])
+        reading = SimpleNamespace(layout=layout)
+        raw = writer.write(reading)
+        xml, trace = adapter.traced_write(writer, reading, {})
+        self.assertEqual(xml, raw)
+        self.assertEqual(trace['parts']['P1'], [
+            {'number': '8', 'notes': {1: {'symbol': 0, 'system': 2, 'box': [30, 40, 45, 60]}}},
+            {'number': '8', 'notes': {}},
+        ])
+        comparison_spec = importlib.util.spec_from_file_location('score_compare', ROOT / 'tools' / 'score-compare.py')
+        comparison = importlib.util.module_from_spec(comparison_spec)
+        comparison_spec.loader.exec_module(comparison)
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder) / 'page.png'
+            Image.new('1', (300, 400)).save(image)
+            output = image.with_suffix('.musicxml')
+            output.write_text(raw, encoding='utf-8')
+            trace['musicxml_sha256'] = hashlib.sha256(output.read_bytes()).hexdigest()
+            output.with_suffix('.locations.json').write_text(json.dumps(trace), encoding='utf-8')
+            root = importer.xml_root(raw.encode())
+            linked = comparison.copisteria_note_boxes(root, output, image, 21)['P1']
+            self.assertEqual(set(linked[0]), {'1'})
+            self.assertEqual(linked[1], {})
+            self.assertEqual((linked[0]['1']['page'], linked[0]['1']['system']), (21, 2))
+            output.write_text(raw + ' ', encoding='utf-8')
+            self.assertEqual(comparison.copisteria_note_boxes(root, output, image, 21)['P1'], [{}, {}])
+
     def test_duplicate_measure_numbers_do_not_alias_note_patches(self):
         head = '<score-partwise><part id="P1">'
         tail = '</part></score-partwise>'
