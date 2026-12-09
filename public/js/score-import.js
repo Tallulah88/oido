@@ -1,4 +1,4 @@
-import { compilePiece, pieceSVG, KEYS, keyName, DYNAMICS } from './score.js';
+import { compilePiece, pieceSVG, KEYS, keyName, DYNAMICS, EXTRA_METERS } from './score.js';
 import { pieceQuestionScript, barExtract } from './piece-session.js';
 import { songPiece, validateSong } from './songs.js';
 import { mountCorrection } from './score-correction.js';
@@ -10,7 +10,11 @@ const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['
 const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
 const importStage = { input: 'Archivo de entrada', preparation: 'Preparación del PDF', recognition: 'Reconocimiento o exportación',
   musicxml: 'Lectura del MusicXML', model: 'Validación en Oído' };
-const keyOptions = '<option value="">Detectar</option>' + Object.keys(KEYS).map((key) => `<option value="${key}">${escape(keyName(key))}</option>`).join('');
+const namedKeys = Object.keys(KEYS).map((key) => `<option value="${key}">${escape(keyName(key))}</option>`).join('');
+const keyOptions = '<option value="">Detectar</option>' + namedKeys;
+const meterOptions = (min) => [...Array.from({ length: 8 - min }, (_, i) => `${i + min}/4`), ...EXTRA_METERS]
+  .map((time) => `<option>${time}</option>`).join('');
+const clefOptions = '<option value="treble">Clave de sol</option><option value="bass">Clave de fa</option>';
 function warningList(warnings) {
   const groups = new Map();
   for (const { message, measure } of warnings) {
@@ -224,6 +228,20 @@ export function bindScoreImport({ sound, midi, installed }) {
           <div class="import-fields">${voiceFields.filter(([key]) => draft[key]).map(([key, label]) =>
             `<label>${label}<textarea data-voice="${key}" rows="2"></textarea></label>`).join('')}</div>
         </details>
+        <details data-review-structure>
+          <summary>Claves, compases, armaduras y repeticiones</summary>
+          <div class="import-actions">
+            <label>Compás inicial <select aria-label="Compás inicial" data-initial-meter>${meterOptions(2)}</select></label>
+            ${draft.rh ? `<label>Clave inicial derecha <select aria-label="Clave inicial derecha" data-clef="rh">${clefOptions}</select></label>` : ''}
+            ${draft.lh ? `<label>Clave inicial izquierda <select aria-label="Clave inicial izquierda" data-clef="lh">${clefOptions}</select></label>` : ''}
+          </div>
+          <p class="small muted">Un cambio de armadura o de compás se aplica desde el comienzo del compás indicado. Cambiar una clave no cambia las alturas.</p>
+          <div data-structure-changes></div>
+          ${count > 1 ? '<button type="button" data-change-add>Añadir cambio de armadura o compás</button>' : ''}
+          <p class="small muted">Las repeticiones simples no admiten casillas de primera y segunda vez ni saltos.</p>
+          <div data-structure-repeats></div>
+          <button type="button" data-repeat-add>Añadir repetición simple</button>
+        </details>
         <details>
           <summary>Corregir dinámicas</summary>
           <p class="small muted">Las marcas afectan al volumen del modelo, no a la puntuación. La posición se cuenta en negras desde 1; en una anacrusa, usa su posición dentro del compás completo.</p>
@@ -419,6 +437,59 @@ export function bindScoreImport({ sound, midi, installed }) {
     const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
     const bar = q('[data-review-bar]');
     let current = 0;
+    const meter = (value) => value.split('/').map(Number);
+    const initialMeter = q('[data-initial-meter]');
+    initialMeter.value = draft.time.join('/');
+    const clefs = [...form.querySelectorAll('[data-clef]')];
+    for (const select of clefs) select.value = draft[`${select.dataset.clef}Clef`] ?? (select.dataset.clef === 'rh' ? 'treble' : 'bass');
+    const structureChanges = q('[data-structure-changes]'), structureRepeats = q('[data-structure-repeats]');
+    const changeAdd = q('[data-change-add]'), repeatAdd = q('[data-repeat-add]');
+    const numberField = (label, name, val, min = firstBar) =>
+      `<label>${label} <input type="number" min="${min}" max="${firstBar + count - 1}" value="${val}" aria-label="${label}" data-${name}></label>`;
+    function addStructureRow(container, add, label, fields) {
+      const row = document.createElement('fieldset');
+      row.className = 'import-actions import-mark';
+      row.innerHTML = `<legend>${label}</legend>${fields}<button type="button">Quitar ${label.toLowerCase()}</button>`;
+      row.querySelector('button').onclick = () => {
+        row.remove();
+        form.elements.approved.checked = false;
+        add?.focus();
+      };
+      container.append(row);
+      return row;
+    }
+    function addStructureChange(mark) {
+      const row = addStructureRow(structureChanges, changeAdd, 'Cambio de armadura o compás',
+        `${numberField('Desde el compás', 'change-bar', mark.bar, firstBar + 1)}
+        <label>Armadura <select aria-label="Armadura del cambio" data-change-key><option value="">Sin cambio</option>${namedKeys}</select></label>
+        <label>Compás <select aria-label="Métrica del cambio" data-change-meter><option value="">Sin cambio</option>${meterOptions(1)}</select></label>`);
+      row.querySelector('[data-change-key]').value = mark.key ?? '';
+      row.querySelector('[data-change-meter]').value = mark.time?.join('/') ?? '';
+      return row;
+    }
+    function addRepeat(mark) {
+      const row = addStructureRow(structureRepeats, repeatAdd, 'Repetición',
+        `${numberField('Compás inicial de la repetición', 'repeat-from', mark.from)}
+        ${numberField('Compás final de la repetición', 'repeat-to', mark.to)}
+        <label>Pasadas <select aria-label="Pasadas" data-repeat-times><option>2</option><option>3</option><option>4</option></select></label>
+        <label><input type="checkbox" data-repeat-start> Mostrar barra de apertura</label>`);
+      row.querySelector('[data-repeat-times]').value = mark.times;
+      row.querySelector('[data-repeat-start]').checked = mark.explicitStart;
+      return row;
+    }
+    for (const mark of draft.changes ?? []) addStructureChange(mark);
+    for (const mark of draft.repeats ?? []) addRepeat(mark);
+    if (changeAdd) changeAdd.onclick = act(() => {
+      if (structureChanges.children.length >= 100) throw new Error('Se admiten hasta 100 cambios de armadura o compás.');
+      addStructureChange({ bar: firstBar + Math.max(1, current) }).querySelector('input').focus();
+      form.elements.approved.checked = false;
+    });
+    repeatAdd.onclick = act(() => {
+      if (structureRepeats.children.length >= 100) throw new Error('Se admiten hasta 100 tramos de repetición.');
+      const from = firstBar + current;
+      addRepeat({ from, to: from, times: 2, explicitStart: true }).querySelector('input').focus();
+      form.elements.approved.checked = false;
+    });
     const dynamicList = q('[data-dynamic-list]');
     function addDynamic(mark) {
       const row = document.createElement('div');
@@ -507,6 +578,18 @@ export function bindScoreImport({ sound, midi, installed }) {
     const changes = () => {
       readBar();
       const { approved, ...values } = Object.fromEntries(new FormData(form));
+      const fieldNumber = (row, name) => row.querySelector(`[data-${name}]`).valueAsNumber;
+      const structure = [...structureChanges.children].map((row) => {
+        const key = row.querySelector('[data-change-key]').value;
+        const time = row.querySelector('[data-change-meter]').value;
+        return { bar: fieldNumber(row, 'change-bar'), ...(key && { key }), ...(time && { time: meter(time) }) };
+      }).sort((a, b) => a.bar - b.bar);
+      if (new Set(structure.map(({ bar }) => bar)).size !== structure.length) throw new Error('Reúne los cambios de cada compás en una sola fila.');
+      const repeats = [...structureRepeats.children].map((row) => ({
+        from: fieldNumber(row, 'repeat-from'), to: fieldNumber(row, 'repeat-to'),
+        times: Number(row.querySelector('[data-repeat-times]').value),
+        explicitStart: row.querySelector('[data-repeat-start]').checked,
+      })).sort((a, b) => a.from - b.from);
       const dynamics = [...dynamicList.children].map((row) => {
         const field = (name) => row.querySelector(`[data-dynamic-${name}]`).value;
         return { bar: field('bar') === '' ? null : Number(field('bar')), beat: field('beat') === '' ? 0 : Number(field('beat')),
@@ -521,7 +604,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         voice: Number(get('voice')), ...(get('side') && { side: get('side') }) })));
       const wedges = [...wedgeList.children].map((row) => span(row, 'wedge', (get) => ({
         kind: get('kind'), ...(row.querySelector('[data-wedge-niente]').checked && { niente: true }) })));
-      return { ...values, bpm: Number(values.bpm), dynamics, slurs, wedges,
+      return { ...values, bpm: Number(values.bpm), time: meter(initialMeter.value), changes: structure, repeats, dynamics, slurs, wedges,
+        ...Object.fromEntries(clefs.map((select) => [`${select.dataset.clef}Clef`, select.value])),
         ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
     let savedChanges = JSON.stringify(changes());
