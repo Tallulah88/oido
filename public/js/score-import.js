@@ -342,6 +342,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             <button type="button" data-review-crop aria-pressed="false">Seleccionar zona</button>
             <button type="button" data-review-header>Ver parte superior</button>
             ${job.status === 'instalada' ? '' : '<button type="button" data-review-find-tempo>Buscar tempo inicial</button>'}
+            <button type="button" data-review-system hidden>Ver sistema</button>
             <button type="button" data-review-full hidden>Ver página completa</button></div>
             <p class="small muted" data-review-crop-status aria-live="polite"></p>
             <p class="small muted" data-review-tempo-status aria-live="polite"></p>
@@ -521,8 +522,20 @@ export function bindScoreImport({ sound, midi, installed }) {
     if (original) {
       const image = q('[data-review-image]'), zoom = q('[data-review-zoom]');
       const crop = q('[data-review-crop]'), header = q('[data-review-header]'), full = q('[data-review-full]');
+      const system = q('[data-review-system]');
       const status = q('[data-review-crop-status]');
       let pageImage, selection, drag, zoomRequest = 0, noteCrop = false, unlinked = false;
+      let context;
+      const systemBounds = new Map();
+      const sourceBoxes = report.source_note_boxes?.[report.preview_part] ?? [];
+      for (const row of sourceBoxes) {
+        for (const { page, system, box } of Object.values(row)) {
+          if (!Number.isInteger(system) || system < 1 || box?.length !== 4) continue;
+          const key = `${page}:${system}`;
+          const [top, bottom] = systemBounds.get(key) ?? [1, 0];
+          systemBounds.set(key, [Math.min(top, box[1]), Math.max(bottom, box[1] + box[3])]);
+        }
+      }
       function arm(active) {
         crop.setAttribute('aria-pressed', String(active));
         image.classList.toggle('import-crop-selecting', active);
@@ -535,7 +548,9 @@ export function bindScoreImport({ sound, midi, installed }) {
         zoomRequest++;
         noteCrop = false;
         unlinked = false;
+        context = null;
         arm(false);
+        system.hidden = true;
         full.hidden = true;
         crop.hidden = false;
         zoom.disabled = false;
@@ -544,13 +559,16 @@ export function bindScoreImport({ sound, midi, installed }) {
         pageImage.draggable = false;
         image.scrollTo(0, 0);
       }
-      function focus(left, top, width, height, highlight, fromNote = false, fromMeasure = false) {
+      function focus(left, top, width, height, highlight, kind) {
         if (!pageImage.naturalWidth || !image.contains(pageImage)) {
           status.textContent = 'Espera a que cargue la página antes de ampliar una zona.';
           return;
         }
         zoomRequest++;
-        noteCrop = fromNote || fromMeasure;
+        noteCrop = !!kind;
+        if (!kind) context = null;
+        system.hidden = !context;
+        system.textContent = kind === 'system' ? 'Volver al detalle' : 'Ver sistema';
         unlinked = false;
         arm(false);
         const view = document.createElement('div');
@@ -571,9 +589,10 @@ export function bindScoreImport({ sound, midi, installed }) {
         crop.hidden = true;
         full.hidden = false;
         zoom.disabled = true;
-        status.textContent = fromNote ? 'Símbolo detectado en el PDF original. Usa Ver página completa para salir.'
-          : fromMeasure ? 'Zona de las figuras vinculadas a este compás. Usa Ver página completa para ver la clave.'
-            : 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
+        status.textContent = kind === 'note' ? 'Símbolo detectado en el PDF original.'
+          : kind === 'measure' ? 'Zona de las figuras vinculadas a este compás.'
+            : kind === 'system' ? 'Sistema del PDF original, desde el margen izquierdo.'
+              : 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
       }
       crop.onclick = () => {
         const active = crop.getAttribute('aria-pressed') !== 'true';
@@ -619,21 +638,43 @@ export function bindScoreImport({ sound, midi, installed }) {
         } finally { findTempo.disabled = false; }
       });
       full.onclick = () => { update(); crop.focus(); };
-      function showRegionOnPage(region, fromNote = false, fromMeasure = false) {
+      system.onclick = () => {
+        if (!context) return;
+        context.expanded = !context.expanded;
+        if (context.expanded) {
+          focus(0, context.top, 1, context.bottom - context.top, context.highlight, 'system');
+        } else {
+          const { region, kind } = context;
+          focus(...region.box, region.highlight, kind);
+        }
+      };
+      function showRegionOnPage(region, kind) {
         if (Number(original.value) !== region.page) {
           original.value = region.page;
           update();
         }
         const img = pageImage, request = ++zoomRequest;
         const zoomRegion = () => {
-          if (pageImage === img && request === zoomRequest) focus(...region.box, region.highlight, fromNote, fromMeasure);
+          if (pageImage !== img || request !== zoomRequest) return;
+          const bounds = kind && systemBounds.get(`${region.page}:${region.system}`);
+          context = null;
+          if (bounds) {
+            const [left, y, width, height] = region.box;
+            const top = Math.max(0, Math.min(y, bounds[0] - .035));
+            const bottom = Math.min(1, Math.max(y + height, bounds[1] + .035));
+            const [dx, dy, w, h] = region.highlight ?? [0, 0, 1, 1];
+            const highlight = [left + dx * width, (y + dy * height - top) / (bottom - top),
+              w * width, h * height / (bottom - top)];
+            context = { region, kind, top, bottom, highlight };
+          }
+          focus(...region.box, region.highlight, kind);
         };
         if (img.naturalWidth) zoomRegion();
         else img.addEventListener('load', zoomRegion, { once: true });
       }
       locateMeasure = (index) => {
         const page = measures[index]?.page;
-        const regions = Object.values(report.source_note_boxes?.[report.preview_part]?.[index] ?? {})
+        const regions = Object.values(sourceBoxes[index] ?? {})
           .filter((region) => region.page === page);
         if (referencePdf || !pages.includes(page) || !regions.length || new Set(regions.map((r) => r.system)).size !== 1) {
           zoomRequest++;
@@ -646,11 +687,11 @@ export function bindScoreImport({ sound, midi, installed }) {
         const top = Math.max(0, Math.min(...regions.map(({ box }) => box[1])) - .035);
         const right = Math.max(...regions.map(({ box }) => box[0] + box[2]));
         const bottom = Math.min(1, Math.max(...regions.map(({ box }) => box[1] + box[3])) + .035);
-        showRegionOnPage({ page, box: [left, top, right - left, bottom - top] }, false, true);
+        showRegionOnPage({ page, system: regions[0].system, box: [left, top, right - left, bottom - top] }, 'measure');
       };
       locateSourceNote = (index, event, selected = event != null) => {
         const measure = report.measures?.[index];
-        const region = report.source_note_boxes?.[report.preview_part]?.[index]?.[event];
+        const region = sourceBoxes[index]?.[event];
         if (referencePdf || !region || measure?.page !== region.page || !pages.includes(region.page)) {
           zoomRequest++;
           if (noteCrop) update();
@@ -659,7 +700,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           unlinked = selected;
           return false;
         }
-        showRegionOnPage(region, true);
+        showRegionOnPage(region, 'note');
         return true;
       };
       const showRegion = q('[data-review-region-open]');

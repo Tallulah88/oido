@@ -809,7 +809,7 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         assert not errors, errors
 
 
-def run_valid_source_workflow(url, work, headed):
+def run_valid_source_workflow(url, work, headed, screenshots=None):
     from omr_reference_probe import render
 
     xml = work / 'control.musicxml'
@@ -921,6 +921,30 @@ def run_valid_source_workflow(url, work, headed):
         expect(page.locator('[data-review-issue-status]')).to_contain_text('Sospecha')
         page.get_by_role('button', name='Ver esta figura').click()
         expect(highlight).to_be_visible()
+        source_page = page.locator('[data-review-page]')
+        selected_page = source_page.input_value()
+        selected_bar = page.locator('[data-review-bar]').input_value()
+        def normalized_highlight():
+            return highlight.evaluate('marker => { const box = marker.getBoundingClientRect(); '
+                                      'const img = marker.previousElementSibling.getBoundingClientRect(); '
+                                      'return [(box.left - img.left) / img.width, (box.top - img.top) / img.height, '
+                                      'box.width / img.width, box.height / img.height]; }')
+        linked_box = normalized_highlight()
+        page.get_by_role('button', name='Ver sistema', exact=True).click()
+        expect(page.locator('[data-review-crop-status]')).to_contain_text('desde el margen izquierdo')
+        expect(page.locator('[data-review-bar]')).to_have_value(selected_bar)
+        expect(source_page).to_have_value(selected_page)
+        expect(highlight).to_be_visible()
+        assert all(abs(a - b) < .002 for a, b in zip(linked_box, normalized_highlight()))
+        if screenshots:
+            screenshots.mkdir(parents=True, exist_ok=True)
+            page.locator('[data-review-image]').scroll_into_view_if_needed()
+            page.screenshot(path=screenshots / 'oido-contexto-del-sistema.png', animations='disabled')
+        page.get_by_role('button', name='Volver al detalle', exact=True).click()
+        expect(page.locator('[data-review-crop-status]')).to_contain_text('Símbolo detectado')
+        assert all(abs(a - b) < .002 for a, b in zip(linked_box, normalized_highlight()))
+        page.get_by_role('button', name='Ver página completa', exact=True).click()
+        expect(page.get_by_role('button', name='Ver sistema', exact=True)).to_have_count(0)
         page.get_by_role('button', name='Volver al lote').click()
         assert filename.read_bytes() == old_report and state_path.read_bytes() == saved_state
         assert export.read_bytes() == old_export and draft_path.read_bytes() == saved_draft
@@ -1063,8 +1087,8 @@ if __name__ == '__main__':
             elif args.repair_rhythm:
                 run_rhythm_workflow(url, work / 'data', args.headed, args.screenshots)
             elif args.valid_source:
-                run_valid_source_workflow(url, work, args.headed)
-                print('VALID SOURCE E2E OK: Edge, localized figure, edited voice and intact neighboring measure')
+                run_valid_source_workflow(url, work, args.headed, args.screenshots)
+                print('VALID SOURCE E2E OK: Edge, exact source highlight in detail and system views, repeated-passage review')
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
