@@ -1,0 +1,120 @@
+"""Run with: python -m unittest discover -s test -p import_score_test.py"""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'tools' / 'import-score.py'
+spec = importlib.util.spec_from_file_location('import_score', SCRIPT)
+importer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(importer)
+
+
+def note(pitch, duration, figure, staff=1, voice=1, other=''):
+    return (f'<note><pitch><step>{pitch[0]}</step><octave>{pitch[1]}</octave></pitch>'
+            f'<duration>{duration}</duration><voice>{voice}</voice><type>{figure}</type><staff>{staff}</staff>{other}</note>')
+
+
+ATTR = '''<attributes><divisions>4</divisions><key><fifths>0</fifths></key>
+<time><beats>2</beats><beat-type>4</beat-type></time><staves>2</staves>
+<clef number="1"><sign>G</sign><line>2</line></clef>
+<clef number="2"><sign>F</sign><line>4</line></clef></attributes>'''
+BACK = '<backup><duration>8</duration></backup>'
+FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><work><work-title>Estudio sintético</work-title></work><part id="P1">
+<measure number="10">{ATTR}
+<direction><direction-type><words>Rubato</words></direction-type><sound tempo="96"/></direction>
+{note('C5', 4, 'quarter', other='<notations><ornaments><mordent placement="above"/></ornaments></notations>')}
+<direction><direction-type><dynamics><pp/></dynamics></direction-type><sound tempo="100" dynamics="32"/></direction>
+{note('D5', 4, 'quarter', other='<tie type="start"/>')}
+{BACK}{note('G4', 8, 'half', voice=2, other='<notations><articulations><tenuto/></articulations></notations>')}
+{BACK}{note('C3', 8, 'half', staff=2, voice=3)}
+</measure>
+<measure number="11">
+{note('D5', 4, 'quarter', other='<tie type="stop"/>')}
+<note><rest/><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+{BACK}{note('E3', 8, 'half', staff=2, voice=3)}
+<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>
+</measure>
+</part></score-partwise>'''
+
+
+class ImportScoreTests(unittest.TestCase):
+    def test_pages_checked_and_not_reordered(self):
+        self.assertEqual(importer.parse_pages('2, 4-6', 6), [2, 4, 5, 6])
+        for text in ('0', '2-1', '4,3', '2,2', '7'):
+            with self.subTest(text=text), self.assertRaises(importer.ImportError):
+                importer.parse_pages(text, 6)
+
+    def test_compressed_draft_review_validation_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            source = tmp / 'score.mxl'
+            with zipfile.ZipFile(source, 'w') as z:
+                z.writestr('META-INF/container.xml', '<container xmlns="urn:x"><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>')
+                z.writestr('score.xml', FIXTURE)
+            data = tmp / 'data'
+
+            def cli(*args):
+                return subprocess.run([sys.executable, str(SCRIPT), *map(str, args), '--data-dir', str(data)],
+                                      encoding='utf-8', capture_output=True)
+
+            result = cli('draft', source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            folder = next((data / 'imports').iterdir())
+            draft = folder / 'borrador.json'
+            song = json.loads(draft.read_text(encoding='utf-8'))
+            self.assertEqual(song['rh'], 'C5q@mB4 D5q~ | D5q rq')
+            self.assertEqual(song['rh2'], 'G4h | rh')
+            self.assertEqual(song['lh'], 'C3h | E3h')
+            self.assertEqual(song['tempoChanges'], [{'bar': 1, 'beat': 2, 'bpm': 100}])
+            self.assertEqual(song['tempoDirections'], [{'bar': 1, 'kind': 'rubato'}])
+            review = json.loads((folder / 'revision.json').read_text(encoding='utf-8'))
+            self.assertTrue(review['draft_valid'])
+            self.assertEqual(review['measures'], [{'source': '10', 'oido': 1}, {'source': '11', 'oido': 2}])
+            for marker in ('<pp', '<tenuto', '<repeat'):
+                self.assertTrue(any(marker in w.get('musicxml', '') for w in review['warnings']))
+            self.assertFalse((data / 'songs').exists())
+            result = cli('install', draft, '--name', 'estudio')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed = data / 'songs' / 'estudio.json'
+            self.assertEqual(installed.read_bytes(), draft.read_bytes())
+            draft.write_text(FIXTURE, encoding='utf-8')
+            self.assertNotEqual(cli('install', draft, '--name', 'otro').returncode, 0)
+            self.assertFalse((data / 'songs' / 'otro.json').exists())
+            self.assertNotEqual(cli('install', installed, '--name', 'estudio').returncode, 0)
+            self.assertEqual(json.loads(installed.read_text(encoding='utf-8')), song)
+
+    def test_measure_error_is_located_and_never_rounded(self):
+        args = SimpleNamespace(part=None, title=None, tempo=None, level=2, meter=None, key=None, pickup=None)
+        report = {'measures': [], 'warnings': []}
+        broken = FIXTURE.replace('<duration>4</duration><voice>1</voice><type>quarter</type>',
+                                 '<duration>3</duration><voice>1</voice><type>quarter</type>', 1)
+        with self.assertRaisesRegex(importer.ImportError, r'Compás MusicXML 10.*3/4'):
+            importer.convert(importer.xml_root(broken.encode()), args, report)
+        with self.assertRaisesRegex(importer.ImportError, 'entidades'):
+            importer.xml_root('<!DOCTYPE test [<!ENTITY hello "hola">]><test>&hello;</test>'.encode('utf-16'))
+
+    def test_implicit_pickup_keeps_the_written_tempo_position(self):
+        args = SimpleNamespace(part=None, title=None, tempo=None, level=2, meter=None, key=None, pickup=None)
+        report = {'measures': [], 'warnings': []}
+        xml = f'''<score-partwise><part id="P1"><measure number="0" implicit="yes">{ATTR}
+        {note('C5', 1, '16th')}
+        <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type></direction>
+        {note('D5', 1, '16th')}
+        </measure><measure number="1">{note('E5', 8, 'half')}</measure></part></score-partwise>'''
+        song = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertEqual(song['pickup'], 0.5)
+        self.assertEqual(song['rh'], 'C5s D5s | E5h')
+        self.assertEqual(song['tempoChanges'], [{'bar': 0, 'beat': 2.75, 'bpm': 90}])
+
+
+if __name__ == '__main__':
+    unittest.main()

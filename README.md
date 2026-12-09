@@ -56,6 +56,10 @@ En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nive
 
 **Tus propias canciones.** Coloca archivos `.json` en `data\songs\` (junto a `progress.json`; esa carpeta no se sube a Git) y reinicia Oído: aparecen en la ficha de Canciones marcados como «biblioteca». Un archivo con errores no impide cargar los demás: la ficha lista cada archivo defectuoso con el compás o campo que falla. Así puedes transcribir arreglos con derechos (por ejemplo, de un libro o curso que tengas) para tu uso personal sin publicarlos. Formato:
 
+**Importar un PDF o MusicXML.** Desde la carpeta de Oído, usa la [guía de importación local](docs/IMPORTAR-PARTITURAS.md). Audiveris reconoce las páginas elegidas; el importador crea un borrador de Oído y un informe por compás. Nada se añade a la biblioteca sin un paso explícito de instalación.
+
+### Formato de canción local
+
 ```json
 {
   "title": "Noche de paz", "composer": "F. X. Gruber", "arranger": "Yo", "source": "Libro X",

@@ -1,0 +1,572 @@
+"""Local Audiveris / MusicXML importer for Oído. No network access."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from collections import defaultdict
+from fractions import Fraction as F
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+LIMIT = 16 * 1024 * 1024
+MAJOR = dict(enumerate(('Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E'), -4))
+MINOR = dict(enumerate(('Fm', 'Cm', 'Gm', 'Dm', 'Am', 'Em', 'Bm', 'F#m', 'C#m'), -4))
+PITCH = {-1: 'b', 0: '', 1: '#', 2: 'x'}
+DURATIONS = {F(n) * (F(2, 3) if triplet else 1) * (F(3, 2) if dot else 1):
+             name + ('3' if triplet else '') + ('.' if dot else '')
+             for n, name in [(4, 'w'), (2, 'h'), (1, 'q'), (F(1, 2), 'e'),
+                             (F(1, 4), 's'), (F(1, 8), 't')]
+             for triplet in (True, False) for dot in (True, False)}
+TEMPO = {'rit': 'rit', 'ritardando': 'rit', 'rall': 'rit', 'rallentando': 'rit',
+         'accelerando': 'accel', 'accel': 'accel', 'rubato': 'rubato',
+         'tempo rubato': 'rubato', 'molto rubato': 'moltoRubato', 'a tempo': 'aTempo',
+         'molto ritardando': 'moltoRit', 'poco adagio': 'pocoAdagio', 'poco allegro': 'pocoAllegro'}
+
+
+class ImportError(ValueError):
+    pass
+
+
+def parse_pages(text, count):
+    selected = []
+    for item in re.split(r'[,\s]+', text.strip()):
+        m = re.fullmatch(r'([1-9][0-9]*)(?:-([1-9][0-9]*))?', item)
+        if not m:
+            raise ImportError('Páginas no válidas: usa, por ejemplo, 8 o 20-22,25.')
+        a, b = int(m[1]), int(m[2] or m[1])
+        if not (1 <= a <= b <= count) or (selected and a <= selected[-1]):
+            raise ImportError(f'Páginas fuera de rango (1–{count}), repetidas o desordenadas: {item}.')
+        selected.extend(range(a, b + 1))
+    return selected
+
+
+def run_audiveris(pdf, pages, executable, workspace):
+    try:
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.errors import PyPdfError
+    except ModuleNotFoundError as exc:
+        raise ImportError('Para PDF instala pypdf: py -m pip install pypdf.') from exc
+    subset = workspace / 'seleccion.pdf'
+    try:
+        reader = PdfReader(pdf, strict=False)
+        if reader.is_encrypted:
+            raise ImportError('El PDF está cifrado; el importador no elimina restricciones.')
+        count = len(reader.pages)
+        if not count:
+            raise ImportError('El PDF no tiene páginas.')
+        chosen = parse_pages(pages, count) if pages else list(range(1, count + 1))
+        writer = PdfWriter()
+        for page in chosen:
+            writer.add_page(reader.pages[page - 1], excluded_keys=('/Annots', '/B'))
+        writer.write(subset)
+    except PyPdfError as exc:
+        raise ImportError(f'No se pudo leer el PDF: {exc}') from exc
+    command = [executable, '-batch', '-export', '-output', str(workspace), '--', str(subset)]
+    with (workspace / 'audiveris.log').open('wb') as log:
+        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=False)
+    exports = sorted(p for p in workspace.iterdir() if p.suffix.lower() in ('.xml', '.musicxml', '.mxl'))
+    if result.returncode or len(exports) != 1:
+        raise ImportError(f'Audiveris devolvió {result.returncode} y produjo {len(exports)} partituras. '
+                          'Revisa audiveris.log y el .omr; importa cada MusicXML revisado por separado.')
+    return exports[0], chosen
+
+
+def find_audiveris():
+    if executable := shutil.which('Audiveris'):
+        return executable
+    if local := os.environ.get('LOCALAPPDATA'):
+        standalone = Path(local) / 'Oido' / 'tools' / 'Audiveris' / 'Audiveris.exe'
+        if standalone.is_file():
+            return str(standalone)
+    return 'Audiveris'
+
+
+def read_score(file):
+    if file.suffix.lower() == '.mxl':
+        with zipfile.ZipFile(file) as archive:
+            def member(name):
+                if archive.getinfo(name).file_size > LIMIT:
+                    raise ImportError('MusicXML demasiado grande.')
+                return archive.read(name)
+            container = xml_root(member('META-INF/container.xml'))
+            entry = next((x.get('full-path') for x in container.iter()
+                          if x.tag.split('}')[-1] == 'rootfile' and x.get('full-path')), None)
+            if not entry:
+                raise ImportError('MXL sin partitura principal.')
+            data = member(entry)
+    else:
+        with file.open('rb') as f:
+            data = f.read(LIMIT + 1)
+    root = xml_root(data)
+    for node in root.iter():
+        node.tag = node.tag.split('}')[-1]
+    if root.tag != 'score-partwise':
+        raise ImportError('Se necesita MusicXML score-partwise.')
+    return root
+
+
+def xml_root(data):
+    if len(data) > LIMIT:
+        raise ImportError('MusicXML demasiado grande.')
+    if re.search(rb'<!ENTITY\b', data.replace(b'\0', b''), re.I):
+        raise ImportError('MusicXML con declaraciones de entidades no admitido.')
+    return ET.fromstring(data)
+
+
+def pitch(note):
+    step = note.findtext('pitch/step', '')
+    alter = F(note.findtext('pitch/alter', '0'))
+    octave = note.findtext('pitch/octave', '')
+    if step not in tuple('CDEFGAB') or alter not in PITCH or not re.fullmatch(r'-?\d', octave):
+        raise ImportError('Altura no admitida (nota no afinada, microtono o alteración fuera de rango).')
+    return f'{step}{PITCH[alter]}{octave}'
+
+
+def spelling(key, spelling_note, up):
+    step, octave = spelling_note[0], int(re.search(r'-?\d$', spelling_note)[0])
+    idx = 'CDEFGAB'.index(step) + up
+    step = 'CDEFGAB'[idx % 7]
+    fifths = next(k for k in MAJOR if key in (MAJOR[k], MINOR[k]))
+    alter = '#' if fifths > 0 and step in 'FCGDAEB'[:fifths] else 'b' if fifths < 0 and step in 'BEADGCF'[:-fifths] else ''
+    return f'{step}{alter}{octave + idx // 7}'
+
+
+def time_token(note, duration):
+    names = {'whole': 'w', 'half': 'h', 'quarter': 'q', 'eighth': 'e', '16th': 's', '32nd': 't'}
+    kind = names.get(note.findtext('type'))
+    dots = len(note.findall('dot'))
+    tuplet = note.find('time-modification')
+    if kind and dots <= 1 and (tuplet is None or
+                               (tuplet.findtext('actual-notes'), tuplet.findtext('normal-notes')) == ('3', '2')):
+        written = kind + ('3' if tuplet is not None else '') + ('.' if dots else '')
+        base = next(n for n, name in DURATIONS.items() if name == kind)
+        if duration == base * (F(2, 3) if tuplet is not None else 1) * (F(3, 2) if dots else 1):
+            return written
+    return None
+
+
+def rest_tokens(length):
+    # Gaps can occur between voices; fill the exact length, never round to a grid.
+    tokens = []
+    for value, name in sorted(DURATIONS.items(), reverse=True):
+        while value <= length and ((length - value) * 24).denominator == 1 and length - value != F(1, 24):
+            tokens.append('r' + name)
+            length -= value
+    if length:
+        raise ImportError(f'Silencio de {length} negras no representable.')
+    return tokens
+
+
+def convert(root, args, report):
+    parts = root.findall('part')
+    if args.part:
+        parts = [p for p in parts if p.get('id') == args.part]
+    if len(parts) != 1:
+        raise ImportError('Selecciona una parte de piano con --part. Partes: ' +
+                          ', '.join(p.get('id', '?') for p in root.findall('part')))
+    measures = parts[0].findall('measure')
+    if not measures:
+        raise ImportError('La parte no tiene compases.')
+
+    title = args.title or root.findtext('work/work-title') or root.findtext('movement-title') or 'Partitura importada'
+    composer = root.findtext("identification/creator[@type='composer']", '')
+    song = {'title': title.strip(), 'composer': composer.strip(), 'level': args.level}
+    score = []
+    meter, key, divisions = None, None, 1
+    clefs = {}
+    pick = F(0)
+    marks, tempi = {}, {}
+    max_voices = defaultdict(int)
+    changes = []
+    ties = {}
+
+    for i, measure in enumerate(measures):
+        label = measure.get('number', str(i + 1))
+        report['measures'].append({'source': label, 'oido': None})
+
+        def warn(message, element=None):
+            item = {'measure': label, 'message': message}
+            if element is not None:
+                item['musicxml'] = ET.tostring(element, encoding='unicode').strip()
+            report['warnings'].append(item)
+
+        try:
+            last_key, last_meter = key, meter
+            cursor, end = F(0), F(0)
+            streams, last, grace, clef_marks = defaultdict(list), {}, {}, defaultdict(dict)
+            for el in measure:
+                if el.tag == 'attributes':
+                    divisions = int(el.findtext('divisions', str(divisions)))
+                    if divisions < 1:
+                        raise ImportError('Divisiones MusicXML no válidas.')
+                    if (sig := el.find('time')) is not None:
+                        if cursor or sig.find('senza-misura') is not None or len(sig.findall('beats')) != 1:
+                            raise ImportError('Compás compuesto aditivo, sin pulso o cambiado dentro del compás.')
+                        n, d = int(sig.findtext('beats')), int(sig.findtext('beat-type'))
+                        if d != 4 or not 1 <= n <= 7 or (not i and n < 2):
+                            raise ImportError(f'Compás {n}/{d} no admitido por Oído.')
+                        meter = [n, d]
+                    if (sig := el.find('key')) is not None:
+                        if cursor or len(el.findall('key')) > 1 or sig.find('fifths') is None:
+                            raise ImportError('Armadura no tradicional, distinta por mano o cambiada dentro del compás.')
+                        fifths = int(sig.findtext('fifths'))
+                        mode = sig.findtext('mode', 'major')
+                        if mode not in ('major', 'minor') or fifths not in MAJOR:
+                            raise ImportError('Armadura o modo no admitidos.')
+                        key = (MINOR if mode == 'minor' else MAJOR)[fifths]
+                    if el.find('transpose') is not None:
+                        raise ImportError('La parte transpone; selecciona una parte de piano sin transposición.')
+                    if int(el.findtext('staves', '1')) > 2:
+                        raise ImportError('Oído admite como máximo dos pentagramas de piano.')
+                    for clef in el.findall('clef'):
+                        staff = int(clef.get('number', '1'))
+                        kind = {('G', '2'): 'treble', ('F', '4'): 'bass'}.get((clef.findtext('sign'), clef.findtext('line')))
+                        if not kind or int(clef.findtext('clef-octave-change', '0')):
+                            raise ImportError('Clave no admitida.')
+                        if clefs.get(staff) != kind:
+                            clef_marks[staff][cursor] = '{' + kind + '}'
+                            clefs[staff] = kind
+                elif el.tag in ('backup', 'forward'):
+                    duration = F(el.findtext('duration')) / divisions
+                    cursor += duration if el.tag == 'forward' else -duration
+                    if cursor < 0 or duration <= 0:
+                        raise ImportError('Avance o retroceso de voz no válido.')
+                    end = max(end, cursor)
+                elif el.tag == 'direction':
+                    offset = cursor + F(el.findtext('offset', '0')) / divisions
+                    sound = el.find('sound')
+                    bpm = sound.get('tempo') if sound is not None else None
+                    metro = el.find('direction-type/metronome')
+                    if bpm is None and metro is not None and metro.findtext('beat-unit') == 'quarter' and metro.find('beat-unit-dot') is None:
+                        bpm = metro.findtext('per-minute')
+                    if bpm is not None:
+                        rounded = round(F(bpm))
+                        if not 30 <= rounded <= 260 or offset < 0:
+                            warn('Tempo fuera del intervalo compatible.', el)
+                        elif (i, offset) in tempi and tempi[i, offset] != rounded:
+                            warn('Dos tempos distintos en el mismo pulso.', el)
+                        else:
+                            tempi[i, offset] = rounded
+                            if F(bpm) != rounded:
+                                warn('Tempo redondeado a una negra por minuto entera.', el)
+                    for direction in el.findall('direction-type/*'):
+                        word = (direction.text or '').strip().lower().rstrip('.')
+                        if direction.tag == 'words' and word in TEMPO and not offset and i not in marks:
+                            marks[i] = TEMPO[word]
+                        elif direction.tag != 'metronome' or bpm is None:
+                            warn(f'Indicación no trasladada a Oído: {direction.tag}.', direction)
+                    if sound is not None and set(sound.attrib) - {'tempo'}:
+                        warn('Control de reproducción MusicXML no trasladado.', sound)
+                elif el.tag == 'note':
+                    staff = int(el.findtext('staff', '1'))
+                    if staff not in (1, 2):
+                        raise ImportError('Pentagrama fuera del rango de piano.')
+                    voice = int(el.findtext('voice', '1'))
+                    track = (staff, voice)
+                    chord, rest = el.find('chord') is not None, el.find('rest') is not None
+                    if el.find('grace') is not None:
+                        grace.setdefault(track, []).append(el)
+                        continue
+                    duration = F(el.findtext('duration')) / divisions
+                    if duration <= 0:
+                        raise ImportError('Nota o silencio de duración nula.')
+                    token = time_token(el, duration)
+                    if not token and not (rest and el.find('rest').get('measure') == 'yes'):
+                        if el.find('type') is not None:
+                            raise ImportError(f'Duración escrita y temporal incompatibles ({duration} negras) o figura no admitida.')
+                        token = DURATIONS.get(duration)
+                        if not token:
+                            raise ImportError(f'Duración de {duration} negras no representable.')
+                        warn('Figura ausente: deducida a partir de la duración.', el)
+                    if chord:
+                        event = last.get(track)
+                        if event is None or event['duration'] != duration or event['rest'] or rest or event['start'] + duration != cursor:
+                            raise ImportError('Acorde incoherente: revisa la voz y las duraciones de sus notas.')
+                    else:
+                        event = {'start': cursor, 'duration': duration, 'token': token, 'rest': rest, 'notes': [],
+                                 'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {}}
+                        streams[track].append(event)
+                        last[track] = event
+                        cursor += duration
+                        end = max(end, cursor)
+                    if not rest:
+                        name = pitch(el)
+                        tie = {x.get('type') for x in el.findall('tie') + el.findall('notations/tied')}
+                        tied = ties.setdefault(track, set())
+                        if ('stop' in tie or 'continue' in tie) != (name in tied):
+                            raise ImportError(f'Ligadura sin pareja para {name}, pentagrama {staff}, voz {voice}.')
+                        tied.discard(name)
+                        starts_tie = 'start' in tie or 'continue' in tie
+                        if starts_tie:
+                            tied.add(name)
+                        event['notes'].append(name + ('~' if starts_tie else ''))
+                        finger = el.findtext('notations/technical/fingering', '')
+                        if finger in tuple('12345'):
+                            event['fingers'][name] = finger
+                        else:
+                            for item in el.findall('notations/technical/fingering'):
+                                warn('Digitación no compatible.', item)
+                    event['fermata'] |= el.find('notations/fermata') is not None
+                    for item in el.findall('notations/fermata'):
+                        if (item.text or '').strip() not in ('', 'normal'):
+                            warn('Variante de calderón mostrada como calderón normal.', item)
+                    for arp in el.findall('notations/arpeggiate'):
+                        direction = arp.get('direction', '')
+                        if direction in ('', 'up', 'down'):
+                            event['arpeggio'] = '!' + direction
+                        else:
+                            warn('Arpegio con dirección no admitida.', arp)
+                    pending = grace.pop(track, [])
+                    if pending:
+                        if len(pending) == 1 and not rest and not chord and pending[0].find('grace').get('slash') != 'yes':
+                            event['ornament'] = '@g' + pitch(pending[0])
+                            warn('Apoyatura importada: confirma su figura y realización.', pending[0])
+                        else:
+                            for item in pending:
+                                warn('Grupo de adorno o acciaccatura no trasladado.', item)
+                    for orn in el.findall('notations/ornaments/*'):
+                        visual = {'placement', 'default-x', 'default-y', 'relative-x', 'relative-y'}
+                        if orn.tag in ('mordent', 'inverted-mordent') and not rest and not event['ornament'] and not (set(orn.attrib) - visual):
+                            up = orn.tag == 'inverted-mordent'
+                            event['ornament'] = ('@p' if up else '@m') + spelling(key or 'C', name, 1 if up else -1)
+                            warn('Mordente importado: confirma la altura auxiliar.', orn)
+                        else:
+                            warn(f'Adorno no trasladado: {orn.tag}.', orn)
+                    for item in el.findall('notations/*'):
+                        if item.tag not in ('ornaments', 'tied', 'fermata', 'arpeggiate', 'technical'):
+                            warn(f'Notación no trasladada: {item.tag}.', item)
+                    for item in el.findall('notations/technical/*'):
+                        if item.tag != 'fingering':
+                            warn(f'Notación técnica no trasladada: {item.tag}.', item)
+                elif el.tag == 'barline' and (el.find('repeat') is not None or el.find('ending') is not None):
+                    warn('Repetición o casilla no desplegada; revisa si debe repetirse este tramo.', el)
+                elif el.tag in ('harmony', 'sound', 'figured-bass'):
+                    warn(f'Elemento no trasladado: {el.tag}.', el)
+            if pending_notes := [n for notes in grace.values() for n in notes]:
+                for n in pending_notes:
+                    warn('Adorno al final del compás sin nota principal reconocida.', n)
+            if not meter:
+                if not args.meter:
+                    raise ImportError('No se reconoció el compás inicial. Indícalo con --meter, verificándolo en el PDF.')
+                meter = [args.meter, 4]
+                warn('Compás inicial tomado de --meter; coteja la cabecera original.')
+            if not key:
+                key = args.key or 'C'
+                warn(f'Sin armadura reconocida: se usa {key}; coteja la cabecera original.')
+            if not i and args.pickup is not None and args.pickup != end:
+                raise ImportError(f'La anacrusa indicada dura {args.pickup}, pero el MusicXML contiene {end} negras.')
+            length = F(meter[0])
+            if not i and end < length and (measure.get('implicit') == 'yes' or args.pickup is not None):
+                pick = end
+                length = pick
+            if end != length or length <= 0:
+                raise ImportError(f'Reconocidas {end} negras de {length}; revisa el compás en Audiveris o en un editor MusicXML.')
+            number = i + (0 if pick else 1)
+            report['measures'][-1]['oido'] = number
+            if not i:
+                song.update(time=meter, key=key, pickup=float(pick))
+            elif meter != last_meter or key != last_key:
+                changes.append({'bar': number, **({'time': meter} if meter != last_meter else {}),
+                                **({'key': key} if key != last_key else {})})
+            bars = {}
+            for staff in sorted({s for s, _ in streams} | clef_marks.keys()):
+                voices = sorted(v for s, v in streams if s == staff)
+                if len(voices) > 2:
+                    raise ImportError(f'Pentagrama {staff}: {len(voices)} voces; Oído admite dos. Revisa la asignación en MusicXML.')
+                max_voices[staff] = max(max_voices[staff], len(voices))
+                if not i:
+                    initial = clef_marks[staff].pop(F(0), None)
+                    if initial:
+                        song['rhClef' if staff == 1 else 'lhClef'] = initial[1:-1]
+                    elif staff in {s for s, _ in streams}:
+                        warn(f'Clave inicial no reconocida en el pentagrama {staff}; revisa la clave por defecto.')
+                if not voices and clef_marks[staff]:
+                    voices = [0]
+                    max_voices[staff] = max(max_voices[staff], 1)
+                for j, voice in enumerate(voices):
+                    directives = clef_marks[staff] if j == 0 else {}
+                    bars[staff, j] = render_voice(streams[staff, voice], length, directives, warn)
+            if not streams:
+                warn('Compás sin notas ni silencios reconocidos.')
+            score.append((bars, length))
+        except (ValueError, TypeError, ZeroDivisionError) as exc:
+            raise ImportError(f'Compás MusicXML {label}: {exc}') from exc
+
+    if any(ties.values()):
+        raise ImportError('El final de la partitura contiene una ligadura de prolongación sin destino.')
+    for staff, voices in max_voices.items():
+        for j in range(voices):
+            name = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
+            song[name] = ' | '.join(bars[staff, j] if (staff, j) in bars else ' '.join(rest_tokens(length))
+                                    for bars, length in score)
+    first = 0 if pick else 1
+    initial = tempi.pop((0, F(0)), None)
+    song['bpm'] = args.tempo or initial or 80
+    if initial is None and args.tempo is None:
+        report['warnings'].append({'message': 'No se reconoció un tempo inicial: 80 BPM es una sugerencia de práctica.'})
+    if changes:
+        song['changes'] = changes
+    if tempi:
+        song['tempoChanges'] = [{'bar': i + first, 'beat': float(t + (song['time'][0] - pick if not i and pick else 0) + 1), 'bpm': bpm}
+                                for (i, t), bpm in sorted(tempi.items())]
+    if marks:
+        song['tempoDirections'] = [{'bar': i + first, 'kind': kind} for i, kind in sorted(marks.items())]
+    song['notes'] = 'Importación local. Comprueba las notas y los compases con la partitura original antes de practicar.'
+    return song
+
+
+def render_voice(events, length, directives, warn):
+    pos, out = F(0), []
+    marks = iter(sorted(directives.items()))
+    mark = next(marks, None)
+
+    def fill(target):
+        nonlocal pos, mark
+        while mark and mark[0] <= target:
+            if mark[0] < pos:
+                raise ImportError('Cambio de clave en medio de una nota.')
+            out.extend(rest_tokens(mark[0] - pos))
+            pos = mark[0]
+            out.append(mark[1])
+            mark = next(marks, None)
+        out.extend(rest_tokens(target - pos))
+        pos = target
+
+    for event in events:
+        if event['start'] < pos:
+            raise ImportError('Dos notas se solapan dentro de la misma voz.')
+        fill(event['start'])
+        dur = event['duration']
+        token = event['token']
+        notes = event['notes']
+        if event['rest'] and not token:
+            rests = rest_tokens(dur)
+            if event['fermata']:
+                rests[-1] += '^'
+            out.extend(rests)
+        else:
+            suffix = '^' if event['fermata'] else ''
+            if not event['rest']:
+                for field in ('arpeggio', 'ornament'):
+                    symbol = event[field]
+                    if symbol and ((field == 'arpeggio') == (len(notes) > 1)):
+                        suffix += symbol
+                    elif symbol:
+                        warn(f'{symbol} no trasladado: incompatible con el acorde reconocido.')
+            base_notes = [n.rstrip('~') for n in notes]
+            if event['fingers']:
+                if all(n in event['fingers'] for n in base_notes):
+                    order = sorted(base_notes, key=lambda n: (int(n[-1]), 'CDEFGAB'.index(n[0])))
+                    suffix = '/' + ''.join(event['fingers'][n] for n in order) + suffix
+                else:
+                    warn('Digitación parcial de un acorde: revisa MusicXML.')
+            if len(notes) == 1 and notes[0].endswith('~'):
+                notes, token = base_notes, token + '~'
+            out.append(('r' if event['rest'] else notes[0] if len(notes) == 1 else '[' + ' '.join(notes) + ']') + token + suffix)
+        pos += dur
+    fill(length)
+    return ' '.join(out)
+
+
+def validate(file):
+    if file.stat().st_size > 512 * 1024:
+        raise ImportError('El JSON supera los 512 KB admitidos por la biblioteca.')
+    result = subprocess.run(
+        ['node', '--input-type=module', '-e',
+         'import fs from "node:fs"; import {validateSong} from "./public/js/songs.js";'
+         'try {validateSong(JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\\uFEFF/, "")));}'
+         'catch(e) {console.error(e.message); process.exitCode = 1}', str(file)],
+        cwd=ROOT, encoding='utf-8', capture_output=True, check=False,
+        env={**os.environ, 'NODE_OPTIONS': ''})
+    if result.returncode:
+        raise ImportError('Oído rechazó el JSON: ' + result.stderr.strip())
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        if not stream.isatty():
+            stream.reconfigure(encoding='utf-8')
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    def data_option(p):
+        p.add_argument('--data-dir', type=Path, default=ROOT / 'data', help='carpeta local de datos de Oído')
+    draft = commands.add_parser('draft', help='preparar un borrador local y un informe')
+    data_option(draft)
+    draft.add_argument('input', type=Path)
+    draft.add_argument('--pages', help='páginas físicas del PDF, desde 1: 8 o 20-22,25')
+    draft.add_argument('--audiveris', default=find_audiveris(), help='ruta al ejecutable instalado')
+    draft.add_argument('--part', help='id de la parte de piano en MusicXML')
+    draft.add_argument('--title')
+    draft.add_argument('--tempo', type=int, choices=range(30, 261), metavar='30..260')
+    draft.add_argument('--level', type=int, choices=range(4), default=2)
+    draft.add_argument('--meter', type=int, choices=range(2, 8), help='compás inicial N/4 si no se detectó')
+    draft.add_argument('--key', choices=sorted(set(MAJOR.values()) | set(MINOR.values())), help='armadura inicial si no se detectó')
+    draft.add_argument('--pickup', type=F, help='duración en negras de una anacrusa no marcada en el MusicXML')
+    install = commands.add_parser('install', help='validar e instalar un JSON que ya has revisado')
+    data_option(install)
+    install.add_argument('input', type=Path)
+    install.add_argument('--name', required=True, help='nombre local sin .json (letras a-z, números o guiones)')
+    args = parser.parse_args()
+    workspace = None
+    source, data = args.input.resolve(), args.data_dir.resolve()
+    try:
+        if data.is_relative_to(ROOT) and not data.is_relative_to(ROOT / 'data'):
+            raise ImportError('Dentro de Oído, guarda archivos de importación solo bajo data/, excluida de Git.')
+        if args.command == 'install':
+            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', args.name):
+                raise ImportError('Usa entre 1 y 64 letras a-z, números y guiones.')
+            dest = data / 'songs' / (args.name + '.json')
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='.import-', dir=dest.parent) as temp:
+                staged = Path(temp) / 'partitura.json'
+                if source.stat().st_size > 512 * 1024:
+                    raise ImportError('El JSON supera los 512 KB admitidos por la biblioteca.')
+                shutil.copyfile(source, staged)
+                validate(staged)
+                os.link(staged, dest)
+            print(f'Instalado: {dest}. Vuelve a abrir Oído para cargar la biblioteca.')
+            return 0
+        parent = data / 'imports'
+        parent.mkdir(parents=True, exist_ok=True)
+        workspace = Path(tempfile.mkdtemp(prefix='partitura-', dir=parent))
+        report = {'input': source.name, 'pages': [], 'measures': [], 'warnings': []}
+        try:
+            if source.suffix.lower() == '.pdf':
+                executable = shutil.which(args.audiveris)
+                if not executable:
+                    raise ImportError('No se encontró Audiveris. Instálalo o indica su ejecutable con --audiveris.')
+                source, report['pages'] = run_audiveris(source, args.pages, executable, workspace)
+            elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
+                raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
+            report['musicxml'] = source.name
+            if source.parent != workspace:
+                shutil.copyfile(source, workspace / ('original' + source.suffix))
+                report['musicxml'] = 'original' + source.suffix
+            song = convert(read_score(source), args, report)
+            candidate = workspace / 'borrador.json'
+            candidate.write_text(json.dumps(song, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            validate(candidate)
+            report['draft_valid'] = True
+        except Exception as exc:
+            report.update(draft_valid=False, error=str(exc))
+            raise
+        finally:
+            (workspace / 'revision.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        print(f'Borrador: {candidate}\nAvisos: {len(report["warnings"])}. Revisa {workspace / "revision.json"} antes de instalar.')
+        return 0
+    except (ValueError, TypeError, OSError, ET.ParseError, RuntimeError, zipfile.BadZipFile, KeyError) as exc:
+        print(f'Error: {exc}', file=sys.stderr)
+        if workspace:
+            print(f'Archivos de revisión: {workspace}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
