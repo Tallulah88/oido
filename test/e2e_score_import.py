@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 import fixtures
 from e2e_songs import start
 from e2e_pieces import press
-from import_score_test import FIXTURE
+from import_score_test import ATTR, FIXTURE, note
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -180,6 +180,55 @@ def test_manifests(page, data, pdf):
     expect(jobs.get_by_role('listitem').filter(has_text='Otro lote')).to_contain_text('Guardada')
     page.set_viewport_size({'width': 400, 'height': 850})
     assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
+    test_duration_repair(page, data)
+
+
+def test_duration_repair(page, data):
+    source = data / 'compas-corto.musicxml'
+    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
+           f'{note("C4", 4, "quarter")}<backup><duration>4</duration></backup>{note("C3", 4, "quarter", staff=2)}'
+           '</measure></part></score-partwise>')
+    source.write_text(xml, encoding='utf-8')
+    (data / 'lote-reparacion.json').write_text(json.dumps([
+        {'name': 'compas-corto', 'title': 'Reparación polifónica', 'input': source.name},
+    ]), encoding='utf-8')
+    page.get_by_role('button', name='Cerrar', exact=True).click()
+    page.get_by_role('button', name='Importar partituras').click()
+    menu = page.get_by_label('Lote local', exact=True)
+    if not menu.is_visible():
+        page.get_by_text('Cargar un lote preparado', exact=True).click()
+    menu.select_option('lote-reparacion.json')
+    page.get_by_role('button', name='Cargar lote', exact=True).click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Reparación polifónica')
+    expect(row).to_contain_text('Guardada')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    page.get_by_text('Corregir compás 1', exact=True).click()
+    right = page.locator('textarea[name="1:1"]')
+    left = page.locator('textarea[name="2:1"]')
+    expect(right).to_have_value('C4q')
+    expect(left).to_have_value('C3q')
+    right.fill('C4q D4q')
+    page.locator('[data-repair-confirm]').check()
+    save = page.get_by_role('button', name='Guardar corrección del compás')
+    save.click()
+    expect(page.locator('[data-import-message]')).to_contain_text('2:1: dura 1')
+    left.fill('C3h')
+    page.locator('[data-repair-confirm]').check()
+    save.click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    page.get_by_text('Corregir compás 1', exact=True).click()
+    expect(right).to_have_value('C4q D4q')
+    expect(left).to_have_value('C3h')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score] svg')).to_be_visible()
+    page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    expect(page.locator('[data-voice="rh"]')).to_have_value('C4q D4q')
+    expect(page.locator('[data-voice="lh"]')).to_have_value('C3h')
+    assert source.read_text(encoding='utf-8') == xml
 
 
 if __name__ == '__main__':

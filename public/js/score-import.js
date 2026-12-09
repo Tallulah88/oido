@@ -158,7 +158,8 @@ export function bindScoreImport({ sound, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft, pages, canReuse } = await api(`jobs/${job.id}/review`);
+    const { report, draft, pages, canReuse, savedRepair } = await api(`jobs/${job.id}/review`);
+    const repair = !draft && report.repair;
     if (!dialog.open) return;
     const count = draft ? validateSong(draft).bars : 0;
     const firstBar = draft?.pickup ? 0 : 1;
@@ -200,7 +201,20 @@ export function bindScoreImport({ sound, installed }) {
         </details>
         <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
         <button type="submit" class="primary">Añadir a la biblioteca</button>
-      </form>` : `<form data-review-retry><div class="import-fields">
+      </form>` : `${repair ? `<form data-review-repair>
+        <details><summary>Corregir compás ${escape(repair.label)}</summary>
+          <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
+          <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>
+          <div class="import-fields">${Object.entries(savedRepair ?? repair.voices).map(([key, value]) => {
+            const [staff, voice] = key.split(':');
+            return `<label>${staff === '1' ? 'Mano derecha' : 'Mano izquierda'} · Voz ${escape(voice)}
+              <textarea name="${escape(key)}" rows="2" maxlength="2000" required>${escape(value)}</textarea></label>`;
+          }).join('')}</div>
+          <label><input type="checkbox" data-repair-confirm required> He cotejado todas las voces de este compás con el original.</label>
+          <button type="submit">Guardar corrección del compás</button>
+        </details></form>` : ''}
+        ${Object.keys(job.options.repairs ?? {}).length ? '<p class="small">Hay correcciones guardadas para el reconocimiento actual. <button type="button" data-review-discard>Descartar correcciones de compás</button></p>' : ''}
+        <form data-review-retry><div class="import-fields">
         <label>Parte de piano <input name="part" value="${escape(job.options.part)}" placeholder="P1"></label>
         <label>Compás inicial <select name="meter">${$('add').elements.meter.innerHTML}</select></label>
         <label>Armadura inicial <select name="key">${keyOptions}</select></label>
@@ -251,7 +265,35 @@ export function bindScoreImport({ sound, installed }) {
       const meter = q('[data-review-retry]').elements.meter;
       meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
       q('[data-review-retry]').elements.key.value = job.options.key ?? '';
+      const correction = q('[data-review-repair]');
+      let unsavedRepair = false;
+      if (correction) {
+        correction.addEventListener('input', (event) => {
+          if (event.target.tagName !== 'TEXTAREA') return;
+          unsavedRepair = true;
+          q('[data-repair-confirm]').checked = false;
+        });
+        correction.onsubmit = (event) => {
+          event.preventDefault();
+          void act(async () => {
+            await api(`jobs/${job.id}/save-repair`, 'POST', { attempt: job.folder, index: repair.index,
+              confirmed: q('[data-repair-confirm]').checked, voices: Object.fromEntries(new FormData(correction)) });
+            unsavedRepair = false;
+            await refreshJobs();
+            message('Corrección guardada. Reintenta para comprobar toda la partitura.');
+          })();
+        };
+      }
+      const discard = q('[data-review-discard]');
+      if (discard) discard.onclick = act(async () => {
+        await api(`jobs/${job.id}/discard-repair`, 'POST', { attempt: job.folder });
+        await refreshJobs();
+        const latest = jobs.find((row) => row.id === job.id);
+        await renderReview(latest);
+        message('Correcciones de compás descartadas. El archivo original no ha cambiado.');
+      });
       q('[data-review-retry]').onsubmit = act(async (event) => {
+        if (unsavedRepair) throw new Error('Guarda la corrección del compás antes de reintentar.');
         const form = event.target, values = new FormData(form);
         await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
           key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,

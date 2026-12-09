@@ -234,6 +234,7 @@ def convert(root, args, report):
     ties = {}
 
     mapped_pages = measure_pages(measures, report.get('pages'))
+    repairs = dict(getattr(args, 'repairs', {}) or {})
     for i, measure in enumerate(measures):
         label = measure.get('number', str(i + 1))
         info = {'source': label, 'oido': None}
@@ -443,8 +444,33 @@ def convert(root, args, report):
             if not i and end < length and (measure.get('implicit') == 'yes' or args.pickup is not None):
                 pick = end
                 length = pick
+            corrected = None
             if end != length or length <= 0:
-                raise ImportError(f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.')
+                reason = f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.'
+                tied_notes = any(n.find('tie') is not None or n.find('notations/tied') is not None
+                                 for n in measure.findall('note'))
+                can_repair = (getattr(args, 'review_source', False) and streams and length > 0 and
+                              not tied_notes and not any(ties.values()) and
+                              not any(pos for positions in clef_marks.values() for pos in positions) and
+                              not any(bar == i and offset for bar, offset in tempi) and
+                              all(sum(s == staff for s, _ in streams) <= 2 for staff in (1, 2)))
+                if not can_repair:
+                    raise ImportError(reason)
+                try:
+                    recognized = {f'{s}:{v}': render_voice(events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
+                                  for (s, v), events in sorted(streams.items())}
+                except ImportError:
+                    raise ImportError(reason) from None
+                part_id = parts[0].get('id', '')
+                repair = repairs.pop(str(i), None)
+                if not repair:
+                    report['repair'] = {'index': i, 'part': part_id, 'label': label, 'beats': float(length), 'voices': recognized}
+                    raise ImportError(reason)
+                if (repair['part'], repair['label'], repair['beats'], set(repair['voices'])) != (
+                        part_id, label, float(length), set(recognized)):
+                    raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')
+                corrected = repair['voices']
+                warn('Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
             number = i + (0 if pick else 1)
             report['measures'][-1]['oido'] = number
             if not i:
@@ -469,7 +495,9 @@ def convert(root, args, report):
                     max_voices[staff] = max(max_voices[staff], 1)
                 for j, voice in enumerate(voices):
                     directives = clef_marks[staff] if j == 0 else {}
-                    bars[staff, j] = render_voice(streams[staff, voice], length, directives, warn)
+                    replacement = corrected and corrected.get(f'{staff}:{voice}')
+                    bars[staff, j] = (' '.join([*directives.values(), replacement]) if replacement
+                                      else render_voice(streams[staff, voice], length, directives, warn))
             if not streams:
                 warn('Compás sin notas ni silencios reconocidos.')
             score.append((bars, length))
@@ -477,6 +505,8 @@ def convert(root, args, report):
             report['blocked_measure'] = i
             raise ImportError(f'Compás MusicXML {label}: {exc}') from exc
 
+    if repairs:
+        raise ImportError('Una corrección guardada no coincide con un compás incompleto. No se aplicó.')
     if any(ties.values()):
         raise ImportError('El final de la partitura contiene una ligadura de prolongación sin destino.')
     for staff, voices in max_voices.items():

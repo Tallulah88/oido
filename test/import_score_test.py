@@ -47,6 +47,18 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_short_measure_with_an_outgoing_tie_is_not_replaceable(self):
+        tied = note('C4', 4, 'quarter', other='<tie type="start"/>')
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
+               f'{tied}'
+               '</measure></part></score-partwise>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        with self.assertRaisesRegex(importer.ImportError, 'Reconocidas 1 negras de 2'):
+            importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertNotIn('repair', report)
+
     def test_pdf_page_mapping_requires_all_page_breaks(self):
         measures = importer.xml_root(b'<part><measure/><measure/><measure><print new-page="yes"/></measure></part>').findall('measure')
         self.assertEqual(importer.measure_pages(measures, [8, 10]), {0: 8, 1: 8, 2: 10})
