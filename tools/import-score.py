@@ -312,7 +312,7 @@ def rest_tokens(length):
 
 
 def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, transposed=False):
-    notes, _ = document.review_notes(measure, divisions)
+    notes, divisions = document.review_notes(measure, divisions)
     return {'notes': [
         {'index': index, 'id': document.event_id(measure_index, index),
          'onset': float(onset), 'duration': float(duration),
@@ -326,7 +326,7 @@ def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, t
          'grace': n.find('grace') is not None, 'dots': len(n.findall('dot')),
          'ratio': [n.findtext('time-modification/actual-notes'), n.findtext('time-modification/normal-notes')]
          if n.find('time-modification') is not None else None}
-        for index, (n, onset, duration) in enumerate(notes[:160])], 'notes_truncated': len(notes) > 160}
+        for index, (n, onset, duration) in enumerate(notes[:160])], 'notes_truncated': len(notes) > 160}, divisions
 
 
 def keyboard_issue(note):
@@ -589,12 +589,10 @@ def convert(root, args, report):
                 info['system'] = system
         report['measures'].append(info)
         if review_source:
-            info.update(measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed))
+            preview, preview_divisions = measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed)
+            info.update(preview)
             for note in info['notes']:
                 note.update(tie_links.get((i, note['index']), {}))
-            for division in measure.findall('attributes/divisions'):
-                if division.text and division.text.isdecimal() and int(division.text) > 0:
-                    preview_divisions = int(division.text)
             issues.extend({'index': i, 'event': note['index'], 'message': reason}
                           for note, element in zip(info['notes'], measure.findall('note'))
                           if (reason := keyboard_issue(element)))
@@ -634,9 +632,7 @@ def convert(root, args, report):
             note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes or review_source or tie_links else {}
             for el in measure:
                 if el.tag == 'attributes':
-                    divisions = int(el.findtext('divisions', str(divisions)))
-                    if divisions < 1:
-                        raise ImportError('Divisiones MusicXML no válidas.')
+                    divisions = document.read_divisions(el, divisions)
                     if (sig := el.find('time')) is not None:
                         if cursor or sig.find('senza-misura') is not None or len(sig.findall('beats')) != 1:
                             raise ImportError('Compás compuesto aditivo, sin pulso o cambiado dentro del compás.')
@@ -673,13 +669,13 @@ def convert(root, args, report):
                             clef_marks[staff][cursor] = '{' + kind + '}'
                             clefs[staff] = kind
                 elif el.tag in ('backup', 'forward'):
-                    duration = F(el.findtext('duration')) / divisions
+                    duration = document.decimal(el.findtext('duration')) / divisions
                     cursor += duration if el.tag == 'forward' else -duration
                     if cursor < 0 or duration <= 0:
                         raise ImportError('Avance o retroceso de voz no válido.')
                     end = max(end, cursor)
                 elif el.tag == 'direction':
-                    offset = cursor + F(el.findtext('offset', '0')) / divisions
+                    offset = cursor + document.decimal(el.findtext('offset', '0')) / divisions
                     sound = el.find('sound')
                     bpm = direction_tempo(el, warn)
                     if bpm is not None:
@@ -765,7 +761,7 @@ def convert(root, args, report):
                         for slur in el.findall('notations/slur'):
                             warn('Ligadura de fraseo en una nota de adorno no trasladada.', slur)
                         continue
-                    duration = F(el.findtext('duration')) / divisions
+                    duration = document.decimal(el.findtext('duration')) / divisions
                     if duration <= 0:
                         raise ImportError('Nota o silencio de duración nula.')
                     token = time_token(el, duration)
@@ -1268,13 +1264,13 @@ def musical_structure(root, part=None):
         events = []
         for el in measure:
             if el.tag == 'attributes':
-                divisions = int(el.findtext('divisions', str(divisions)))
+                divisions = document.read_divisions(el, divisions)
                 time = el.find('time')
                 if time is not None:
                     meter = sum((F(n) * 4 / F(d) for n, d in zip(
                         (b.text for b in time.findall('beats')), (d.text for d in time.findall('beat-type')))), F(0))
             elif el.tag in ('backup', 'forward', 'note') and el.find('grace') is None:
-                dur = F(el.findtext('duration', '0')) / divisions
+                dur = document.decimal(el.findtext('duration', '0')) / divisions
                 if el.tag == 'backup':
                     cursor -= dur
                     bad |= cursor < 0 or dur <= 0

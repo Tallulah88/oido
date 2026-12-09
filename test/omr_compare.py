@@ -23,13 +23,11 @@ def assess_pitch_verifier(reference, recognized, report):
         divisions, bars = 1, []
         for measure in parts[0].findall('measure'):
             grouped = defaultdict(list)
-            for note in importer.measure_preview(measure, divisions)['notes']:
+            preview, divisions = importer.measure_preview(measure, divisions)
+            for note in preview['notes']:
                 if note['step'] and not note['grace'] and note['duration'] > 0:
-                    key = (round(note['onset'], 8), round(note['duration'], 8), note['staff'])
+                    key = (*map(tuple, (note['attack_exact'], note['duration_exact'])), note['staff'])
                     grouped[key].append(note)
-            for element in measure.findall('attributes/divisions'):
-                if element.text and element.text.isdecimal() and int(element.text) > 0:
-                    divisions = int(element.text)
             bars.append(grouped)
         return bars
 

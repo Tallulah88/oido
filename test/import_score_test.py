@@ -224,12 +224,30 @@ class ImportScoreTests(unittest.TestCase):
               + note('A6', 1, 'eighth', voice=5) + note('F4', 2, 'eighth', staff=2, voice=5) + '</measure>'
         measure = importer.ET.fromstring(xml)
         shifts = importer.document.octave_spans([measure])
-        first, second = importer.measure_preview(measure, octave_shifts=shifts)['notes']
+        preview, _ = importer.measure_preview(measure, octave_shifts=shifts)
+        first, second = preview['notes']
         self.assertEqual((first['voice_id'], second['voice_id']), ('5', '5'))
         self.assertEqual((first['staff'], second['staff'], first['hand'], second['hand']), ('1', '2', None, None))
         self.assertEqual((first['written_pitch']['octave'], first['sounding_midi']), (5, [93, 1]))
         self.assertEqual((second['written_pitch']['octave'], second['attack_exact'], second['duration_exact']), (4, [1, 3], [2, 3]))
         self.assertNotEqual(first['id'], second['id'])
+
+    def test_decimal_divisions_are_exact_in_review_and_practice_and_inherit_across_bars(self):
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
+                               review_source=True)
+        attrs = ATTR.replace('<divisions>4</divisions>', '<divisions>2.5</divisions>')
+        dotted = note('D4', '3.75', 'quarter').replace('</type>', '</type><dot/>')
+        root = importer.ET.fromstring(f'<score-partwise><part id="P1"><measure>{attrs}'
+                                      f'{note("C4", "1.25", "eighth")}{dotted}</measure>'
+                                      f'<measure>{note("E4", "5.0", "half")}</measure></part></score-partwise>')
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(root, args, report)
+        self.assertEqual(song['rh'], 'C4e D4q. | E4h')
+        self.assertEqual([[(n['attack_exact'], n['duration_exact']) for n in bar['notes']] for bar in report['measures']],
+                         [[([0, 1], [1, 2]), ([1, 2], [3, 2])], [([0, 1], [2, 1])]])
+        profile, bars = importer.musical_structure(root)
+        self.assertEqual(profile['broken'], 0)
+        self.assertEqual(bars[0][1][:2], (importer.F(1, 2), importer.F(3, 2)))
 
     def test_same_voice_ties_persist_across_system_and_page_markers(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,

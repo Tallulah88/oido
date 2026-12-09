@@ -6,6 +6,23 @@ from xml.etree import ElementTree as ET
 
 LETTERS = 'CDEFGAB'
 SEMITONES = dict(zip(LETTERS, (0, 2, 4, 5, 7, 9, 11)))
+DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)')
+
+
+def decimal(text):
+    if text is None or not DECIMAL.fullmatch(text.strip()):
+        raise ValueError('Valor decimal MusicXML no válido.')
+    return Fraction(text)
+
+
+def read_divisions(attributes, previous):
+    value = attributes.findtext('divisions')
+    if value is None:
+        return previous
+    result = decimal(value)
+    if result <= 0:
+        raise ValueError('Divisiones MusicXML no válidas.')
+    return result
 
 
 def timeline(measure, divisions=1, *, strict=False):
@@ -14,15 +31,18 @@ def timeline(measure, divisions=1, *, strict=False):
     events = []
     for el in measure:
         if el.tag == 'attributes':
-            text = el.findtext('divisions')
-            if text is not None:
-                if text.isdecimal() and int(text) > 0:
-                    divisions = int(text)
-                elif strict:
-                    raise ValueError('Invalid MusicXML divisions')
+            try:
+                divisions = read_divisions(el, divisions)
+            except ValueError:
+                if strict:
+                    raise
         elif el.tag in ('note', 'backup', 'forward'):
-            text = el.findtext('duration', '0')
-            duration = Fraction(text) / divisions if strict or text.isdecimal() else Fraction(0)
+            try:
+                duration = decimal(el.findtext('duration', '0')) / divisions
+            except ValueError:
+                if strict:
+                    raise
+                duration = Fraction(0)
             if el.tag == 'backup':
                 cursor -= duration
             elif el.tag == 'forward':
@@ -34,9 +54,13 @@ def timeline(measure, divisions=1, *, strict=False):
                         cursor += duration
                 events.append((el, last, duration))
         elif el.tag == 'direction':
-            offset = el.findtext('offset', '0')
-            if strict or offset.lstrip('-+').isdecimal():
-                events.append((el, cursor + Fraction(offset) / divisions, Fraction(0)))
+            try:
+                offset = decimal(el.findtext('offset', '0')) / divisions
+            except ValueError:
+                if strict:
+                    raise
+            else:
+                events.append((el, cursor + offset, Fraction(0)))
     return events, divisions
 
 

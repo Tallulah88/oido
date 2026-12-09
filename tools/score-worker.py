@@ -42,7 +42,7 @@ def run(action, directory, value):
         previews, divisions = [], 1
         for i, measure in enumerate(measures):
             prior = recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}
-            preview = importer.measure_preview(measure, divisions, i, shifts, transposed)
+            preview, divisions = importer.measure_preview(measure, divisions, i, shifts, transposed)
             if prior.get('notes') and len(prior['notes']) == len(preview['notes']):
                 preview['notes'] = [
                     {**fresh, **older, **{key: fresh[key] for key in ('id', 'onset', 'duration', 'attack_exact', 'duration_exact')},
@@ -52,9 +52,6 @@ def run(action, directory, value):
             previews.append({
                 **prior, 'index': i, **preview,
                 **({'page': pages[i]} if i in pages else {})})
-            for text in (item.text for item in measure.findall('attributes/divisions')):
-                if text and text.isdecimal() and int(text) > 0:
-                    divisions = int(text)
         return {'measures': previews}
     source = next(p for p in directory.iterdir()
                   if p.stem == 'source' and p.suffix in ('.pdf', '.xml', '.musicxml', '.mxl'))
