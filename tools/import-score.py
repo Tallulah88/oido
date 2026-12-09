@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from collections import defaultdict
 from fractions import Fraction as F
@@ -70,10 +71,18 @@ def run_audiveris(pdf, pages, executable, workspace):
         raise ImportError(f'No se pudo leer el PDF: {exc}') from exc
     command = [executable, '-batch', '-export', '-output', str(workspace), '--', str(subset)]
     with (workspace / 'audiveris.log').open('wb') as log:
-        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=False)
+        with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
+            deadline = time.monotonic() + 900
+            while process.poll() is None:
+                if (workspace / 'cancel').exists() or time.monotonic() >= deadline:
+                    process.kill()
+                    process.wait()
+                    raise ImportError('Conversión cancelada o tiempo máximo agotado.')
+                time.sleep(0.25)
+            status = process.returncode
     exports = sorted(p for p in workspace.iterdir() if p.suffix.lower() in ('.xml', '.musicxml', '.mxl'))
-    if result.returncode or len(exports) != 1:
-        raise ImportError(f'Audiveris devolvió {result.returncode} y produjo {len(exports)} partituras. '
+    if status or len(exports) != 1:
+        raise ImportError(f'Audiveris devolvió {status} y produjo {len(exports)} partituras. '
                           'Revisa audiveris.log y el .omr; importa cada MusicXML revisado por separado.')
     return exports[0], chosen
 
@@ -190,6 +199,17 @@ def convert(root, args, report):
     for i, measure in enumerate(measures):
         label = measure.get('number', str(i + 1))
         report['measures'].append({'source': label, 'oido': None})
+        if getattr(args, 'review_source', False):
+            original = report['measures'][-1]
+            original['notes'] = [
+                {'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
+                 'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
+                 'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
+                 'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,
+                 'grace': n.find('grace') is not None, 'dots': len(n.findall('dot'))}
+                for n in measure.findall('note')[:160]
+            ]
+            original['notes_truncated'] = len(measure.findall('note')) > 160
 
         def warn(message, element=None):
             item = {'measure': label, 'message': message}
@@ -210,7 +230,7 @@ def convert(root, args, report):
                         if cursor or sig.find('senza-misura') is not None or len(sig.findall('beats')) != 1:
                             raise ImportError('Compás compuesto aditivo, sin pulso o cambiado dentro del compás.')
                         n, d = int(sig.findtext('beats')), int(sig.findtext('beat-type'))
-                        if d != 4 or not 1 <= n <= 7 or (not i and n < 2):
+                        if (n, d) != (6, 8) and (d != 4 or not 1 <= n <= 7 or (not i and n < 2)):
                             raise ImportError(f'Compás {n}/{d} no admitido por Oído.')
                         meter = [n, d]
                     if (sig := el.find('key')) is not None:
@@ -244,8 +264,14 @@ def convert(root, args, report):
                     sound = el.find('sound')
                     bpm = sound.get('tempo') if sound is not None else None
                     metro = el.find('direction-type/metronome')
-                    if bpm is None and metro is not None and metro.findtext('beat-unit') == 'quarter' and metro.find('beat-unit-dot') is None:
-                        bpm = metro.findtext('per-minute')
+                    if bpm is None and metro is not None:
+                        unit = {'half': F(2), 'quarter': F(1), 'eighth': F(1, 2)}.get(metro.findtext('beat-unit'))
+                        dots = len(metro.findall('beat-unit-dot'))
+                        if unit and dots <= 1 and (rate := metro.findtext('per-minute')):
+                            try:
+                                bpm = F(rate) * unit * (F(3, 2) if dots else 1)
+                            except ValueError:
+                                warn('Tempo textual o intervalo: coteja la indicación original.', metro)
                     if bpm is not None:
                         rounded = round(F(bpm))
                         if not 30 <= rounded <= 260 or offset < 0:
@@ -261,7 +287,9 @@ def convert(root, args, report):
                         if direction.tag == 'words' and word in TEMPO and not offset and i not in marks:
                             marks[i] = TEMPO[word]
                         elif direction.tag != 'metronome' or bpm is None:
-                            warn(f'Indicación no trasladada a Oído: {direction.tag}.', direction)
+                            content = ', '.join(x.tag for x in direction) if direction.tag in ('dynamics', 'articulations') else word
+                            detail = f' ({content[:80]})' if content else ''
+                            warn(f'Indicación no trasladada a Oído: {direction.tag}{detail}.', direction)
                     if sound is not None and set(sound.attrib) - {'tempo'}:
                         warn('Control de reproducción MusicXML no trasladado.', sound)
                 elif el.tag == 'note':
@@ -341,7 +369,8 @@ def convert(root, args, report):
                             warn(f'Adorno no trasladado: {orn.tag}.', orn)
                     for item in el.findall('notations/*'):
                         if item.tag not in ('ornaments', 'tied', 'fermata', 'arpeggiate', 'technical'):
-                            warn(f'Notación no trasladada: {item.tag}.', item)
+                            content = ', '.join(x.tag for x in item) if item.tag == 'articulations' else ''
+                            warn(f'Notación no trasladada: {item.tag}{f" ({content})" if content else ""}.', item)
                     for item in el.findall('notations/technical/*'):
                         if item.tag != 'fingering':
                             warn(f'Notación técnica no trasladada: {item.tag}.', item)
@@ -355,14 +384,14 @@ def convert(root, args, report):
             if not meter:
                 if not args.meter:
                     raise ImportError('No se reconoció el compás inicial. Indícalo con --meter, verificándolo en el PDF.')
-                meter = [args.meter, 4]
+                meter = [6, 8] if args.meter == '6/8' else [args.meter, 4]
                 warn('Compás inicial tomado de --meter; coteja la cabecera original.')
             if not key:
                 key = args.key or 'C'
                 warn(f'Sin armadura reconocida: se usa {key}; coteja la cabecera original.')
             if not i and args.pickup is not None and args.pickup != end:
                 raise ImportError(f'La anacrusa indicada dura {args.pickup}, pero el MusicXML contiene {end} negras.')
-            length = F(meter[0])
+            length = F(meter[0] * 4, meter[1])
             if not i and end < length and (measure.get('implicit') == 'yes' or args.pickup is not None):
                 pick = end
                 length = pick
@@ -414,7 +443,7 @@ def convert(root, args, report):
     if changes:
         song['changes'] = changes
     if tempi:
-        song['tempoChanges'] = [{'bar': i + first, 'beat': float(t + (song['time'][0] - pick if not i and pick else 0) + 1), 'bpm': bpm}
+        song['tempoChanges'] = [{'bar': i + first, 'beat': float(t + (F(song['time'][0] * 4, song['time'][1]) - pick if not i and pick else 0) + 1), 'bpm': bpm}
                                 for (i, t), bpm in sorted(tempi.items())]
     if marks:
         song['tempoDirections'] = [{'bar': i + first, 'kind': kind} for i, kind in sorted(marks.items())]

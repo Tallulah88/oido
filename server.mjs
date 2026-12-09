@@ -13,6 +13,7 @@ import { validateIr } from './lib/wav.mjs';
 import { LiveHost, liveEvents } from './lib/live-host.mjs';
 import { applyPreset, presetCatalog, validPreset } from './lib/pianoteq-presets.mjs';
 import { validateSong } from './public/js/songs.js';
+import { scoreImport } from './lib/score-import.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -241,6 +242,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   log('Shutting down');
+  try { await imports.close(); } catch (e) { log('Import close failed', e.message); }
   await routeQueue.catch((e) => log('Audio switch during shutdown', e.message));
   try { await live.close(); } catch (e) { log('Live close failed', e.message); }
   try { await stopOwnedPianoteq(); } catch (e) { log('Native close failed', e.message); }
@@ -274,6 +276,8 @@ async function readJson(req, limit) {
   catch (e) { e.status ??= 400; throw e; }
 }
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+const imports = scoreImport({ root: ROOT, data: DATA, songsDir: SONGS_DIR, send, readJson, log });
+imports.resume();
 
 // ───────────────────── Speaker-correction impulse responses ─────────────────────
 // Built-in IRs live in public/ir; the user can add more (stored in data/ir, served at /user-ir/).
@@ -548,6 +552,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/shutdown' && req.method === 'POST') { send(res, 200, { ok: true }); return shutdown(); }
     if (url.pathname === '/api/songs') return send(res, 200, await songLibrary());
+    if (url.pathname.startsWith('/api/score-import/')) {
+      if (closing) return send(res, 503, { error: 'Oído se está cerrando.' });
+      return await imports.handle(req, res, url);
+    }
     if (url.pathname === '/api/ir') return await handleIr(req, res, url);
     if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'API desconocida' });
 
@@ -585,7 +593,7 @@ if (AUTO_EXIT) {
     // A suspended machine can resume this timer before Edge sends its next heartbeat.
     if (now - lastCheck > 45_000) lastSeen = now;
     lastCheck = now;
-    if (now - lastSeen > 90_000) shutdown();
+    if (now - lastSeen > 90_000 && !imports.active()) shutdown();
   }, 10_000);
 }
 process.on('SIGINT', shutdown);

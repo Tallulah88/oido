@@ -47,6 +47,20 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_six_eight_retains_written_meter_and_dotted_tempo(self):
+        attributes = ATTR.replace('<beats>2</beats><beat-type>4</beat-type>', '<beats>6</beats><beat-type>8</beat-type>')
+        music = f'''<score-partwise><part id="P1"><measure number="1">{attributes}
+        <direction><direction-type><metronome><beat-unit>quarter</beat-unit><beat-unit-dot/>
+        <per-minute>60</per-minute></metronome></direction-type></direction>
+        {''.join(note(p, 2, 'eighth') for p in ('C4', 'D4', 'E4', 'F4', 'G4', 'A4'))}
+        </measure></part></score-partwise>'''
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(music.encode()), args, report)
+        self.assertEqual(song['time'], [6, 8])
+        self.assertEqual(song['bpm'], 90)
+        self.assertEqual(song['rh'], 'C4e D4e E4e F4e G4e A4e')
+
     def test_pages_checked_and_not_reordered(self):
         self.assertEqual(importer.parse_pages('2, 4-6', 6), [2, 4, 5, 6])
         for text in ('0', '2-1', '4,3', '2,2', '7'):

@@ -2,11 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter, barOfBeat, barLen } from '../public/js/score.js';
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
+import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
 
 // Expected values below are written by hand from the notation, not produced by the compiler or the scorer.
 const ODE = { key: 'C', time: [4, 4], staves: [{ clef: 'treble', voice: 'E4q E4q F4q G4q | G4q F4q E4q D4q | C4q C4q D4q E4q | E4q. D4e D4h' }] };
 const ODE_BEATS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13.5, 14];
 const ODE_MIDI = [64, 64, 65, 67, 67, 65, 64, 62, 60, 60, 62, 64, 64, 62, 62];
+
+test('6/8 keeps its signature and dotted-quarter pulse even next to an equally long 3/4 bar', () => {
+  const compiled = compilePiece({ key: 'C', time: [3, 4], bpm: 120, changes: [{ bar: 1, time: [6, 8] }],
+    staves: [{ clef: 'treble', voice: 'C4h. | C4e D4e E4e F4e G4e A4e' }] });
+  assert.deepEqual(compiled.barLens, [3, 3]);
+  assert.deepEqual(pieceClicks(compiled, 120).map((event) => event.t), [0, 0.5, 1, 1.5, 2.25]);
+  assert.equal((pieceSVG(compiled).match(/class="beam"/g) ?? []).length, 2);
+  assert.ok(pieceSVG(compiled).includes('\uE088'), 'the 8 denominator is engraved at the meter change');
+  const excerpt = barExtract(compiled, 1);
+  assert.deepEqual(excerpt.time, [6, 8]);
+  const model = pieceQuestionScript({ compiled: excerpt, bpm: 120, song: true }, { model: true });
+  assert.deepEqual(model.events.slice(0, 2).map((event) => event.t), [0, 0.75]);
+  assert.equal(model.demonstration.barTimes[0], 1.5);
+});
 
 test('pitch spelling, key signatures and token syntax', () => {
   assert.deepEqual([parsePitch('C4').midi, parsePitch('F#4').midi, parsePitch('Bb3').midi, parsePitch('A0').midi], [60, 66, 58, 21]);

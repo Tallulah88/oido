@@ -1,0 +1,319 @@
+import { compilePiece, pieceSVG } from './score.js';
+import { pieceQuestionScript, barExtract } from './piece-session.js';
+import { songPiece, validateSong } from './songs.js';
+
+const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const prefix = '/api/score-import/';
+const meterValue = (value) => value === '6/8' ? value : Number(value.split('/')[0]) || null;
+const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['lh', 'Mano izquierda'], ['lh2', 'Izquierda, segunda voz']];
+const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
+async function api(path, method = 'GET', body) {
+  const file = body instanceof Blob;
+  const response = await fetch(prefix + path, { method, ...(body !== undefined && {
+    headers: { 'Content-Type': file ? 'application/octet-stream' : 'application/json' },
+    body: file ? body : JSON.stringify(body),
+  }) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function pageSelection(text, max) {
+  const pages = new Set();
+  for (const part of text.trim().split(/[\s,]+/)) {
+    if (!part) continue;
+    const match = /^([1-9]\d*)(?:-([1-9]\d*))?$/.exec(part);
+    const first = Number(match?.[1]), last = Number(match?.[2] ?? match?.[1]);
+    if (!match || first > last || last > max || last - first >= 50) throw new Error('Revisa el rango de páginas (hasta 50 por pieza).');
+    for (let n = first; n <= last; n++) pages.add(n);
+    if (pages.size > 50) throw new Error('Selecciona hasta 50 páginas por pieza.');
+  }
+  return [...pages];
+}
+
+export function bindScoreImport({ sound, installed }) {
+  const dialog = document.querySelector('#score-import');
+  const $ = (name) => dialog.querySelector(`[data-import-${name}]`);
+  const message = (text) => { $('message').textContent = text; };
+  let sources = [], jobs = [], selected, page = 1, timer, audio = 0, polling = false, openingReview = false;
+  let recording = false;
+  const active = (row) => ['en cola', 'convirtiendo', 'cancelando'].includes(row.status);
+  const reviewable = (row) => ['revisar', 'error'].includes(row.status);
+  const status = { guardada: 'Guardada', 'en cola': 'En cola', convirtiendo: 'Convirtiendo', cancelando: 'Cancelando',
+    cancelada: 'Cancelada', error: 'Error bloqueante', revisar: 'Pendiente de revisión musical', instalada: 'En la biblioteca' };
+  const act = (fn) => (event) => Promise.resolve().then(() => fn(event)).catch((e) => message(e.message));
+  const stopAudio = () => { if (recording) { recording = false; ++audio; void sound.stop(); } };
+
+  function setImage(container, id, number) {
+    const img = document.createElement('img');
+    img.alt = `Página ${number} del PDF original`;
+    img.src = `${prefix}sources/${id}/page?n=${number}`;
+    img.addEventListener('error', () => {
+      if (container.contains(img)) container.textContent = 'No se pudo mostrar la página. Prueba seleccionándola de nuevo.';
+    });
+    container.replaceChildren(img);
+  }
+  function showPage() {
+    if (!selected?.pages) return;
+    page = Math.max(1, Math.min(selected.pages, page || 1));
+    $('page').max = selected.pages;
+    $('page').value = page;
+    $('prev').disabled = page <= 1;
+    $('next').disabled = page >= selected.pages;
+    setImage($('image'), selected.id, page);
+    markPage();
+  }
+  function markPage() {
+    try { $('page-check').checked = pageSelection($('pages').value, selected.pages).includes(page); }
+    catch { $('page-check').checked = false; }
+  }
+  function choose(id) {
+    selected = sources.find((item) => item.id === id);
+    $('pdf').hidden = !selected?.pages;
+    $('save').disabled = !selected;
+    $('pages').value = selected?.pages === 1 ? '1' : '';
+    if (selected) $('add').elements.title.value = selected.name.replace(/\.[^.]+$/, '').slice(0, 80);
+    page = 1;
+    showPage();
+  }
+  async function refreshSources(preferred = selected?.id) {
+    sources = await api('sources');
+    $('source').innerHTML = '<option value="">Elige un archivo</option>' + sources.map((s) =>
+      `<option value="${s.id}">${escape(s.name)}${s.pages ? ` · ${s.pages} páginas` : ''}</option>`).join('');
+    $('source').value = preferred || sources[0]?.id || '';
+    choose($('source').value);
+  }
+  async function refreshJobs() {
+    if (polling) return;
+    polling = true;
+    try {
+      const next = await api('jobs');
+      if (JSON.stringify(jobs) === JSON.stringify(next) && $('progress-text').textContent) return;
+      jobs = next;
+      const focus = document.activeElement;
+      const focused = focus?.closest('[data-job]')?.dataset;
+      const finished = jobs.filter((j) => !active(j) && j.status !== 'guardada').length;
+      $('progress').max = jobs.length || 1;
+      $('progress').value = finished;
+      $('progress-text').textContent = jobs.length ? `${finished} de ${jobs.length} procesadas` : 'Todavía no hay piezas.';
+      $('start').disabled = !jobs.some((j) => ['guardada', 'cancelada'].includes(j.status));
+      $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
+          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : ''}</span></div>
+          <div class="import-actions"><span class="small">${status[j.status]}</span>
+          ${j.status === 'convirtiendo' ? '<progress aria-label="Conversión en curso"></progress>' : ''}
+          ${reviewable(j) ? `<button data-job="${j.id}" data-action="review">${j.status === 'error' ? 'Ver error' : 'Revisar'}</button>` : ''}
+          ${['en cola', 'convirtiendo'].includes(j.status) ? `<button data-job="${j.id}" data-action="cancel">Cancelar</button>` : ''}
+          ${j.status === 'cancelada' ? `<button data-job="${j.id}" data-action="start">Reintentar</button>` : ''}</div></li>`).join('');
+      if (focused) $('jobs').querySelector(`[data-job="${focused.job}"][data-action="${focused.action}"]`)?.focus();
+    } finally { polling = false; }
+  }
+  function setup() {
+    stopAudio();
+    $('setup').hidden = false;
+    $('review').hidden = true;
+    $('review').replaceChildren();
+  }
+  async function openReview(job) {
+    if (openingReview) return;
+    openingReview = true;
+    try { await renderReview(job); } finally { openingReview = false; }
+  }
+  async function renderReview(job) {
+    const { report, draft } = await api(`jobs/${job.id}/review`);
+    if (!dialog.open) return;
+    const count = draft ? validateSong(draft).bars : 0;
+    const firstBar = draft?.pickup ? 0 : 1;
+    const barOptions = Array.from({ length: count }, (_, n) => `<option value="${n}">${firstBar + n}</option>`).join('');
+    $('setup').hidden = true;
+    const pane = $('review');
+    pane.hidden = false;
+    pane.innerHTML = `<div class="import-header"><h3>${escape(job.title)}</h3><button type="button" data-review-back>Volver al lote</button></div>
+      <p>${draft ? '<strong>Pendiente de revisión musical.</strong> Comprueba alturas, duraciones, manos y repeticiones. La validación no confirma la fidelidad.' : `<strong>Error bloqueante:</strong> ${escape(report.error || job.error)}`}</p>
+      ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${report.warnings.map((w) =>
+        `<li>${w.measure != null ? `Compás ${escape(w.measure)} · ` : ''}${escape(w.message)}</li>`).join('')}</ul></details>` : ''}
+      <div class="import-grid import-compare">
+        <section class="import-pane"><h4>Original</h4>${job.selected.length ?
+          `<label>Página del PDF <select data-review-page>${job.selected.map((n) => `<option>${n}</option>`).join('')}</select></label><div data-review-image></div>` :
+          `<p class="small muted">${escape(job.file)} · MusicXML</p><div data-review-original></div>`}</section>
+        <section class="import-pane"><h4>Resultado en Oído</h4>${draft ?
+          `<div class="import-actions"><label>Desde el compás <select data-review-bar>${barOptions}</select></label>
+            <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
+            <div class="notation import-score" data-review-score></div>` :
+          '<p>Corrige la parte o la cabecera reconocida y reintenta. Para otro error de lectura, prueba con un MusicXML corregido o una imagen PDF más clara.</p>'}</section>
+      </div>
+      ${draft ? `<form data-review-form>
+        <details><summary>Corregir título, tempo, notas o silencios</summary>
+          <p class="small muted">Corrige el compás seleccionado sin tocar los demás. C4 es do central: C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Deja un espacio entre figuras.</p>
+          <div class="import-fields">${[['title','Título'], ['composer','Compositor'], ['arranger','Arreglista'], ['bpm','Tempo (BPM)']].map(([key, label]) => `<label>${label}<input name="${key}" value="${escape(draft[key])}" ${key === 'bpm' ? 'type="number" min="30" max="260"' : ''}></label>`).join('')}</div>
+          <div class="import-fields">${voiceFields.filter(([key]) => draft[key]).map(([key, label]) =>
+            `<label>${label}<textarea data-voice="${key}" rows="2"></textarea></label>`).join('')}</div>
+          <button type="button" data-review-update>Comprobar cambios</button>
+          <button type="button" data-review-save>Guardar borrador</button>
+        </details>
+        <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
+        <button type="submit" class="primary">Añadir a la biblioteca</button>
+      </form>` : `<form data-review-retry><div class="import-fields">
+        <label>Parte de piano <input name="part" value="${escape(job.options.part)}" placeholder="P1"></label>
+        <label>Compás inicial <select name="meter">${$('add').elements.meter.innerHTML}</select></label>
+        </div><button type="submit">Reintentar conversión</button></form>`}`;
+    const q = (selector) => pane.querySelector(selector);
+    q('[data-review-back]').onclick = () => { setup(); message(''); $('start').focus(); };
+    q('[data-review-back]').focus();
+    const original = q('[data-review-page]');
+    if (original) {
+      const update = () => setImage(q('[data-review-image]'), job.source, original.value);
+      original.onchange = update;
+      update();
+    }
+    function showOriginal(index) {
+      const target = q('[data-review-original]');
+      if (!target) return;
+      const measure = report.measures?.find((m) => m.oido === firstBar + index) ?? report.measures?.at(-1);
+      if (!measure?.notes) return;
+      target.innerHTML = `<p>Compás ${escape(measure.source)} del archivo</p><ul class="import-original-notes">${measure.notes.map((n) => {
+        const pitch = n.rest ? 'Silencio' : `${n.step ?? '?'}${({ '1': '♯', '-1': '♭', '2': '𝄪', '-2': '𝄫' })[n.alter] ?? ''}${n.octave ?? ''}`;
+        return `<li>${escape(pitch)} · ${escape(figures[n.type] ?? n.type ?? 'sin figura explícita')}${n.dots ? ' con puntillo' : ''}${n.grace ? ' · adorno' : ''}${n.chord ? ' · acorde' : ''} · Pent. ${escape(n.staff)}, voz ${escape(n.voice)}</li>`;
+      }).join('')}</ul>${measure.notes_truncated ? '<p class="muted small">La lista del compás está abreviada.</p>' : ''}`;
+    }
+    if (!draft) {
+      showOriginal(0);
+      const meter = q('[data-review-retry]').elements.meter;
+      meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
+      q('[data-review-retry]').onsubmit = act(async (event) => {
+        const form = event.target, values = new FormData(form);
+        await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')) });
+        setup();
+        await refreshJobs();
+      });
+      // Prevent submission before the asynchronous handler starts.
+      q('[data-review-retry]').addEventListener('submit', (e) => e.preventDefault());
+      return;
+    }
+    const form = q('[data-review-form]');
+    const fields = [...form.querySelectorAll('[data-voice]')];
+    const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
+    const bar = q('[data-review-bar]');
+    let current = 0;
+    const readBar = () => {
+      for (const f of fields) {
+        if (f.value.includes('|')) throw new Error('Edita solo el compás seleccionado, sin barras verticales.');
+        voices[f.dataset.voice][current] = f.value.trim();
+      }
+    };
+    const showBar = () => { for (const f of fields) f.value = voices[f.dataset.voice][current]; };
+    showBar();
+    const changes = () => {
+      readBar();
+      const { approved, ...values } = Object.fromEntries(new FormData(form));
+      return { ...values, bpm: Number(values.bpm), ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
+    };
+    function updateScore() {
+      showOriginal(current);
+      const song = validateSong({ ...draft, ...changes() });
+      const compiled = compilePiece(songPiece(song));
+      const cut = barExtract(compiled, current, Math.min(current + 3, compiled.bars - 1), { restartTies: true });
+      q('[data-review-score]').innerHTML = pieceSVG(cut, { width: 660, maxBars: 2 });
+      return cut;
+    }
+    bar.onchange = act(() => {
+      try { readBar(); } catch (error) { bar.value = current; throw error; }
+      stopAudio();
+      current = Number(bar.value);
+      showBar();
+      message('');
+      updateScore();
+    });
+    form.oninput = (event) => { if (event.target !== form.elements.approved) form.elements.approved.checked = false; };
+    q('[data-review-update]').onclick = act(() => { updateScore(); message('Cambios válidos. Falta el cotejo musical.'); });
+    q('[data-review-save]').onclick = act(async () => {
+      updateScore();
+      await api(`jobs/${job.id}/save`, 'POST', { edits: changes() });
+      message('Borrador guardado. No se ha añadido a la biblioteca.');
+    });
+    q('[data-review-play]').onclick = act(async () => {
+      const sample = updateScore();
+      const { events } = pieceQuestionScript({ compiled: sample, bpm: sample.tempo.bpm, song: true, mode: 'tempo' }, { model: true });
+      const token = ++audio;
+      recording = true;
+      const result = await sound.play(events);
+      if (token !== audio) return;
+      if (result.cancelled) { recording = false; throw new Error('El motor de sonido está ocupado.'); }
+      message('Escuchando hasta cuatro compases.');
+      setTimeout(() => { if (token === audio) { recording = false; message(''); } }, result.endsIn * 1000);
+    });
+    q('[data-review-stop]').onclick = () => { stopAudio(); message(''); };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      void act(async () => {
+        updateScore();
+        await api(`jobs/${job.id}/install`, 'POST', { approved: form.elements.approved.checked, edits: changes() });
+        setup();
+        await refreshJobs();
+        await installed(job.id);
+        message('Añadida a la biblioteca. Ya puedes practicarla.');
+        $('start').focus();
+      })();
+    };
+    updateScore();
+  }
+
+  document.addEventListener('click', act(async (event) => {
+    if (!event.target.closest('[data-score-import]') || dialog.open) return;
+    setup();
+    dialog.showModal();
+    await Promise.all([refreshSources(), refreshJobs()]);
+    clearInterval(timer);
+    if (dialog.open) timer = setInterval(act(refreshJobs), 1000);
+  }));
+  $('close').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    clearInterval(timer);
+    setup();
+    message('');
+    document.querySelector('[data-score-import]')?.focus();
+  });
+  $('source').onchange = () => choose($('source').value);
+  $('prev').onclick = () => { page--; showPage(); };
+  $('next').onclick = () => { page++; showPage(); };
+  $('page').onchange = () => { page = Number($('page').value); showPage(); };
+  $('pages').oninput = markPage;
+  $('page-check').onchange = act(() => {
+    const pages = new Set(pageSelection($('pages').value, selected.pages));
+    if ($('page-check').checked) pages.add(page); else pages.delete(page);
+    if (pages.size > 50) { $('page-check').checked = false; throw new Error('Selecciona hasta 50 páginas por pieza.'); }
+    $('pages').value = [...pages].sort((a, b) => a - b).join(', ');
+  });
+  $('files').onchange = act(async () => {
+    const files = [...$('files').files];
+    $('files').value = '';
+    let first;
+    const errors = [];
+    for (const file of files) {
+      message(`Abriendo ${file.name}…`);
+      try { const source = await api(`sources?name=${encodeURIComponent(file.name)}`, 'POST', file); first ??= source.id; }
+      catch (e) { errors.push(`${file.name}: ${e.message}`); }
+    }
+    await refreshSources(first);
+    message(errors.join(' · '));
+  });
+  $('add').onsubmit = (event) => {
+    event.preventDefault();
+    void act(async () => {
+      if (!selected) return;
+      const fields = Object.fromEntries(new FormData($('add')));
+      const pages = selected.pages ? pageSelection($('pages').value, selected.pages) : [];
+      await api('jobs', 'POST', { ...fields, source: selected.id, pages, meter: meterValue(fields.meter), tempo: Number(fields.tempo) || null });
+      await refreshJobs();
+      message('Pieza guardada. Puedes elegir otras páginas del mismo documento.');
+    })();
+  };
+  $('start').onclick = act(async () => { await api('jobs/batch/start', 'POST', {}); await refreshJobs(); });
+  $('jobs').onclick = act(async (event) => {
+    const button = event.target.closest('[data-job]');
+    if (!button) return;
+    const { job: id, action } = button.dataset;
+    message('');
+    if (action === 'review') await openReview(jobs.find((j) => j.id === id));
+    else { await api(`jobs/${id}/${action}`, 'POST', {}); await refreshJobs(); }
+  });
+}

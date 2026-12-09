@@ -109,6 +109,10 @@ function parseChords(text, bars, barLens, barStarts, shift) {
 export const barNo = (c, bar) => (c.firstBarNumber ?? 1) + bar;
 /** Length in beats of a bar (bars may change metre) and the bar holding a piece beat. */
 export const barLen = (c, bar) => c.barLens?.[bar] ?? c.barBeats;
+export const barTime = (c, bar) => c.timeBars?.[bar] ?? c.time ?? [barLen(c, bar), 4];
+export const barPulse = (c, bar) => barTime(c, bar)[1] === 8 ? 1.5 : 1;
+export const tempoUnit = (c) => barPulse(c, 0) === 1.5 ? 'negras/min' : 'pulsos/min';
+const supportedTime = ([n, d], min) => d === 8 ? n === 6 : d === 4 && Number.isInteger(n) && n >= min && n <= 7;
 export function barOfBeat(c, beat) {
   const starts = c.barStarts;
   if (!starts) { const shift = c.pickup ? c.barBeats - c.pickup : 0; return Math.floor((beat + shift) / c.barBeats + 1e-9); }
@@ -128,8 +132,8 @@ export function compilePiece(piece) {
   const fifths = KEYS[piece.key];
   if (!Object.hasOwn(KEYS, piece.key)) throw new Error(`Tonalidad no admitida: ${piece.key}`);
   const [num, den] = piece.time ?? [4, 4];
-  if (!Number.isInteger(num) || num < 2 || num > 7 || den !== 4) throw new Error('Compás no admitido');
-  const barBeats = num;
+  if (!supportedTime([num, den], 2)) throw new Error('Compás no admitido');
+  const barBeats = num * 4 / den;
   const pickup = piece.pickup ?? 0;
   if (!(pickup === 0 || (pickup > 0 && pickup < barBeats && Number.isInteger(pickup * 4)))) throw new Error('Anacrusa no válida');
   // With a pickup, bar 0 holds only its last `pickup` beats: positions inside the bar stay musical (a quarter pickup in
@@ -139,15 +143,16 @@ export function compilePiece(piece) {
   const bars = texts[0]?.length ?? 0;
   if (texts.some((t) => t.length !== bars)) throw new Error('Los pentagramas tienen distinto número de compases');
   // Key and metre per bar.
-  const keyBars = Array(bars).fill(piece.key), barLens = Array(bars).fill(barBeats);
+  const keyBars = Array(bars).fill(piece.key), timeBars = Array(bars).fill([num, den]);
   for (const ch of [...(piece.changes ?? [])].sort((a, b) => a.bar - b.bar)) {
     if (!Number.isInteger(ch.bar) || ch.bar < 1 || ch.bar >= bars) throw new Error(`Cambio en un compás que no existe (${ch.bar})`);
     if (ch.key !== undefined && !Object.hasOwn(KEYS, ch.key)) throw new Error(`Tonalidad no admitida: ${ch.key}`);
-    if (ch.time !== undefined && !(Array.isArray(ch.time) && Number.isInteger(ch.time[0]) && ch.time[0] >= 1 && ch.time[0] <= 7 && ch.time[1] === 4)) {
-      throw new Error('Cambio de compás no admitido (de 1/4 a 7/4)');
+    if (ch.time !== undefined && !(Array.isArray(ch.time) && ch.time.length === 2 && supportedTime(ch.time, 1))) {
+      throw new Error('Cambio de compás no admitido (de 1/4 a 7/4 o 6/8)');
     }
-    for (let b = ch.bar; b < bars; b++) { if (ch.key !== undefined) keyBars[b] = ch.key; if (ch.time) barLens[b] = ch.time[0]; }
+    for (let b = ch.bar; b < bars; b++) { if (ch.key !== undefined) keyBars[b] = ch.key; if (ch.time) timeBars[b] = ch.time; }
   }
+  const barLens = timeBars.map(([n, d]) => n * 4 / d);
   const barStarts = [];
   for (let b = 0, s = -shift; b < bars; b++) { barStarts.push(s); s += barLens[b]; }
   let drawn = -1;
@@ -218,7 +223,7 @@ export function compilePiece(piece) {
     return { ...m, beat: Math.max(0, barStarts[m.bar] + m.inBar) };
   }));
   return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
-    barLens, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo };
+    barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo };
 }
 
 export function indexAttacks(staves, holds) {
@@ -366,7 +371,7 @@ const FLAT_POS = { treble: [34, 37, 33, 36, 32, 35, 31], bass: [20, 23, 19, 22, 
 const slotWidth = (dur) => 14 + 30 * Math.sqrt(dur);
 const fifthsAt = (c, bar) => c.fifthsBars?.[bar] ?? c.fifths;
 const keyChangeAt = (c, b) => b > 0 && fifthsAt(c, b) !== fifthsAt(c, b - 1);
-const timeChangeAt = (c, b) => b > 0 && barLen(c, b) !== barLen(c, b - 1);
+const timeChangeAt = (c, b) => b > 0 && barTime(c, b).join('/') !== barTime(c, b - 1).join('/');
 const drawOf = (st, si) => st.draw ?? si;
 /** Written value of an event: base duration and dot (triplets keep the value they are written with). */
 const shapeOf = (e) => (e.base !== undefined ? { base: e.base, dotted: !!e.dotted }
@@ -522,7 +527,7 @@ const keyGlyphs = (fifths, clef, x, t) => {
   for (let i = 0; i < Math.abs(fifths); i++) out += glyph(fifths > 0 ? 0xe262 : 0xe260, x + i * 15, t + 64 - 8 * (pos[i] - BOTTOM_REF[clef]));
   return out;
 };
-const timeGlyphs = (beats, x, mid) => glyph(0xe080 + beats, x, mid - 16) + glyph(0xe084, x, mid + 16);
+const timeGlyphs = ([n, d], x, mid) => glyph(0xe080 + n, x, mid - 16) + glyph(0xe080 + d, x, mid + 16);
 
 export const EXPRESSION = {
   rit: { label: 'rit.', faster: 0.05, slower: 0.45 },
@@ -602,7 +607,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         out += keyGlyphs(fifths, clef, hx, t);
         hx += Math.abs(fifths) * 15 + (fifths ? 10 : 0);
       }
-      if (s.first || timeChangeAt(c, b0)) out += timeGlyphs(barLen(c, b0), hx + 4, t + 32);
+      if (s.first || timeChangeAt(c, b0)) out += timeGlyphs(barTime(c, b0), hx + 4, t + 32);
     });
     const yTop = staffTop(k, 0) + (rhythm ? 16 : 0), yBot = staffTop(k, nDraw - 1) + (rhythm ? 48 : 64);
     if (grand) {
@@ -636,7 +641,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
           out += keyGlyphs(to, clef, hx, t);
           hx += Math.abs(to) * 15 + 6;
         }
-        if (timeChangeAt(c, b)) out += timeGlyphs(barLen(c, b), hx + 2, t + 32);
+        if (timeChangeAt(c, b)) out += timeGlyphs(barTime(c, b), hx + 2, t + 32);
       });
     }
   });
@@ -915,8 +920,8 @@ export function countLabel(inBar) {
 export function describePiece(c, title = '') {
   const hands = c.staves.filter((st) => st.layer !== 2).map((st) => st.clef === 'rhythm' ? 'ritmo en una línea' : `${st.clef === 'treble' ? 'clave de sol' : 'clave de fa'}`).join(' y ');
   const rhythm = c.staves.every((st) => st.clef === 'rhythm');
-  const keys = new Set(c.keyBars ?? [c.key]), metres = new Set(c.barLens ?? [c.barBeats]);
-  return `${title ? `${title}. ` : ''}${rhythm ? '' : `${keyName(c.key)}${keys.size > 1 ? ' (con cambios de tonalidad)' : ''}, `}compás ${c.barBeats}/4${metres.size > 1 ? ' (con cambios de compás)' : ''}, ${c.bars} ${c.bars > 1 ? 'compases' : 'compás'}, ${hands}${c.staves.some((st) => st.layer === 2) ? ' (a dos voces)' : ''}, ${c.perf.length} ataques.`;
+  const keys = new Set(c.keyBars ?? [c.key]), metres = new Set((c.timeBars ?? [barTime(c, 0)]).map((time) => time.join('/')));
+  return `${title ? `${title}. ` : ''}${rhythm ? '' : `${keyName(c.key)}${keys.size > 1 ? ' (con cambios de tonalidad)' : ''}, `}compás ${barTime(c, 0).join('/')}${metres.size > 1 ? ' (con cambios de compás)' : ''}, ${c.bars} ${c.bars > 1 ? 'compases' : 'compás'}, ${hands}${c.staves.some((st) => st.layer === 2) ? ' (a dos voces)' : ''}, ${c.perf.length} ataques.`;
 }
 
 function directionFor(steps, clef) {
@@ -931,11 +936,11 @@ function beamGroups(events, c) {
   const flush = () => { if (g.length) groups.push(g); g = []; };
   for (const e of events) {
     const beamable = !e.rest && shapeOf(e).base < 1 - EPS;
-    const beat = Math.floor(e.inBar + EPS);
+    const pulse = barPulse(c, e.bar), beat = Math.floor((e.inBar + EPS) / pulse);
     if (!beamable) { flush(); groups.push([e]); continue; }
-    if (g.length && (g[0].bar !== e.bar || Math.floor(g[0].inBar + EPS) !== beat)) flush();
+    if (g.length && (g[0].bar !== e.bar || Math.floor((g[0].inBar + EPS) / pulse) !== beat)) flush();
     g.push(e);
-    if (e.inBar + e.dur >= beat + 1 - EPS || e.inBar + e.dur >= barLen(c, e.bar) - EPS) flush();
+    if (e.inBar + e.dur >= (beat + 1) * pulse - EPS || e.inBar + e.dur >= barLen(c, e.bar) - EPS) flush();
   }
   flush();
   return groups.flatMap((grp) => grp.length > 1 ? [grp] : grp.map((e) => [e]));

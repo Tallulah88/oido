@@ -56,7 +56,7 @@ En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nive
 
 **Tus propias canciones.** Coloca archivos `.json` en `data\songs\` (junto a `progress.json`; esa carpeta no se sube a Git) y reinicia Oído: aparecen en la ficha de Canciones marcados como «biblioteca». Un archivo con errores no impide cargar los demás: la ficha lista cada archivo defectuoso con el compás o campo que falla. Así puedes transcribir arreglos con derechos (por ejemplo, de un libro o curso que tengas) para tu uso personal sin publicarlos. Formato:
 
-**Importar un PDF o MusicXML.** Desde la carpeta de Oído, usa la [guía de importación local](docs/IMPORTAR-PARTITURAS.md). Audiveris reconoce las páginas elegidas; el importador crea un borrador de Oído y un informe por compás. Nada se añade a la biblioteca sin un paso explícito de instalación.
+**Importar un PDF o MusicXML.** Abre **Importar partituras** en **Canciones**. Elige páginas, guarda el lote y revisa cada resultado junto al original. Puedes escuchar un fragmento, corregir el borrador y añadirlo a la biblioteca sin reiniciar. Audiveris procesa los PDF en tu equipo. Consulta la [guía de importación local](docs/IMPORTAR-PARTITURAS.md) para la preparación y los límites musicales.
 
 ### Formato de canción local
 
@@ -73,7 +73,7 @@ En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nive
 ```
 
 - Cada compás se separa con `|`. Una nota es `Nombre+octava` (`C4` es el Do central; `F#4`, `Bb3`) seguida de la duración `w h q e s` (redonda a semicorchea). Después, en este orden y opcionales: `.` puntillo, `~` ligadura a la siguiente, `/3` digitación (`/531` en un acorde) y `^` calderón (la app espera). `[C3 E3 G3]h` es un acorde y `rq` un silencio de negra.
-- `level` va de 0 (iniciación) a 3 (avanzado); `time` es `[pulsos, 4]`; `pickup` es la duración de la anacrusa en negras (sus compases se numeran desde 0, como en la partitura). `key` admite tonalidades mayores y menores como `G`, `F`, `Am`.
+- `level` va de 0 (iniciación) a 3 (avanzado); `time` admite `[numerador, 4]` y `[6, 8]`; `bpm` y `pickup` se expresan en negras por minuto y negras, respectivamente. Los compases con anacrusa se numeran desde 0. `key` admite tonalidades mayores y menores como `G`, `F`, `Am`.
 - `chords` es opcional: un segmento por compás, `%` para uno vacío y `Sím@pulso` para colocar un cambio dentro del compás. `sections` usa los números de compás impresos; si no hay, se proponen frases de 4 u 8 compases.
 - Las alturas son las que suenan: si la partitura lleva `8va`, escríbelas una octava más arriba.
 - En Canciones, **A mi ritmo → Mostrar notas y teclas** muestra los nombres en toda la partitura y marca las teclas exactas del siguiente ataque. Una nota ligada conserva su nombre, pero no pide repetir la tecla.

@@ -324,3 +324,39 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 .restore-comparison dt { color: var(--muted); font-size: .85rem; }
 .restore-comparison dd { margin: .25rem 0 0; line-height: 1.4; }
 #restore-dialog .actions { justify-content: flex-end; }
+
+#score-import {
+  box-sizing: border-box; width: min(76rem, calc(100% - 1.5rem)); max-height: calc(100% - 1.5rem);
+  overflow: auto; padding: clamp(.8rem, 2vw, 1.5rem); color: var(--text); background: var(--bg2);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+#score-import::backdrop { background: var(--backdrop); }
+#score-import :is(h2, h3, h4) { margin: 0; }
+#score-import h2 { font-size: 1.45rem; }
+#score-import p { margin: .4rem 0 .8rem; }
+#score-import [data-import-message]:empty { display: none; }
+#score-import label { display: grid; gap: .25rem; min-width: 0; margin: .55rem 0; }
+#score-import label:has(input[type="checkbox"]) { display: flex; align-items: baseline; gap: .45rem; }
+#score-import :is(input:not([type="checkbox"]), select, textarea) { box-sizing: border-box; max-width: 100%; min-width: 0; }
+#score-import textarea { width: 100%; font: inherit; color: inherit; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: .45rem; }
+#score-import details { margin-block: .65rem; }
+.import-header, .import-actions { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
+.import-header { justify-content: space-between; margin-bottom: .65rem; }
+.import-grid, .import-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; align-items: start;
+}
+.import-pane { min-width: 0; padding: .85rem; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.import-lot { margin-top: .85rem; }
+.import-lot ul { list-style: none; padding: 0; margin-bottom: 0; }
+.import-lot li { padding: .6rem 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
+.import-lot li strong, .import-lot li .muted { display: block; overflow-wrap: anywhere; }
+#score-import progress { accent-color: var(--accent); }
+#score-import li progress { width: 3rem; }
+#score-import img { display: block; width: 100%; height: auto; background: white; }
+#score-import [data-import-page] { width: 5rem; }
+.import-score { overflow: auto; }
+.import-score svg { min-width: 29rem; }
+.import-original-notes { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; font-size: .88rem; }
+@media (max-width: 680px) {
+  .import-grid, .import-fields { grid-template-columns: minmax(0, 1fr); }
+}

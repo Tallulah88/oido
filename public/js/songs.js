@@ -2,7 +2,7 @@
 // for the player's own transcriptions. A song is practised whole or by sections, with either hand or both, in two ways:
 //   study («A mi ritmo»): the score waits as long as needed for each note or chord (StudyFollower);
 //   tempo («Con ritmo»): count-in, optional metronome and the other hand as accompaniment, scored by performance.js.
-import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, markFreeEnding, EXPRESSION, TEMPO_DIRECTIONS } from './score.js';
+import { compilePiece, handPiece, keyName, barNo, KEYS, indexAttacks, markFreeEnding, EXPRESSION, TEMPO_DIRECTIONS, tempoUnit } from './score.js';
 import { barExtract } from './piece-session.js';
 
 export const SONG_LEVELS = ['Iniciación · mano derecha', 'Dos manos · bajos sencillos', 'Acompañamiento con acordes', 'Avanzado'];
@@ -134,7 +134,7 @@ export function validateSong(raw) {
   };
   if (!Number.isInteger(song.level) || song.level < 0 || song.level >= SONG_LEVELS.length) throw new Error(`«level» debe ser un número de 0 a ${SONG_LEVELS.length - 1}`);
   if (!Object.hasOwn(KEYS, song.key)) throw new Error(`Tonalidad no admitida: ${song.key}`);
-  if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [pulsos, 4], por ejemplo [3, 4]');
+  if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [numerador, denominador], por ejemplo [3, 4] o [6, 8]');
   if (!Number.isFinite(song.bpm) || song.bpm < 30 || song.bpm > 260) throw new Error('«bpm» debe estar entre 30 y 260');
   song.bpm = Math.round(song.bpm);
   if (raw.openingTempoText !== undefined) song.openingTempoText = str(raw.openingTempoText, 48, 'openingTempoText', true);
@@ -357,8 +357,8 @@ export const songs = {
   describe: (q) => `${q.material.song.title} · ${keyName(q.material.song.key)}`,
   contextText(q) {
     const m = q.material, c = m.compiled;
-    return [m.song.title, keyName(c.key), `${c.barBeats}/4`, HAND_LABEL[m.hand], m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}` : m.section.name,
-      m.mode === 'study' ? 'a mi ritmo' : `${m.bpm} pulsos/min${c.tempo.changes.length ? ' al inicio' : ''} (${m.tempo} %)`].join(' · ');
+    return [m.song.title, keyName(c.key), c.time.join('/'), HAND_LABEL[m.hand], m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}` : m.section.name,
+      m.mode === 'study' ? 'a mi ritmo' : `${m.bpm} ${tempoUnit(c)}${c.tempo.changes.length ? ' al inicio' : ''} (${m.tempo} %)`].join(' · ');
   },
   questionScript: () => ({ events: [], endAt: 0 }),
   resolutionScript: () => [],

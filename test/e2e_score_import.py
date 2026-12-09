@@ -1,0 +1,155 @@
+"""Real Edge and Audiveris import test with a public-domain PDF and synthetic MusicXML."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from urllib.request import Request, urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+import fixtures
+from e2e_songs import start
+from e2e_pieces import press
+from import_score_test import FIXTURE
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(url, pdf, headed):
+    errors = []
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel='msedge', headless=not headed, args=['--mute-audio'])
+        page = browser.new_page(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        open_panel = page.get_by_role('button', name='Importar partituras')
+        open_panel.click()
+        file_input = page.locator('[data-import-files]')
+        file_input.set_input_files([{'name': pdf.name, 'mimeType': 'application/pdf', 'buffer': pdf.read_bytes()},
+            {'name': 'sin-compas.musicxml', 'mimeType': 'application/xml',
+             'buffer': FIXTURE.replace('<time><beats>2</beats><beat-type>4</beat-type></time>', '').encode()}])
+        source = page.locator('[data-import-source]')
+        try:
+            expect(source.locator('option')).to_have_count(3, timeout=35_000)
+        except AssertionError as error:
+            raise AssertionError(page.locator('[data-import-message]').text_content()) from error
+        source.select_option(label='sin-compas.musicxml')
+        page.get_by_label('Título', exact=True).fill('Ejercicio recuperable')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        jobs = page.locator('[data-import-jobs]')
+        expect(jobs.locator('li')).to_have_count(1)
+        source.select_option(label=f'{pdf.name} · 2 páginas')
+        with page.expect_response(lambda r: '/page?n=2' in r.url) as thumbnail:
+            page.get_by_role('button', name='Página siguiente').click()
+        assert thumbnail.value.ok, thumbnail.value.text()
+        page.get_by_alt_text('Página 2 del PDF original').evaluate('(img) => img.decode()')
+        page.get_by_label('Incluir esta página').check()
+        expect(page.get_by_label('Páginas elegidas')).to_have_value('2')
+        page.get_by_label('Título', exact=True).fill('Minueto público de prueba')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        expect(jobs.locator('li')).to_have_count(2)
+        page.get_by_label('Título', exact=True).fill('Cancelar en cola')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        expect(jobs.locator('li')).to_have_count(3)
+
+        page.reload()
+        open_panel.click()
+        expect(jobs.locator('li')).to_have_count(3)
+        page.get_by_role('button', name='Convertir lote').click()
+        cancelled = jobs.get_by_role('listitem').filter(has_text='Cancelar en cola')
+        cancelled.get_by_role('button', name='Cancelar', exact=True).click()
+        expect(cancelled).to_contain_text('Cancelada', timeout=20_000)
+        problem = jobs.get_by_role('listitem').filter(has_text='Ejercicio recuperable')
+        problem.get_by_role('button', name='Ver error').click(timeout=30_000)
+        expect(page.locator('[data-import-review]')).to_contain_text('No se reconoció el compás inicial')
+        page.locator('[data-review-retry] select[name="meter"]').select_option('2/4')
+        page.get_by_role('button', name='Reintentar conversión').click()
+        piece = jobs.get_by_role('listitem').filter(has_text='Minueto público de prueba')
+        expect(piece).to_contain_text('Pendiente de revisión musical', timeout=150_000)
+        expect(problem).to_contain_text('Pendiente de revisión musical', timeout=30_000)
+        cancelled.get_by_role('button', name='Reintentar').click()
+        expect(cancelled).to_contain_text('Convirtiendo')
+        cancelled.get_by_role('button', name='Cancelar', exact=True).click()
+        expect(cancelled).to_contain_text('Cancelada', timeout=20_000)
+        piece.get_by_role('button', name='Revisar').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        page.wait_for_function('() => document.querySelector("[data-review-image] img")?.naturalWidth > 0')
+        page.get_by_role('button', name='Escuchar fragmento').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Escuchando')
+        page.get_by_role('button', name='Detener', exact=True).click()
+
+        for width in (1280, 400):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1'), width
+        page.set_viewport_size({'width': 1280, 'height': 900})
+        page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+        editor = page.locator('[data-review-form]')
+        editor.get_by_label('Título', exact=True).fill('Minueto revisado de prueba')
+        voice = editor.locator('[data-voice="rh"]')
+        original = voice.input_value()
+        voice.fill('C4q')
+        page.get_by_role('button', name='Comprobar cambios').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('El compás')
+        voice.fill(original)
+        page.get_by_role('button', name='Comprobar cambios').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Cambios válidos')
+        page.get_by_role('button', name='Guardar borrador').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado')
+        page.get_by_role('button', name='Volver al lote').click()
+        jobs.get_by_role('listitem').filter(has_text='Minueto revisado de prueba').get_by_role('button', name='Revisar').click()
+        page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+        expect(editor.get_by_label('Título', exact=True)).to_have_value('Minueto revisado de prueba')
+        page.get_by_role('button', name='Añadir a la biblioteca').click()
+        expect(page.locator('[data-import-review]')).to_be_visible()
+        assert not page.locator('[data-song] option').filter(has_text='Minueto revisado de prueba').count()
+        page.get_by_label('He cotejado esta versión', exact=False).check()
+        page.get_by_role('button', name='Añadir a la biblioteca').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Añadida a la biblioteca')
+        page.get_by_role('button', name='Cerrar', exact=True).click()
+        picker = page.locator('[data-song]')
+        picker.select_option(label='Minueto revisado de prueba · biblioteca')
+        page.wait_for_function('() => oido.midi.status !== "init"')
+        start(page)
+        notes = page.evaluate('() => oido.trainer.q.compiled.perf[0].notes')
+        press(page, notes)
+        page.wait_for_function('() => oido.trainer.take?.follower?.i === 1')
+        browser.close()
+    assert not errors, errors
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('pdf', type=Path, help='One-page public-domain Petzold minuet (Mutopia A4)')
+    parser.add_argument('--headed', action='store_true')
+    parser.add_argument('--install-root', type=Path, default=ROOT)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
+        work = Path(tmp)
+        env = os.environ.copy()
+        python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
+        pdf = work / 'minueto.pdf'
+        subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
+            'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
+            str(args.pdf), str(pdf)], check=True)
+        assets = work / 'assets'
+        fixtures.make_assets(assets)
+        server = subprocess.Popen(['node', str(args.install_root / 'server.mjs'), '--port', '0', '--no-pianoteq',
+            '--data-dir', str(work / 'data'), '--assets-dir', str(assets)], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+        url = None
+        try:
+            for line in server.stdout:
+                if 'Oído at ' in line:
+                    url = line.strip().split('Oído at ')[1]
+                    break
+            assert url, 'Oído no inició'
+            run(url, pdf, args.headed)
+            print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
+        finally:
+            if url and server.poll() is None:
+                with urlopen(Request(f'{url}/api/shutdown', method='POST'), timeout=5):
+                    pass
+            if server.poll() is None:
+                server.wait(15)

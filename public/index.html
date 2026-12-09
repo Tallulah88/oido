@@ -182,6 +182,56 @@
     </section>
   </main>
 
+  <dialog id="score-import" aria-labelledby="score-import-title">
+    <header class="import-header">
+      <div><h2 id="score-import-title">Importar partituras</h2><p class="muted small">Selecciona, convierte y revisa. Los archivos se quedan en este equipo.</p></div>
+      <button type="button" data-import-close>Cerrar</button>
+    </header>
+    <p data-import-message role="status" aria-live="polite"></p>
+    <div data-import-setup>
+      <div class="import-grid">
+        <section class="import-pane" aria-labelledby="import-source-title">
+          <h3 id="import-source-title">1. Archivo y páginas</h3>
+          <label>Elegir archivos PDF o MusicXML <input data-import-files type="file" multiple accept=".pdf,.xml,.musicxml,.mxl"></label>
+          <label>Archivo <select data-import-source></select></label>
+          <div data-import-pdf hidden>
+            <div class="import-actions">
+              <button type="button" data-import-prev aria-label="Página anterior">‹</button>
+              <label>Página <input data-import-page type="number" min="1" value="1"></label>
+              <button type="button" data-import-next aria-label="Página siguiente">›</button>
+              <label><input data-import-page-check type="checkbox"> Incluir esta página</label>
+            </div>
+            <div data-import-image></div>
+            <label>Páginas elegidas <input data-import-pages placeholder="Ej.: 2-4,7"></label>
+          </div>
+        </section>
+        <section class="import-pane" aria-labelledby="import-plan-title">
+          <h3 id="import-plan-title">2. Guardar en el lote</h3>
+          <form data-import-add>
+            <label>Título <input name="title" maxlength="80" required></label>
+            <label>Compositor (opcional) <input name="composer" maxlength="120"></label>
+            <label>Arreglista (opcional) <input name="arranger" maxlength="120"></label>
+            <label>Tempo de estudio (opcional) <input name="tempo" type="number" min="30" max="260"></label>
+            <details><summary>Si Audiveris no lee la cabecera</summary>
+              <label>Parte de piano (ID, opcional) <input name="part" maxlength="40" placeholder="P1"></label>
+              <label>Compás inicial (opcional)
+                <select name="meter"><option value="">Detectar</option><option>2/4</option><option>3/4</option><option>4/4</option>
+                  <option>5/4</option><option>6/4</option><option>7/4</option><option>6/8</option></select>
+              </label>
+            </details>
+            <button type="submit" data-import-save>Guardar pieza en el lote</button>
+          </form>
+        </section>
+      </div>
+      <section class="import-pane import-lot" aria-labelledby="import-batch-title">
+        <div class="import-header"><h3 id="import-batch-title">3. Lote guardado</h3><button type="button" class="primary" data-import-start>Convertir lote</button></div>
+        <div class="import-actions"><progress data-import-progress aria-label="Avance del lote"></progress><span data-import-progress-text class="small"></span></div>
+        <ul data-import-jobs></ul>
+      </section>
+    </div>
+    <section data-import-review hidden></section>
+  </dialog>
+
   <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">
     <h2 id="restore-title">Restaurar una copia</h2>
     <p id="restore-filename" class="small muted"></p>

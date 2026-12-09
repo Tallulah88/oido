@@ -1,6 +1,19 @@
 # Importar partituras a Oído
 
-El importador funciona por línea de comandos, sin subir documentos ni abrir el servidor. En PowerShell, sitúate en la carpeta desde la que arrancas Oído. La instalación habitual de Windows está en `$env:LOCALAPPDATA\Programs\Oido`.
+## Desde Canciones
+
+1. Abre **Importar partituras** y elige uno o varios PDF, MusicXML (`.xml`, `.musicxml`) o MusicXML comprimidos (`.mxl`). En PDF, recorre las miniaturas y marca **Incluir esta página**. Los números son las posiciones físicas del PDF, no los impresos.
+2. Escribe el título y, si quieres, los créditos o el tempo de estudio. Pulsa **Guardar pieza en el lote**. Puedes volver a usar el mismo archivo para otra pieza. **Convertir lote** procesa las piezas guardadas en orden, en segundo plano. El progreso indica cuántas terminaron y cuál se está convirtiendo; Audiveris no ofrece un porcentaje fiable por pieza. Puedes cerrar el panel, cancelar una pieza o reintentarlo. Si cierras Oído durante una conversión, esta se cancela y el resto de la cola se reanuda al volver a abrirlo.
+3. En **Revisar**, compara el PDF con el resultado, o consulta las notas del compás original de MusicXML. Elige desde qué compás ver y escuchar hasta cuatro compases. Los **avisos** indican qué debes cotejar o qué no se trasladó. Un **error bloqueante** impide instalar: si falta el compás inicial o no se puede elegir automáticamente la parte de piano, indícalos y reintenta. Si Audiveris confundió voces, omitió compases o duplicó figuras, puede ser necesario corregir el reconocimiento en un editor de partituras y volver a importar.
+4. En **Corregir título, tempo, notas o silencios**, puedes editar el compás seleccionado, comprobar los cambios y guardar el borrador para más tarde. La validación estructural no comprueba la fidelidad musical. Marca la confirmación solo después de cotejarlo y pulsa **Añadir a la biblioteca**. Aparece en **Canciones** sin reiniciar.
+
+El servidor de Oído solo escucha en este equipo. Guarda las copias de los originales, el lote, las conversiones y sus informes en `data\imports\gui\`, y las canciones aprobadas en `data\songs\`; ambos directorios quedan fuera de Git. No se envían documentos a Audiveris en Internet: Oído ejecuta la versión instalada en el ordenador.
+
+**Preparación inicial en otro equipo.** Oído usa un Python local (3.10 o posterior). En Windows, prepara `%LOCALAPPDATA%\Oido\import-env`, o indica el ejecutable Python con `OIDO_IMPORT_PYTHON`. Para páginas PDF, instala `pypdf`, `pypdfium2` y `Pillow` en ese entorno y coloca [Audiveris](https://github.com/Audiveris/audiveris/releases) en `PATH` o en `%LOCALAPPDATA%\Oido\tools\Audiveris`. Los MusicXML no requieren Audiveris ni esos paquetes. En la instalación habitual de Windows, el programa se encuentra en `%LOCALAPPDATA%\Programs\Oido`.
+
+## Alternativa de línea de comandos
+
+Los comandos siguientes siguen disponibles para diagnóstico o automatización. Ejecútalos desde la carpeta de instalación de Oído.
 
 ## 1. Preparar un borrador
 
@@ -29,7 +42,7 @@ El comando da la ruta a una carpeta única dentro de `data\imports\`, excluida d
 
 Comprueba el número de compases, notas, alteraciones, manos, duraciones y repeticiones contra el PDF. **«Válido» significa que Oído entiende el JSON, no que Audiveris haya leído bien la partitura.** Si faltan compases o hay notas mal reconocidas, abre el `.omr` en Audiveris o corrige el MusicXML en un editor de partituras y vuelve a ejecutar `draft` con el archivo corregido. Para ajustes puntuales también puedes editar `borrador.json` siguiendo el [formato de canción](../README.md#formato-de-canción-local).
 
-El importador conserva alturas, acordes, silencios, ligaduras de prolongación, hasta dos voces por pentagrama, cambios de clave y armadura, tempos, calderones, arpegios, ciertas digitaciones y adornos simples. Usa las duraciones exactas: si un compás no cuadra o contiene figuras o métricas no soportadas (por ejemplo, `6/8`), no inventa notas ni redondea el compás. Dinámicas, articulaciones, horquillas, pedal, ligaduras de fraseo, repeticiones y otras indicaciones que Oído no puede representar se conservan en el MusicXML y se señalan en el informe; no pasan a la práctica ni a la corrección. En algunos adornos se propone una altura auxiliar a partir de la armadura: coteja alteraciones y forma de ejecución.
+El importador conserva alturas, acordes, silencios, ligaduras de prolongación, hasta dos voces por pentagrama, cambios de clave y armadura, tempos, calderones, arpegios, ciertas digitaciones y adornos simples. Usa las duraciones exactas. Admite `6/8` con dos pulsos de negra con puntillo y convierte las indicaciones de metrónomo compatibles a negras por minuto. Si un compás no cuadra o contiene figuras o métricas no admitidas, no inventa notas ni redondea el compás. Dinámicas, articulaciones, horquillas, pedal, ligaduras de fraseo, repeticiones y otras indicaciones que Oído aún no representa se conservan en el MusicXML cuando están presentes y se señalan en el informe; no pasan a la práctica ni a la corrección. En algunos adornos se propone una altura auxiliar a partir de la armadura: coteja alteraciones y forma de ejecución.
 
 ## 3. Instalar para practicar
 

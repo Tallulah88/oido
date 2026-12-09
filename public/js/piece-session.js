@@ -1,17 +1,19 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
+import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
 import { noteName } from './theory.js';
 import { TEMPO_RANGE } from './performance.js';
 
 const click = (t, accent) => ({ t, notes: [accent ? 88 : 84], dur: 0.08, vel: accent ? 0.5 : 0.4 });
 
 /** One bar of clicks (and optionally the subdivisions, softer) before the piece; `beats` extends it up to a pickup. */
-export function countIn(barBeats, bpm, { subdivide = false, at = 0, beats = barBeats } = {}) {
+export function countIn(barBeats, bpm, { subdivide = false, at = 0, beats = barBeats, pulse = 1 } = {}) {
   const beat = 60 / bpm, events = [];
-  for (let i = 0; i < beats; i++) {
+  for (let i = 0; i < beats; i += pulse) {
     events.push(click(at + i * beat, i % barBeats === 0));
-    if (subdivide && i + 0.5 < beats) events.push({ t: at + (i + 0.5) * beat, notes: [84], dur: 0.05, vel: 0.22 });
+    if (subdivide) for (const step of pulse === 1.5 ? [0.5, 1] : [0.5]) {
+      if (i + step < beats) events.push({ t: at + (i + step) * beat, notes: [84], dur: 0.05, vel: 0.22 });
+    }
   }
   return events;
 }
@@ -58,7 +60,7 @@ export function pieceClicks(c, bpm) {
   const beat = 60 / bpm, out = [];
   const starts = c.barStarts ?? Array.from({ length: c.bars }, (_, b) => b * c.barBeats - (c.pickup ? c.barBeats - c.pickup : 0));
   for (let bar = 0; bar < c.bars; bar++) {
-    for (let j = 0; j < barLen(c, bar); j++) {
+    for (let j = 0; j < barLen(c, bar); j += barPulse(c, bar)) {
       const b = starts[bar] + j;
       if (b < -1e-9 || b > c.totalBeats - 1e-9 || inHold(c, b)) continue;
       out.push({ ...click(heldBeat(c, b) * beat, j === 0), vel: j === 0 ? 0.34 : 0.24 });
@@ -97,7 +99,7 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   const c = q.compiled, beat = 60 / q.bpm;
   if (q.mode === 'study' && !model) return { events: [], endAt: 0, responseAt: 0 };
   const lb = leadBeats(c), offset = lb * beat;
-  const lead = countIn(barLen(c, 0), q.bpm, { subdivide, beats: lb });
+  const lead = countIn(barLen(c, 0), q.bpm, { subdivide, beats: lb, pulse: barPulse(c, 0) });
   const audible = model || !q.visualOnly;
   const along = [];
   if (!model && q.click) along.push(...pieceClicks(c, q.bpm));
@@ -158,7 +160,7 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
   const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, uncertainTempoAtStart,
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
-    firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from],
+    firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from], time: barTime(compiled, from), timeBars: slice(compiled.timeBars),
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
     barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
   const ending = compiled.perf.at(-1)?.freeEnding;
@@ -194,7 +196,15 @@ export function beatLabel(inBar) {
   const frac = Math.round(part * 4);
   return `pulso ${beat + 1}${frac === 2 ? ' y' : frac === 1 ? ' (1.ª semicorchea)' : frac === 3 ? ' (última semicorchea)' : ''}`;
 }
-const where = (c, bar, inBar) => `compás ${barNo(c, bar)}, ${beatLabel(inBar)}`;
+const where = (c, bar, inBar) => {
+  const pulse = barPulse(c, bar);
+  if (pulse === 1) return `compás ${barNo(c, bar)}, ${beatLabel(inBar)}`;
+  const beat = Math.floor((inBar + 1e-9) / pulse), offset = inBar - beat * pulse;
+  const subdivision = Math.round(offset * 2);
+  const detail = offset < 1e-9 ? '' : Math.abs(offset - subdivision / 2) < 0.002
+    ? `, ${subdivision + 1}.ª corchea` : `, ${Math.round(offset * 1000) / 1000} negras desde el pulso`;
+  return `compás ${barNo(c, bar)}, pulso ${beat + 1}${detail}`;
+};
 
 /** Written names of an expected attack (as spelled in the score, so B♭ stays B♭). */
 export function expectedNames(compiled, perfEvent, sys = 'es') {
@@ -265,7 +275,7 @@ export function pieceFeedback(result, q, sys = 'es') {
     : q.timing?.guided && qualitativeTempo(c)
       ? 'El ritmo se compara con la guía elegida, no con una única interpretación de las indicaciones.'
     : played === null ? (result.expressiveGaps ? 'Sin tempo medio medido: pasaje expresivo' : 'tempo sin medir (muy pocos ataques)')
-    : `${played} pulsos/min${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
+    : `${played} ${tempoUnit(c)}${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
   const focusBar = advisory ? (problems.find((p) => p.kind !== 'timing') ?? problems[0])?.bar ?? null
     : result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
   let action, kind;
@@ -283,10 +293,10 @@ export function pieceFeedback(result, q, sys = 'es') {
     kind = 'slower';
     action = result.longFermatas
       ? `${result.longFermatas === 1 ? 'Un calderón superó' : `${result.longFermatas} calderones superaron`} el margen de esta práctica.${result.stops > result.longFermatas ? ' También hubo pausas largas fuera de los calderones.' : ''} No es un juicio sobre tu fraseo.`
-      : `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. Repite a ${Math.max(40, q.bpm - 12)} pulsos/min y sigue adelante aunque falles una nota: la continuidad se entrena así.`;
+      : `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. Repite a ${Math.max(40, q.bpm - 12)} ${tempoUnit(c)} y sigue adelante aunque falles una nota: la continuidad se entrena así.`;
   } else if (!result.tempoOk && played !== null) {
     kind = 'tempo';
-    action = `Escucha otra vez la entrada y cuenta un compás entero antes de empezar; mantén ${q.bpm} pulsos/min.`;
+    action = `Escucha otra vez la entrada y cuenta un compás entero antes de empezar; mantén ${q.bpm} ${tempoUnit(c)}.`;
   } else if (focusBar !== null && (counts.timing ?? 0) + (counts.extra ?? 0) + (q.wildcard ? counts.missed ?? 0 : 0) >= (counts.pitch ?? 0) + (q.wildcard ? 0 : counts.missed ?? 0)) {
     kind = 'bar';
     action = `Repite el compás ${barNo(c, focusBar)} contando la subdivisión en voz alta («1 y 2 y…») y después toda la frase.`;

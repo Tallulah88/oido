@@ -1,7 +1,7 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, keyName, barNo, heldBeat, pacedBeat, writtenBeat, spelled } from './score.js';
+import { pieceSVG, pieceScript, keyName, barNo, heldBeat, pacedBeat, writtenBeat, spelled, tempoUnit } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, songTiming, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
@@ -16,6 +16,7 @@ import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, RATES, normalizeProfile, matchP
 import { parseWav, analyzeIr, irWarnings } from './ir-analysis.js';
 import { ProgressStore } from './store.js';
 import { bindProgressRestore } from './progress-restore.js';
+import { bindScoreImport } from './score-import.js';
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -378,7 +379,7 @@ function songRecord(es, song) {
   const whole = takes.filter((t) => t.ok && t.score.mode === 'tempo' && t.variant.startsWith(`${songHands(song).length === 2 ? 'both' : songHands(song)[0]}|all|`));
   const best = whole.length ? Math.max(...whole.map((t) => t.score.bpm)) : 0;
   return !takes.length ? 'Todavía sin tocar'
-    : `${takes.length} ${takes.length === 1 ? 'intento' : 'intentos'}${best ? ` · entera con ritmo a ${best} pulsos/min${best >= song.bpm ? ' ✓' : ` (recomendado ${song.bpm})`}` : ''}`;
+    : `${takes.length} ${takes.length === 1 ? 'intento' : 'intentos'}${best ? ` · entera con ritmo a ${best} ${tempoUnit(song)}${best >= song.bpm ? ' ✓' : ` (recomendado ${song.bpm})`}` : ''}`;
 }
 function songSetup(es) {
   syncSongLevel();
@@ -392,7 +393,7 @@ function songSetup(es) {
   }).join('');
   const controls = [`<label class="card-option song-pick">Canción <select data-song aria-label="Canción">${groups}</select></label>`,
     select('songMode', 'Modalidad', [['study', 'A mi ritmo (espera cada nota)'], ['tempo', 'Con ritmo']])];
-  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((compiled.tempo.bpm * p) / 100)} pulsos/min${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
+  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((compiled.tempo.bpm * p) / 100)} ${tempoUnit(compiled)}${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
   if (hands.length === 2) controls.push(select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
   if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name]), '', section.id));
   const check = (key, label) => `<label class="card-option check"><input type="checkbox" data-practice-setting="${key}" data-bool ${s[key] ? 'checked' : ''}> ${label}</label>`;
@@ -413,8 +414,17 @@ function songSetup(es) {
   return `<div class="card-setup">${controls.join('')}</div>
     <p class="small muted">${modeHelp}</p>
     <p class="small muted level-detail">${escapeHtml(`${keyName(song.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
-    <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${errors}`;
+    <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${errors}
+    <button type="button" data-score-import>Importar partituras</button>`;
 }
+
+bindScoreImport({ sound, installed: async (id) => {
+  await loadSongLibrary();
+  renderHome();
+  if (!allSongs().some((song) => song.file === `import-${id}.json`)) {
+    throw new Error('La pieza se guardó, pero Oído no pudo cargarla. Consulta los avisos de la biblioteca.');
+  }
+} });
 
 /** Setup controls that belong to one exercise: level (with evidence marks), mode and tempo, right where you choose. */
 function cardSetup(ex, es, sys) {
@@ -1095,7 +1105,7 @@ const trainer = {
     q.mainSpec = { compiled: c, mode: q.mode, bpm: q.bpm, wildcard: !!q.wildcard, visualOnly: !!q.visualOnly, scored: true,
       purpose: q.apply ? 'both' : 'piece', hideScore: !!q.wildcard && !q.visualOnly,
       ...(q.song ? { song: true, click: !!q.click, accomp: q.accomp ?? null, guide: q.mode === 'study' && S().songGuide } : {}) };
-    const time = `${c.barBeats}/${c.time?.[1] ?? 4}`;
+    const time = (c.time ?? [c.barBeats, 4]).join('/');
     q.context = q.song ? ex.contextText(q) : [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
       q.apply ? '' : q.mode === 'study' ? 'tempo libre' : `${q.bpm} pulsos/min`, q.delayed ? 'comprobación diferida' : ''].filter(Boolean).join(' · ');
     if (q.apply) return this.applyStep(0, tok);
