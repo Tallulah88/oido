@@ -380,6 +380,50 @@ def test_duration_repair(page, data):
     assert source.read_text(encoding='utf-8') == xml
 
 
+def test_overlap_repair(page, screenshots=None):
+    chord = note('E4', 8, 'half').replace('<note>', '<note><chord/>')
+    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 4, "quarter")}'
+           f'<backup><duration>4</duration></backup>{note("D4", 8, "half")}{chord}</measure></part></score-partwise>')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(
+        {'name': 'solapamiento.musicxml', 'mimeType': 'application/xml', 'buffer': xml.encode()})
+    page.locator('[data-import-source]').select_option(label='solapamiento.musicxml')
+    page.get_by_label('Título', exact=True).fill('Control de voces solapadas')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    page.get_by_role('button', name='Convertir lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de voces solapadas')
+    row.get_by_role('button', name='Ver error').click()
+    fragment = page.locator('.import-fragment')
+    fragment.locator('[data-fragment-note="2"]').click()
+    restore = page.get_by_role('button', name='Recuperar el acorde en esta voz')
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+        restore.scroll_into_view_if_needed()
+        page.screenshot(path=screenshots / 'oido-recuperar-acorde.png', animations='disabled')
+    restore.click()
+    editor = page.locator('[data-correction]')
+    choice = editor.get_by_label('Figura', exact=True)
+    expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
+    fragment.locator('[data-fragment-note="0"]').click()
+    expect(page.locator('[data-restore-figure]')).to_have_count(0)
+    expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
+    editor.get_by_role('button', name='Deshacer', exact=True).click()
+    expect(choice).to_be_disabled()
+    editor.get_by_role('button', name='Rehacer', exact=True).click()
+    expect(page.locator('[data-repair-draft-status]')).to_have_text('Borrador guardado. Aún no está aplicado.')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    page.get_by_role('button', name='Corregir compás 1', exact=True).click()
+    expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
+    page.locator('[data-repair-confirm]').check()
+    page.get_by_role('button', name='Guardar corrección del compás').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score] [data-notes="62 64"]')).to_have_count(1)
+    print('Overlap correction: 2 actions to recover the written chord, then confirmation and revalidation')
+
+
 def test_contrast_retry(page, url, pdf):
     page.get_by_role('button', name='Volver al lote').click()
     page.locator('[data-import-files]').set_input_files(str(pdf))
@@ -803,7 +847,7 @@ def run_valid_source_workflow(url, work, headed):
         expect(highlight).to_be_visible()
 
 
-def run_rhythm_workflow(url, data, headed):
+def run_rhythm_workflow(url, data, headed, screenshots=None):
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
         page = browser.new_page(viewport={'width': 400, 'height': 850}, permissions=['midi', 'midi-sysex'])
@@ -813,6 +857,7 @@ def run_rhythm_workflow(url, data, headed):
         page.wait_for_function('() => window.oido?.sound.samples?.ready')
         page.get_by_role('button', name='Importar partituras').click()
         test_duration_repair(page, data)
+        test_overlap_repair(page, screenshots)
         assert not errors, errors
 
 
@@ -860,7 +905,7 @@ if __name__ == '__main__':
             elif args.repair_pitch:
                 run_pitch_workflow(url, args.pdf, args.screenshots, args.headed)
             elif args.repair_rhythm:
-                run_rhythm_workflow(url, work / 'data', args.headed)
+                run_rhythm_workflow(url, work / 'data', args.headed, args.screenshots)
             elif args.valid_source:
                 run_valid_source_workflow(url, work, args.headed)
                 print('VALID SOURCE E2E OK: Edge, localized figure, edited voice and intact neighboring measure')

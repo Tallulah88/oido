@@ -253,9 +253,35 @@ export function mountCorrection(root, fields, commit, reportError) {
     refresh(index);
     selected.focus();
   }
+  function appendPosition(staff, onset, token, limit) {
+    if (!fields[staff] || !Number.isFinite(onset) || !Number.isFinite(limit) || !figure.test(token)) return null;
+    const list = tokens(fields[staff].input.value);
+    let length = 0, next, count = 0;
+    try {
+      next = parseToken(token);
+      for (const item of list) {
+        if (/^\{(?:treble|bass)\}$/.test(item)) continue;
+        length += parseToken(item).dur;
+        count++;
+      }
+    } catch { return null; }
+    return Math.abs(length - onset) < 1e-8 && length + next.dur <= limit + 1e-8 ? { list, count } : null;
+  }
   return {
     reset() { past.length = 0; future.length = 0; refresh(0); },
     select,
+    canAppendAt(staff, onset, token, limit) {
+      return Boolean(appendPosition(staff, onset, token, limit));
+    },
+    appendAt(staff, onset, token, limit) {
+      const at = appendPosition(staff, onset, token, limit);
+      if (!at) return false;
+      record();
+      fields[staff].input.value = [...at.list, token].join(' ');
+      select(staff, at.count);
+      commit();
+      return true;
+    },
     selectAt(staff, onset, matches) {
       if (!fields[staff] || !Number.isFinite(onset)) return false;
       let beat = 0, index = 0;

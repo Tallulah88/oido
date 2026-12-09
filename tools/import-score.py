@@ -613,7 +613,7 @@ def convert(root, args, report):
             cursor, end = F(0), F(0)
             streams, last, grace, clef_marks = defaultdict(list), {}, {}, defaultdict(dict)
             boxes = source_boxes[i] if i < len(source_boxes) else {}
-            note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes else {}
+            note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes or review_source else {}
             for el in measure:
                 if el.tag == 'attributes':
                     divisions = int(el.findtext('divisions', str(divisions)))
@@ -765,14 +765,14 @@ def convert(root, args, report):
                     else:
                         event = {'start': cursor, 'duration': duration, 'token': token, 'rest': rest, 'notes': [],
                                  'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {}}
-                        if boxes and str(note_ordinals[el]) in boxes:
-                            event['source_note'] = note_ordinals[el]
+                        if note_ordinals:
+                            event['source_notes'] = []
                         streams[track].append(event)
                         last[track] = event
                         cursor += duration
                         end = max(end, cursor)
-                    if chord:
-                        event.pop('source_note', None)
+                    if note_ordinals:
+                        event['source_notes'].append(note_ordinals[el])
                     if not rest:
                         name = pitch(el)
                         tie = {x.get('type') for x in el.findall('tie') + el.findall('notations/tied')}
@@ -921,8 +921,18 @@ def convert(root, args, report):
                 part_id = parts[0].get('id', '')
                 repair = repairs.pop(str(i), None)
                 if not repair:
+                    candidates = {}
+                    for events in streams.values():
+                        for event in events:
+                            if not event['token'] or not event.get('source_notes'):
+                                continue
+                            token = render_voice([{**event, 'start': F(0)}], event['duration'], {}, lambda *_: None)
+                            for ordinal in event['source_notes']:
+                                if ordinal < len(info['notes']):
+                                    candidates[str(ordinal)] = token
                     report['repair'] = {'index': i, 'part': part_id, 'label': label, 'beats': float(length),
-                                        'voices': recognized, **({'overlap': True} if overlapping else {})}
+                                        'voices': recognized, 'figures': candidates,
+                                        **({'overlap': True} if overlapping else {})}
                     raise ImportError(reason)
                 if (repair['part'], repair['label'], repair['beats'], set(repair['voices'])) != (
                         part_id, label, float(length), set(recognized)):
@@ -965,9 +975,11 @@ def convert(root, args, report):
                     trace = [] if boxes and not replacement else None
                     bars[staff, j] = (' '.join([*directives.values(), replacement]) if replacement
                                       else render_voice(streams[staff, voice], length, directives, warn, trace))
-                    if trace and any(event is not None for event in trace):
-                        voice_key = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
-                        info.setdefault('figure_sources', {})[voice_key] = trace
+                    if trace:
+                        trace = [ordinal if str(ordinal) in boxes else None for ordinal in trace]
+                        if any(ordinal is not None for ordinal in trace):
+                            voice_key = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
+                            info.setdefault('figure_sources', {})[voice_key] = trace
             if not streams:
                 warn('Compás sin notas ni silencios reconocidos.')
             score.append((bars, length))
@@ -1073,11 +1085,13 @@ def render_voice(events, length, directives, warn, trace=None):
         dur = event['duration']
         token = event['token']
         notes = event['notes']
+        ordinals = event.get('source_notes', [])
+        source = ordinals[0] if len(ordinals) == 1 else None
         if event['rest'] and not token:
             rests = rest_tokens(dur)
             if event['fermata']:
                 rests[-1] += '^'
-            figures(rests, event.get('source_note'))
+            figures(rests, source)
         else:
             suffix = '^' if event['fermata'] else ''
             if not event['rest']:
@@ -1102,7 +1116,7 @@ def render_voice(events, length, directives, warn, trace=None):
                 else:
                     warn('Articulación parcial o combinada en un acorde; coteja el MusicXML.')
             figures([('r' if event['rest'] else notes[0] if len(notes) == 1 else '[' + ' '.join(notes) + ']') + token + suffix],
-                    event.get('source_note'))
+                    source)
         pos += dur
     fill(length)
     return ' '.join(out)

@@ -773,6 +773,20 @@ export function bindScoreImport({ sound, midi, installed }) {
             selectMark(event);
             return;
           }
+          const token = repair.figures?.[event];
+          if (token && repairEditor.canAppendAt(voice, note.onset, token, repair.beats)) {
+            editor.innerHTML = `<p class="small muted">Esta figura aún no está en la voz corregida.</p>
+              <button type="button" data-restore-figure>Recuperar ${token.startsWith('[') ? 'el acorde' : note.rest ? 'el silencio' : 'la nota'} en esta voz</button>`;
+            editor.querySelector('[data-restore-figure]').onclick = () => {
+              if (!repairEditor.appendAt(voice, note.onset, token, repair.beats)) {
+                message('La voz ha cambiado y la figura ya no encaja en su posición original.');
+                return;
+              }
+              editor.replaceChildren();
+            };
+            selectMark(event);
+            return;
+          }
           if (note.rest) {
             message('No hay una figura equivalente en esa voz del borrador. Selecciona la figura desde los controles del compás.');
             return;
@@ -786,7 +800,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         const editRests = index === repair?.index;
         editor.replaceChildren();
         fragment.innerHTML = notes.length ? `<p class="small muted">${editRests ?
-          'Selecciona una figura para buscarla en el editor del compás.' : 'Selecciona una nota para corregir su altura.'}</p>
+          'Selecciona una figura para editarla o recuperarla en su voz.' : 'Selecciona una nota para corregir su altura.'}</p>
           ${draftStaff(notes, new Set(issues.filter((issue) => issue.index === index).map((issue) => issue.event)), editRests)}
           <div class="import-fragment" aria-label="Figuras detectadas">${notes.map((note, i) => {
             const marked = issues.some((issue) => issue.index === index && issue.event === i);
