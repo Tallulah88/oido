@@ -73,7 +73,7 @@ En las piezas, el **estudio** prepara y la **lectura a tempo** acredita: un nive
 - `chords` es opcional: un segmento por compás, `%` para uno vacío y `Sím@pulso` para colocar un cambio dentro del compás. `sections` usa los números de compás impresos; si no hay, se proponen frases de 4 u 8 compases.
 - Las alturas son las que suenan: si la partitura lleva `8va`, escríbelas una octava más arriba.
 - En Canciones, **A mi ritmo → Mostrar notas y teclas** muestra los nombres en toda la partitura y marca las teclas exactas del siguiente ataque. Una nota ligada conserva su nombre, pero no pide repetir la tecla.
-- **Escuchar modelo** sigue la partitura e ilumina las teclas mientras se tocan, incluidas las notas sostenidas y los arpegios.
+- **Escuchar modelo** sigue la partitura e ilumina las teclas mientras se tocan. Una marca breve señala cada pulsación, incluso si la tecla ya estaba iluminada; una ligadura se mantiene sin volver a marcarse.
 - Añade `!` al final del acorde para una línea de arpegio sin flecha, `!up` para una flecha ascendente o `!down` para una descendente (por ejemplo, `[C3 E3 G3]h.!down`). **Escuchar modelo** muestra cómo puede sonar; la corrección no exige la dirección. En **A mi ritmo** puedes tocar el acorde junto o nota a nota.
 - Más duraciones: `t` es fusa; añadir `3` crea un tresillo (`C5e3 D5e3 E5e3` ocupa una negra). En un acorde, `~` puede ir en una sola nota: `[D5~ F#5]h.`.
 - Indicaciones entre notas (solo cambian el dibujo, nunca la altura): `{treble}` / `{bass}` cambian la clave del pentagrama desde ese punto, y `{8va}`, `{8vb}`, `{loco}` abren o cierran una línea de octava. `rhClef` / `lhClef` (`"treble"` o `"bass"`) fijan la clave inicial de cada mano.

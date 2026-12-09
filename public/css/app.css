@@ -146,6 +146,8 @@ svg.kb { width: 100%; height: 100%; }
 .key:focus-visible rect { stroke: var(--target); stroke-width: 3; }
 .key.white.down rect { fill: #ffd9a8; } .key.black.down rect { fill: #a86a2c; }
 .key.model rect { fill: var(--target); }
+.key .model-attack { opacity: 0; fill: none; stroke: #0b0d12; stroke-width: 3; stroke-linecap: round; pointer-events: none; }
+[data-theme="light"] .key .model-attack { stroke: var(--on-strong); }
 .key.ok rect { fill: var(--ok) !important; } .key.bad rect { fill: var(--bad) !important; } .key.target rect { fill: var(--target) !important; }
 .key.ok .lbl, .key.bad .lbl, .key.target .lbl { fill: var(--on-strong); }
 .overlay { position: absolute; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; z-index: 10; backdrop-filter: blur(3px); }

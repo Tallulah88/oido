@@ -34,6 +34,11 @@ export class Keyboard {
       r.setAttribute('width', black ? BLACK_W : WHITE_W - 1); r.setAttribute('height', black ? BLACK_H : WHITE_H);
       r.setAttribute('rx', black ? 2 : 3);
       g.appendChild(r);
+      const attack = document.createElementNS(NS, 'path');
+      const front = (black ? BLACK_H : WHITE_H) - 4;
+      attack.setAttribute('d', `M${x + 4} ${front}H${x + (black ? BLACK_W : WHITE_W - 1) - 4}`);
+      attack.setAttribute('class', 'model-attack');
+      g.appendChild(attack);
       if (!black && n % 12 === 0) {
         const t = document.createElementNS(NS, 'text');
         t.setAttribute('x', x + (WHITE_W - 1) / 2); t.setAttribute('y', WHITE_H - 8);
@@ -81,6 +86,21 @@ export class Keyboard {
   down(n) { this.keys.get(n)?.classList.add('down'); }
   up(n) { this.keys.get(n)?.classList.remove('down'); }
   model(n, sounding) { this.keys.get(n)?.classList.toggle('model', sounding); }
+
+  modelAttack(n, reducedMotion) {
+    const marker = this.keys.get(n)?.querySelector('.model-attack');
+    if (!marker) return;
+    for (const pulse of marker.getAnimations()) pulse.cancel();
+    const frames = reducedMotion ? [{ opacity: 1 }, { opacity: 1 }]
+      : [{ opacity: 1 }, { opacity: 1, offset: 0.45 }, { opacity: 0 }];
+    marker.animate(frames, 150);
+  }
+
+  clearModelAttacks() {
+    for (const marker of this.el.querySelectorAll('.model-attack')) {
+      for (const pulse of marker.getAnimations()) pulse.cancel();
+    }
+  }
 
   /** cls: 'ok' | 'bad' | 'target' | 'hint' */
   mark(n, cls, label = '') {

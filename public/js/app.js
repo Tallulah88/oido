@@ -1411,6 +1411,7 @@ const trainer = {
     this.demonstration = null;
     cancelAnimationFrame(demo.frame);
     for (const midi of demo.sounding) kb.model(midi, false);
+    kb.clearModelAttacks();
     if (this.take === demo.take && this.q === demo.question) this.renderPiece();
   },
 
@@ -1425,15 +1426,19 @@ const trainer = {
     for (const node of box.querySelectorAll('[data-ev]')) attacks[+node.dataset.ev].push(node);
     const demo = this.demonstration = { take: this.take, question: this.q, sounding: new Set(), frame: 0 };
     const active = new Set();
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let bar = -1, attack = -1, shown = -1, next = 0;
     const tick = () => {
       if (this.demonstration !== demo || this.token !== tok || this.phase !== 'playing') return;
       const t = elapsed();
       const previousBar = bar;
       while (bar + 1 < barTimes.length && barTimes[bar + 1] <= t) bar++;
+      const struck = new Set();
       while (next < notes.length && notes[next].t <= t) {
         const event = notes[next++];
         if (event.attack !== undefined) attack = Math.max(attack, event.attack);
+        // Do not replay old strikes when a suspended animation frame catches up.
+        if (t - event.t < 0.15) for (const midi of event.notes) struck.add(midi);
         active.add(event);
       }
       const sounding = new Set();
@@ -1443,6 +1448,7 @@ const trainer = {
       }
       for (const midi of demo.sounding) if (!sounding.has(midi)) kb.model(midi, false);
       for (const midi of sounding) if (!demo.sounding.has(midi)) kb.model(midi, true);
+      for (const midi of struck) kb.modelAttack(midi, reducedMotion.matches);
       demo.sounding = sounding;
       if (bar !== previousBar) {
         bars[previousBar]?.classList.remove('bar-current');

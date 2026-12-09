@@ -40,7 +40,7 @@ DIRECTION = {'title': 'Dirección sin metrónomo', 'level': 1, 'bpm': 240, 'rh':
              'tempoDirections': [{'bar': 1, 'kind': 'moltoRubato'}, {'bar': 2, 'kind': 'aTempo'}]}
 ENDING = {'title': 'Cierre flexible de prueba', 'level': 1, 'bpm': 120, 'rh': 'C5w^', 'lh': '[C3 E3 G3]w^', 'freeEnding': True}
 GUIDE = {'title': 'Ayuda de notas de prueba', 'level': 1, 'bpm': 120,
-         'rh': 'C#4h~ C#4h', 'lh': '[F2 Ab2 C3]h!down G2h'}
+         'rh': 'C#4h~ C#4h', 'lh': '[F2 Ab2 C3]h!down G2q [G2 C#4]q'}
 
 
 def song_ids(page):
@@ -314,7 +314,7 @@ def run(url, headed=False):
             return sorted(page.locator('#kb .key.target').evaluate_all('els => els.map(e => +e.dataset.note)'))
         assert targets() == [41, 44, 48, 61]
         assert page.locator('#p-score .ev-cursor .guide-label:visible').count() == 2
-        assert page.locator('#p-score .score-event:not(.ev-cursor) .guide-label:visible').count() == 2
+        assert page.locator('#p-score .score-event:not(.ev-cursor) .guide-label:visible').count() == 3
         assert page.locator('#p-score .arpeggio[data-direction=down]').count() == 1
         page.keyboard.press('Space')
         page.wait_for_function('() => oido.trainer.demonstration && !document.querySelector("#kb .key.model")')
@@ -324,14 +324,22 @@ def run(url, headed=False):
         assert not page.locator('#kb .key.model[data-note="88"], #kb .key.model[data-note="84"]').count()
         page.wait_for_selector('#kb .key.model[data-note="43"]')
         assert page.locator('#kb .key.model[data-note="61"]').count() == 1, 'the tied key stays lit'
+        sharp = page.locator('#kb .key[data-note="61"] .model-attack')
+        assert sharp.evaluate('el => el.getAnimations().length') == 0, 'the tie is not a second strike'
+        page.wait_for_function('''() => {
+            const key = document.querySelector('#kb .key.model[data-note="61"]');
+            return key && +getComputedStyle(key.querySelector('.model-attack')).opacity > 0.5;
+        }''')
         wait_phase(page, 'answering')
         assert page.locator('#kb .key.model').count() == 0
         assert targets() == [41, 44, 48, 61]
         page.keyboard.press('Space')
         page.wait_for_selector('#kb .key.model[data-note="61"]')
+        assert sharp.evaluate('el => el.getAnimations().length') == 1
         page.keyboard.press('p')
         wait_phase(page, 'paused')
         assert page.locator('#kb .key.model').count() == 0
+        assert sharp.evaluate('el => el.getAnimations().length') == 0
         page.keyboard.press('p')
         wait_phase(page, 'answering')
         assert targets() == [41, 44, 48, 61]
@@ -349,6 +357,8 @@ def run(url, headed=False):
             press(page, [midi])
         assert targets() == [43], 'the tied C sharp is not a new target'
         press(page, [43])
+        assert targets() == [43, 61], 'only the independent attack asks for C sharp again'
+        press(page, [43, 61])
         report(page)
         assert targets() == []
         home(page)
