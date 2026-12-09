@@ -137,6 +137,7 @@ def run(url, pdf, weak_pdf, data, headed):
         test_contrast_retry(page, weak_pdf)
         test_compound_meter_retry(page, data)
         test_confirm_partial_bar(page, data)
+        test_simple_repeat(page, data)
         browser.close()
     assert not errors, errors
 
@@ -338,6 +339,42 @@ def test_confirm_partial_bar(page, data):
     selected = page.locator('[data-review-bar]').select_option(label='2')
     assert selected == ['1'], selected
     expect(page.locator('[data-voice="rh"]')).to_have_value('D4h.')
+
+
+def test_simple_repeat(page, data):
+    source = data / 'repeticion.musicxml'
+    source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
+                      '<direction><sound tempo="160"/></direction>'
+                      '<barline location="left"><repeat direction="forward"/></barline>'
+                      f'{note("C4", 8, "half")}</measure><measure number="2">{note("D4", 8, "half")}'
+                      '<barline location="right"><repeat direction="backward"/></barline></measure>'
+                      f'<measure number="3">{note("E4", 8, "half")}</measure></part></score-partwise>', encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(str(source))
+    page.locator('[data-import-source]').select_option(label=source.name)
+    page.get_by_label('Título', exact=True).fill('Repetición de prueba')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Repetición de prueba')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score] .repeat-start')).to_be_visible()
+    expect(page.locator('[data-review-score] .repeat-end')).to_be_visible()
+    page.get_by_label('He cotejado esta versión', exact=False).check()
+    page.get_by_role('button', name='Añadir a la biblioteca').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Añadida a la biblioteca')
+    page.get_by_role('button', name='Cerrar', exact=True).click()
+    page.locator('[data-song]').select_option(label='Repetición de prueba · biblioteca')
+    start(page)
+    expect(page.locator('#p-prompt')).to_contain_text('Una pasada por compás')
+    page.locator('#btn-repeat').click()
+    for bar in (0, 1, 0, 1, 2):
+        page.wait_for_function('bar => { const score = document.querySelector("#p-score"); '
+                               'return score.querySelector(`.bar-current[data-score-bar="${bar}"]`) && '
+                               'score.querySelector(`.ev-cursor[data-ev="${bar}"]`); }', arg=bar)
+    page.wait_for_function('() => oido.trainer.phase === "answering"')
+    for i, midi in enumerate((60, 62, 64)):
+        press(page, [midi])
+        page.wait_for_function('i => oido.trainer.take?.follower?.i === i', arg=i + 1)
 
 
 if __name__ == '__main__':

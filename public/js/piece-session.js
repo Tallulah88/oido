@@ -107,7 +107,7 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   if (q.accomp) along.push(...pieceScript(q.accomp, q.bpm, { velocity: model ? 0.6 : 0.5 }));
   const clock = model && q.song ? listeningClock(c, beat) : (t) => t;
   const shift = ({ t, dur, ...event }) => ({ ...event, t: offset + clock(t), dur: clock(t + dur) - clock(t) });
-  const end = offset + clock(heldBeat(c, c.totalBeats) * beat);
+  let end = offset + clock(heldBeat(c, c.totalBeats) * beat);
   const shifted = along.map(shift);
   if (!audible) {
     const responseAt = Math.min(lead.at(-1).t + 0.12, offset - beat * 0.08);
@@ -115,11 +115,39 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
       entryAt: offset, scoreEndAt: end };
   }
   const trackScore = model && q.song;
-  const notes = pieceScript(c, q.bpm, { rollArpeggios: trackScore, trackScore }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
-  const demonstration = trackScore ? {
-    notes,
-    barTimes: c.barStarts.map((beatAt) => offset + clock(heldBeat(c, Math.max(0, beatAt)) * beat)),
-  } : null;
+  let notes = pieceScript(c, q.bpm, { rollArpeggios: trackScore, trackScore }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
+  let demonstration = null;
+  if (trackScore) {
+    const written = c.barStarts.map((beatAt) => offset + clock(heldBeat(c, Math.max(0, beatAt)) * beat));
+    const barTimes = [], barOrder = [];
+    if (c.repeats?.length) {
+      const original = notes, writtenEnd = end;
+      notes = [];
+      end = offset;
+      const append = (from, until) => {
+        if (from === until) return;
+        const start = written[from], stop = written[until] ?? writtenEnd;
+        for (let bar = from; bar < until; bar++) {
+          barOrder.push(bar);
+          barTimes.push(end + (written[bar] - start));
+        }
+        for (const e of original) if (e.t >= start && e.t < stop) {
+          notes.push({ ...e, t: end + (e.t - start), dur: Math.min(e.dur, stop - e.t) });
+        }
+        end += stop - start;
+      };
+      let from = 0;
+      for (const repeat of c.repeats) {
+        // Keep the last pass continuous with the music that follows, including outgoing ties.
+        for (let pass = 1; pass < repeat.times; pass++) {
+          append(from, repeat.to + 1);
+          from = repeat.from;
+        }
+      }
+      append(from, c.bars);
+    }
+    demonstration = { notes, barTimes: barTimes.length ? barTimes : written, barOrder };
+  }
   return { events: [...lead, ...notes.map(({ attack, ...event }) => event), ...shifted], endAt: end, responseAt: end, demonstration };
 }
 
@@ -167,11 +195,13 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   const wedgePlayback = Object.fromEntries(['left', 'right'].map((hand) => [hand, (compiled.wedgePlayback?.[hand] ?? [])
     .filter((m) => m.from < base + totalBeats && m.to > base).map((m) => ({ ...m, from: m.from - base, to: m.to - base }))]));
   const partialBars = compiled.partialBars?.filter(inRange).map((m) => ({ ...m, bar: m.bar - from }));
+  const repeats = compiled.repeats?.filter((m) => m.from >= from && m.to <= to)
+    .map((m) => ({ ...m, from: m.from - from, to: m.to - from }));
   const initialDynamics = Object.fromEntries(['left', 'right'].map((hand) => [hand, dynamicAt(compiled, hand, base - 1e-6)]));
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
-  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, partialBars, initialDynamics, uncertainTempoAtStart,
+  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, partialBars, repeats, initialDynamics, uncertainTempoAtStart,
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from], time: barTime(compiled, from), timeBars: slice(compiled.timeBars),
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),

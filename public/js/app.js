@@ -1217,10 +1217,11 @@ const trainer = {
     this.followClock(take);
     this.showFreeEnding(take.follower?.current);
     this.showSongKeys();
-    this.setPrompt(take.prompt ?? (take.mode === 'study' ? 'A tu ritmo: toca cada nota cuando la tengas clara · Enter termina'
+    const prompt = take.prompt ?? (take.mode === 'study' ? 'A tu ritmo: toca cada nota cuando la tengas clara · Enter termina'
       : take.timing?.manualFinish ? `Al acabar, pulsa Enter${S().pedalControls ? ' o mantén el pedal central' : ''}`
         : take.song ? 'Toca a tempo sin detenerte · Enter termina la toma'
-        : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar'));
+        : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar');
+    this.setPrompt(take.compiled.repeats?.length ? `${prompt} · Una pasada por compás` : prompt);
     if (document.hidden) this.pause('La ventana dejó de estar visible.');
   },
 
@@ -1426,7 +1427,7 @@ const trainer = {
   },
 
   demonstrate(compiled, script, elapsed, take, tok) {
-    const box = $('#p-score'), { notes, barTimes } = script;
+    const box = $('#p-score'), { notes, barTimes, barOrder } = script;
     kb.clearMarks();
     this.fitSongKeyboard(notes.flatMap((e) => e.notes));
     box.innerHTML = this.scoreMarkup(compiled, take, { trackBars: true });
@@ -1437,16 +1438,19 @@ const trainer = {
     const demo = this.demonstration = { take: this.take, question: this.q, sounding: new Set(), frame: 0 };
     const active = new Set();
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    let bar = -1, attack = -1, shown = -1, next = 0;
+    let visit = -1, bar = -1, attack = -1, shown = -1, next = 0;
     const tick = () => {
       if (this.demonstration !== demo || this.token !== tok || this.phase !== 'playing') return;
       const t = elapsed();
       const previousBar = bar;
-      while (bar + 1 < barTimes.length && barTimes[bar + 1] <= t) bar++;
+      const previousVisit = visit;
+      while (visit + 1 < barTimes.length && barTimes[visit + 1] <= t) visit++;
+      bar = barOrder[visit] ?? visit;
+      if (visit !== previousVisit) attack = -1;
       const struck = new Set();
       while (next < notes.length && notes[next].t <= t) {
         const event = notes[next++];
-        if (event.attack !== undefined) attack = Math.max(attack, event.attack);
+        if (compiled.perf[event.attack]?.bar === bar && event.t >= barTimes[visit]) attack = Math.max(attack, event.attack);
         // Do not replay old strikes when a suspended animation frame catches up.
         if (t - event.t < 0.15) for (const midi of event.notes) struck.add(midi);
         active.add(event);

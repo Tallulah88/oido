@@ -257,6 +257,54 @@ def measure_pages(measures, pages):
             for i in range(start, stop)}
 
 
+def simple_repeats(measures, tied_entries, report, first):
+    """Translate only an unambiguous, non-nested written repeat sequence."""
+    start, cursor = None, 0
+    repeats, problems, controls = [], [], []
+
+    def issue(i, message, element=None):
+        warning = {'measure': measures[i].get('number', str(i + 1)), 'message': message}
+        if element is not None:
+            warning['musicxml'] = ET.tostring(element, encoding='unicode').strip()
+        problems.append(warning)
+
+    for i, measure in enumerate(measures):
+        controls.extend((i, mark) for mark in measure.findall('sound') + measure.findall('direction/sound')
+                        if set(mark.attrib) & {'dacapo', 'dalsegno', 'segno', 'fine', 'tocoda', 'coda', 'forward-repeat', 'time-only'})
+        controls.extend((i, mark) for tag in ('segno', 'coda') for mark in measure.findall(f'direction/direction-type/{tag}'))
+        for side in ('left', 'middle', 'right'):
+            for line in (b for b in measure.findall('barline') if b.get('location', 'right') == side):
+                for repeat in line.findall('repeat'):
+                    direction, times = repeat.get('direction'), repeat.get('times', '2')
+                    if direction == 'forward' and side == 'left' and start is None and set(repeat.attrib) == {'direction'}:
+                        start = i
+                    elif (direction == 'backward' and side == 'right' and times in ('2', '3', '4') and
+                          not set(repeat.attrib) - {'direction', 'times'}):
+                        begin = cursor if start is None else start
+                        if not cursor <= begin <= i or begin in tied_entries:
+                            issue(i, 'Repetición con inicio ambiguo o con una ligadura entrante; coteja el recorrido.', repeat)
+                        else:
+                            repeats.append({'from': begin + first, 'to': i + first, 'times': int(times),
+                                            'explicitStart': start is not None})
+                        cursor, start = i + 1, None
+                    else:
+                        issue(i, 'Barra de repetición no interpretada: posición, anidamiento o número de pasadas no admitido.', repeat)
+        for ending in measure.findall('barline/ending'):
+            issue(i, 'Casilla de repetición no interpretada; coteja las distintas pasadas con el original.', ending)
+        if any(b.get('location', 'right') not in ('left', 'middle', 'right') for b in measure.findall('barline[repeat]')):
+            issue(i, 'Barra de repetición en una posición no válida.')
+    if start is not None:
+        issue(start, 'Barra de inicio de repetición sin un cierre reconocido.')
+    if repeats and controls:
+        issue(controls[0][0], 'Hay saltos de navegación además de barras de repetición; el recorrido no se puede confirmar.', controls[0][1])
+    if problems:
+        report['warnings'].extend(problems)
+        if repeats:
+            report['warnings'].append({'message': 'No se trasladaron las barras de repetición para evitar un recorrido incompleto.'})
+        return []
+    return repeats
+
+
 def convert(root, args, report):
     parts = root.findall('part')
     if args.part:
@@ -279,6 +327,7 @@ def convert(root, args, report):
     max_voices = defaultdict(int)
     changes = []
     ties = {}
+    tied_entries = set()
     open_slurs, slurs, voice_layers, repaired_bars = {}, [], {}, set()
     open_wedges, wedges = {}, []
 
@@ -286,6 +335,8 @@ def convert(root, args, report):
     repairs = dict(getattr(args, 'repairs', {}) or {})
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     for i, measure in enumerate(measures):
+        if any(ties.values()):
+            tied_entries.add(i)
         label = measure.get('number', str(i + 1))
         info = {'source': label, 'oido': None}
         if i in mapped_pages:
@@ -541,8 +592,6 @@ def convert(root, args, report):
                     for item in el.findall('notations/technical/*'):
                         if item.tag != 'fingering':
                             warn(f'Notación técnica no trasladada: {item.tag}.', item)
-                elif el.tag == 'barline' and (el.find('repeat') is not None or el.find('ending') is not None):
-                    warn('Repetición o casilla no desplegada; revisa si debe repetirse este tramo.', el)
                 elif el.tag in ('harmony', 'sound', 'figured-bass'):
                     warn(f'Elemento no trasladado: {el.tag}.', el)
             if pending_notes := [n for notes in grace.values() for n in notes]:
@@ -652,6 +701,9 @@ def convert(root, args, report):
             song[name] = ' | '.join(bars[staff, j] if (staff, j) in bars else ' '.join(rest_tokens(length))
                                     for bars, length in score)
     first = 0 if pick else 1
+    if repeats := simple_repeats(measures, tied_entries, report, first):
+        song['repeats'] = repeats
+        report['warnings'].append({'message': 'Coteja las pasadas del modelo con el original. La práctica recorre los compases escritos una sola vez.'})
     initial = tempi.pop((0, F(0)), None)
     song['bpm'] = args.tempo or initial or 80
     if initial is None and args.tempo is None:

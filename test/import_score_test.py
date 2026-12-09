@@ -49,6 +49,21 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(FIXTURE.encode()), args, report)
+        self.assertEqual(song['repeats'], [{'from': 1, 'to': 2, 'times': 2, 'explicitStart': False}])
+        self.assertEqual(song['rh'].count('|'), 1)
+        self.assertEqual(song['lh'].count('|'), 1)
+        for mark in ('<ending number="1" type="stop"/>', '<repeat direction="backward" times="2" after-jump="yes"/>'):
+            with self.subTest(mark=mark):
+                xml = FIXTURE.replace('<repeat direction="backward"/>', '<repeat direction="backward"/>' + mark)
+                report = {'measures': [], 'warnings': []}
+                song = importer.convert(importer.xml_root(xml.encode()), args, report)
+                self.assertNotIn('repeats', song)
+                self.assertTrue(any(w.get('measure') == '11' and 'no interpretada' in w['message'] for w in report['warnings']))
+
     def test_short_internal_bar_requires_a_marker_or_explicit_confirmation(self):
         header = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
         xml = (f'<score-partwise><part id="P1"><measure number="1">{header}{note("C4", 16, "whole")}</measure>'
@@ -199,7 +214,8 @@ class ImportScoreTests(unittest.TestCase):
             self.assertEqual(review['measures'], [{'source': '10', 'oido': 1}, {'source': '11', 'oido': 2}])
             self.assertFalse(any('<pp' in w.get('musicxml', '') for w in review['warnings']))
             self.assertFalse(any('<slur' in w.get('musicxml', '') for w in review['warnings']))
-            self.assertTrue(any('<repeat' in w.get('musicxml', '') for w in review['warnings']))
+            self.assertEqual(song['repeats'], [{'from': 1, 'to': 2, 'times': 2, 'explicitStart': False}])
+            self.assertTrue(any('Coteja las pasadas' in w['message'] for w in review['warnings']))
             self.assertFalse((data / 'songs').exists())
             result = cli('install', draft, '--name', 'estudio')
             self.assertEqual(result.returncode, 0, result.stderr)

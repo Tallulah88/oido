@@ -186,6 +186,12 @@ export function compilePiece(piece) {
   }
   const barStarts = [];
   for (let b = 0, s = 0 - shift; b < bars; b++) { barStarts.push(s); s += barLens[b]; }
+  let afterRepeat = 0;
+  for (const m of piece.repeats ?? []) {
+    if (!Number.isInteger(m.from) || !Number.isInteger(m.to) || m.from < afterRepeat || m.to < m.from ||
+        m.to >= bars || ![2, 3, 4].includes(m.times)) throw new Error('Los tramos de repetición deben estar ordenados y no solaparse.');
+    afterRepeat = m.to + 1;
+  }
   let drawn = -1;
   const staves = piece.staves.map((st, si) => {
     const layer = st.layer === 2 ? 2 : 1;
@@ -242,6 +248,12 @@ export function compilePiece(piece) {
     }
   }
   const holds = holdSpans(staves);
+  for (const m of piece.repeats ?? []) {
+    if (staves.some((st) => st.events.some((e) => e.bar === m.from && e.notes.some((n) => n.tieIn)
+        && Math.abs(e.beat - Math.max(0, barStarts[m.from])) < EPS))) {
+      throw new Error(`La repetición del compás ${m.from + (pickup ? 0 : 1)} empieza con una ligadura entrante.`);
+    }
+  }
   const perf = indexAttacks(staves, holds);
   const chords = piece.chords ? parseChords(piece.chords, bars, barLens, barStarts, shift) : [];
   const total = bars ? barStarts[bars - 1] + barLens[bars - 1] : 0;
@@ -568,7 +580,10 @@ function layout(c, width, maxBars, lists, two, guideSys) {
     // A clef change on the first beat of such a bar goes before the new key and metre, not after them.
     if (pre && clefChanges.some((ch) => ch.bar === b && ch.atStart)) { pre += 26; if (list[0]) { list[0].w -= list[0].clefW; list[0].clefW = 0; } }
     const direction = c.tempoDirections?.find((m) => m.bar === b);
-    return { slots: list, w: Math.max(direction ? 110 : 0, 18 + list.reduce((a, s) => a + s.w, 0)), pre };
+    const startRepeat = c.repeats?.find((m) => m.from === b && m.explicitStart);
+    const endRepeat = c.repeats?.find((m) => m.to === b);
+    return { slots: list, w: Math.max(direction ? 110 : 0, 18 + list.reduce((a, s) => a + s.w, 0))
+      + (startRepeat ? 26 : 0) + (endRepeat ? 26 : 0), pre, startRepeat, endRepeat };
   });
   const avail = width - 14, systems = [];
   // Greedy fit first, then rebalance so a lone bar is not left on the last line (8 bars → 4 + 4, not 3 + 3 + 2).
@@ -593,7 +608,7 @@ function layout(c, width, maxBars, lists, two, guideSys) {
     let x = 10 + head;
     group.forEach((i, j) => {
       const bar = bars[i]; bar.x = x; bar.system = systems.length; bar.lead = j ? bar.pre : 0;
-      let sx = x + bar.lead + 14 * sys.scale;
+      let sx = x + bar.lead + (bar.startRepeat ? 40 : 14) * sys.scale;
       for (const s of bar.slots) { s.clefX = sx + 2; s.x = sx + (s.clefW + s.accW) * sys.scale; sx += s.w * sys.scale; }
       x += bar.lead + bar.w * sys.scale; bar.end = x;
     });
@@ -667,6 +682,8 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const highest = systems.map(() => Infinity); // per system: the top of what is printed above the upper staff
   let bottomY = systems.length * sysH + (rhythm ? 0 : 8);
   const upperDraw = (d) => (grand ? d === 0 : drawn[d].clef !== 'bass');
+  const repeatDots = (x, k) => drawn.map((_, d) => [24, 40].map((offset) =>
+    `<circle cx="${x}" cy="${staffTop(k, d) + offset}" r="2.8" fill="currentColor"/>`).join('')).join('');
   /** x of any position in a bar, between the written attacks when nothing starts there. */
   const xAt = (bar, inBar) => {
     const b = bars[bar], slots = b.slots;
@@ -707,7 +724,16 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const last = b === c.bars - 1;
       const mark = barMarks[b];
       if (mark || trackBars) out += `<rect class="bar-mark${mark ? ` bar-${mark}` : ''}" data-score-bar="${b}" x="${bars[b].x.toFixed(1)}" y="${yTop - 22}" width="${(bars[b].end - bars[b].x).toFixed(1)}" height="${yBot - yTop + 44}" rx="6"/>`;
-      if (last) out += line(bars[b].end - 7, yTop, bars[b].end - 7, yBot, 1.3) + line(bars[b].end - 2.5, yTop, bars[b].end - 2.5, yBot, 4.5);
+      const { startRepeat, endRepeat, x, lead, end } = bars[b];
+      if (startRepeat) {
+        const at = x + lead + 3;
+        out += `<g class="repeat-start"><title>Inicio de repetición</title>${line(at, yTop, at, yBot, 4.5)}${line(at + 5, yTop, at + 5, yBot, 1.3)}${repeatDots(at + 12, k)}</g>`;
+      }
+      if (endRepeat) {
+        out += `<g class="repeat-end"><title>Fin de repetición: ${endRepeat.times} pasadas</title>${line(end - 7, yTop, end - 7, yBot, 1.3)}${line(end - 2.5, yTop, end - 2.5, yBot, 4.5)}${repeatDots(end - 14, k)}</g>`;
+        if (endRepeat.times !== 2) out += `<text class="bar-number" x="${end - 18}" y="${yTop - 14}" font-size="14" text-anchor="end">${endRepeat.times}×</text>`;
+      }
+      else if (last) out += line(bars[b].end - 7, yTop, bars[b].end - 7, yBot, 1.3) + line(bars[b].end - 2.5, yTop, bars[b].end - 2.5, yBot, 4.5);
       else if (keyChangeAt(c, b + 1)) out += line(bars[b].end - 5, yTop, bars[b].end - 5, yBot, 1.3) + line(bars[b].end, yTop, bars[b].end, yBot, 1.3);
       else out += line(bars[b].end, yTop, bars[b].end, yBot, 1.3);
       // Key or metre change inside the system, right after the barline.
@@ -1061,6 +1087,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     .map((m) => `${m.kind}, compases ${barNo(c, m.start.bar)} a ${barNo(c, m.end.bar)}`);
   const description = [describePiece(c, title), ...directions, ...(c.dynamics ?? []).map((m) => `${m.kind}, compás ${barNo(c, m.bar)}`),
     ...regulators, ...(c.partialBars ?? []).map((m) => `Compás parcial ${barNo(c, m.bar)}`),
+    ...(c.repeats ?? []).map((m) => `Repetición del compás ${barNo(c, m.from)} al ${barNo(c, m.to)}: ${m.times} pasadas`),
     ...(c.perf.at(-1)?.freeEnding ? ['Compás final: acorde de disposición libre'] : [])].join('. ');
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }

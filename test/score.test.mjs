@@ -10,6 +10,31 @@ const ODE = { key: 'C', time: [4, 4], staves: [{ clef: 'treble', voice: 'E4q E4q
 const ODE_BEATS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13.5, 14];
 const ODE_MIDI = [64, 64, 65, 67, 67, 65, 64, 62, 60, 60, 62, 64, 64, 62, 62];
 
+test('simple repeat visits the same written bars and cuts ties at the jump but not on the final pass', () => {
+  const song = validateSong({ title: 'Repetición', time: [2, 4], rh: 'C4h | D4h | E4h~ | E4h | F4h',
+    repeats: [{ from: 2, to: 3, times: 3, explicitStart: true }] });
+  const c = compilePiece(songPiece(song));
+  const q = { compiled: c, bpm: 120, song: true, visualOnly: true, click: true };
+  const { demonstration, endAt } = pieceQuestionScript(q, { model: true });
+  assert.deepEqual(demonstration.barOrder, [0, 1, 2, 1, 2, 1, 2, 3, 4]);
+  assert.deepEqual(demonstration.barTimes, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(demonstration.notes.map((e) => [e.t, e.notes[0], e.attack]),
+    [[1, 60, 0], [2, 62, 1], [3, 64, 2], [4, 62, 1], [5, 64, 2], [6, 62, 1], [7, 64, 2], [9, 65, 3]]);
+  const durations = demonstration.notes.filter((e) => e.notes[0] === 64).map((e) => e.dur);
+  assert.deepEqual(durations.slice(0, 2), [1, 1]);
+  assert.ok(Math.abs(durations[2] - 1.84) < 1e-9);
+  assert.equal(endAt, 10);
+  assert.equal(pieceQuestionScript(q).scoreEndAt, 6);
+  assert.deepEqual(pieceQuestionScript({ ...q, mode: 'study' }).events, []);
+  assert.equal(c.bars, 5);
+  assert.match(pieceSVG(c), /class="repeat-start"/);
+  assert.match(pieceSVG(c), /class="repeat-end"/);
+  assert.deepEqual(barExtract(c, 1, 2).repeats, [{ from: 0, to: 1, times: 3, explicitStart: true }]);
+  assert.doesNotMatch(pieceSVG(barExtract(c, 2, 4)), /class="repeat-(?:start|end)"/);
+  assert.throws(() => validateSong({ ...song, repeats: [...song.repeats, { from: 3, to: 4, times: 2, explicitStart: true }] }),
+    /no solaparse/);
+});
+
 test('6/8 keeps its signature and dotted-quarter pulse even next to an equally long 3/4 bar', () => {
   const compiled = compilePiece({ key: 'C', time: [3, 4], bpm: 120, changes: [{ bar: 1, time: [6, 8] }],
     staves: [{ clef: 'treble', voice: 'C4h. | C4e D4e E4e F4e G4e A4e' }] });

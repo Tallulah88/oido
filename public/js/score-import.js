@@ -506,7 +506,8 @@ export function bindScoreImport({ sound, installed }) {
       const result = await sound.play(events);
       if (token !== audio) return;
       if (result.cancelled) { recording = false; throw new Error('El motor de sonido está ocupado.'); }
-      message('Escuchando hasta cuatro compases.');
+      message(sample.repeats?.length ? 'Escuchando hasta cuatro compases escritos, con las repeticiones completas del fragmento.'
+        : 'Escuchando hasta cuatro compases.');
       setTimeout(() => { if (token === audio) { recording = false; message(''); } }, result.endsIn * 1000);
     });
     q('[data-review-stop]').onclick = () => { stopAudio(); message(''); };

@@ -117,6 +117,7 @@ export function songPiece(song) {
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.dynamics?.length ? { dynamics: song.dynamics.map((m) => ({ bar: m.bar - first, inBar: m.beat - 1, kind: m.kind, hand: m.hand })) } : {}),
     ...(song.partialBars?.length ? { partialBars: song.partialBars.map((m) => ({ ...m, bar: m.bar - first })) } : {}),
+    ...(song.repeats?.length ? { repeats: song.repeats.map((m) => ({ ...m, from: m.from - first, to: m.to - first })) } : {}),
     ...Object.fromEntries(['slurs', 'wedges'].filter((key) => song[key]?.length).map((key) => [key,
       song[key].map(({ start, end, ...m }) => ({ ...m, start: { bar: start.bar - first, inBar: start.beat - 1 },
         end: { bar: end.bar - first, inBar: end.beat - 1 } }))])),
@@ -176,6 +177,14 @@ export function validateSong(raw) {
     song.partialBars = raw.partialBars.map((m) => {
       if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beats)) throw new Error('Compás parcial no válido.');
       return { bar: m.bar, beats: m.beats };
+    });
+  }
+  if (raw.repeats !== undefined) {
+    if (!Array.isArray(raw.repeats) || raw.repeats.length > 100) throw new Error('Se admiten hasta 100 tramos de repetición.');
+    song.repeats = raw.repeats.map((m) => {
+      if (!m || !Number.isInteger(m.from) || !Number.isInteger(m.to) || ![2, 3, 4].includes(m.times) ||
+          typeof m.explicitStart !== 'boolean') throw new Error('Tramo de repetición no válido.');
+      return { from: m.from, to: m.to, times: m.times, explicitStart: m.explicitStart };
     });
   }
   if (raw.dynamics !== undefined) {
