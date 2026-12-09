@@ -385,6 +385,8 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 #score-import .import-figure-editor { min-inline-size: 0; margin: .8rem 0; border: 1px solid var(--line); border-radius: 6px; }
 #score-import [data-figure-staff] { cursor: pointer; }
 #score-import [data-figure-staff]:hover { color: var(--accent); }
+#score-import [data-figure-staff] .music-glyph { pointer-events: none; }
+#score-import .score-figure-hit { fill: transparent; }
 @media (max-width: 680px) {
   .import-grid, .import-fields { grid-template-columns: minmax(0, 1fr); }
 }

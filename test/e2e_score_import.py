@@ -326,7 +326,7 @@ def test_duration_repair(page, data):
     expect(page.locator('[data-voice="lh"]')).to_have_value('C3h')
     editor = page.locator('[data-correction]')
     started = time.monotonic()
-    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .music-glyph').first.click()
+    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .score-figure-hit').first.click()
     expect(editor.locator('[data-figure-choice]')).to_have_value('2 · Re4 · Negra')
     editor.get_by_label('Nota', exact=True).select_option('E')
     editor.get_by_role('button', name='Aplicar figura').click()
@@ -336,14 +336,14 @@ def test_duration_repair(page, data):
     page.get_by_role('button', name='Volver al lote').click()
     row.get_by_role('button', name='Revisar').click()
     expect(page.locator('[data-review-score] [data-notes="64"]')).to_have_count(1)
-    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .music-glyph').first.click()
+    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .score-figure-hit').first.click()
     editor.get_by_role('button', name='Tomar altura del piano MIDI').click()
     page.evaluate("() => oido.midi.simulate('noteon', { note: 66, source: 'midi', voice: 'test' })")
     expect(editor.locator('[data-midi-status]')).to_contain_text('Altura propuesta')
     expect(editor.get_by_label('Nota', exact=True)).to_have_value('F')
     expect(page.locator('[data-review-score] [data-notes="64"]')).to_have_count(1)
     page.evaluate("() => oido.midi.simulate('noteoff', { note: 66, source: 'midi', voice: 'test' })")
-    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .music-glyph').first.click()
+    page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .score-figure-hit').first.click()
     editor.get_by_label('Duración', exact=True).select_option('h')
     editor.get_by_role('button', name='Aplicar figura').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Figuras en curso guardadas')
@@ -753,6 +753,56 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         assert not errors, errors
 
 
+def run_valid_source_workflow(url, work, headed):
+    from omr_reference_probe import render
+
+    xml = work / 'control.musicxml'
+    pdf = work / 'control.pdf'
+    bars = ''.join(f'<measure number="{i}">{ATTR if i == 1 else ""}'
+                   f'{note(pitch, 8, "half")}<backup><duration>8</duration></backup>'
+                   f'{note("C3", 8, "half", staff=2)}</measure>'
+                   for i, pitch in enumerate(('C4', 'D4', 'E4', 'F4'), 1))
+    xml.write_text(f'<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                   f'</score-part></part-list><part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
+    assert render(xml, pdf) == 1
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(permissions=['midi', 'midi-sysex'])
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.locator('[data-import-files]').set_input_files(pdf)
+        page.locator('[data-import-source]').select_option(index=1)
+        page.get_by_label('Título', exact=True).fill('Control de trazabilidad')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control de trazabilidad')
+        row.get_by_role('button', name=re.compile('Revisar|Ver error')).click(timeout=45_000)
+        job_id = row.locator('[data-action="review"]').get_attribute('data-job')
+        def review():
+            return page.request.get(url + f'/api/score-import/jobs/{job_id}/review').json()
+        result = review()
+        assert result['draft'], result['report'].get('error')
+        assert result['report']['measures'][0]['figure_sources']['rh'][0] is not None
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        figure = page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="0"] .score-figure-hit').first
+        highlight = page.locator('.import-region-highlight')
+        figure.click()
+        expect(highlight).to_be_visible()
+        editor = page.locator('[data-correction]')
+        editor.get_by_label('Nota', exact=True).select_option('G')
+        editor.get_by_role('button', name='Aplicar figura').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+        assert review()['changedSourceBars']['rh'] == [0]
+        page.get_by_role('button', name='Volver al lote').click()
+        row.get_by_role('button', name='Revisar').click()
+        figure.click()
+        expect(highlight).to_have_count(0)
+        expect(page.locator('[data-review-crop-status]')).to_contain_text('No hay una posición fiable')
+        page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .score-figure-hit').first.click()
+        expect(highlight).to_be_visible()
+
+
 def run_rhythm_workflow(url, data, headed):
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
@@ -775,16 +825,17 @@ if __name__ == '__main__':
     modes.add_argument('--compare', action='store_true', help='Exercise all engines on the two-page Bach BWV 846 benchmark PDF')
     modes.add_argument('--repair-pitch', action='store_true', help='Exercise a synthetic bad pitch next to a reference PDF')
     modes.add_argument('--repair-rhythm', action='store_true', help='Exercise synthetic graphical rhythm repair without a PDF')
+    modes.add_argument('--valid-source', action='store_true', help='Exercise detector localization in a valid synthetic score')
     parser.add_argument('--screenshots', type=Path)
     args = parser.parse_args()
-    if args.pdf is None and not args.repair_rhythm:
-        parser.error('a PDF is required unless --repair-rhythm is used')
+    if args.pdf is None and not (args.repair_rhythm or args.valid_source):
+        parser.error('a PDF is required unless --repair-rhythm or --valid-source is used')
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
         work = Path(tmp)
         env = os.environ.copy()
         python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
         pdf = work / 'minueto.pdf'
-        if not (args.compare or args.repair_pitch or args.repair_rhythm):
+        if not (args.compare or args.repair_pitch or args.repair_rhythm or args.valid_source):
             subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
                 'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
                 str(args.pdf), str(pdf)], check=True)
@@ -810,6 +861,9 @@ if __name__ == '__main__':
                 run_pitch_workflow(url, args.pdf, args.screenshots, args.headed)
             elif args.repair_rhythm:
                 run_rhythm_workflow(url, work / 'data', args.headed)
+            elif args.valid_source:
+                run_valid_source_workflow(url, work, args.headed)
+                print('VALID SOURCE E2E OK: Edge, localized figure, edited voice and intact neighboring measure')
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')

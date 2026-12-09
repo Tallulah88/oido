@@ -826,12 +826,15 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const k = bars[e.bar].system, t = staffTop(k, d), x = xOf(e), { base, dotted } = shapeOf(e);
       const above = layer2 ? false : isTwo(e) ? true : upperDraw(d);
       const edit = editEvents ? ` data-figure-staff="${e.staff}" data-figure-index="${e.index}"` : '';
+      const hit = (left, top, width, height) => edit
+        ? `<rect class="score-figure-hit" x="${left}" y="${top}" width="${width}" height="${height}"/>` : '';
       if (e.rest) {
         if (layer2 && !isTwo(e)) continue; // an idle second voice is not printed
         const shared = isTwo(e) && (layer2 ? rests1 : rests2).has(restKey(d, e));
         if (shared && layer2) continue;
         const dy = isTwo(e) && !shared ? (layer2 ? 16 : -16) : 0;
-        out += edit ? `<g${edit}>${restGlyph(e, x, t + dy, st.clef)}</g>` : restGlyph(e, x, t + dy, st.clef);
+        const rest = restGlyph(e, x, t + dy, st.clef);
+        out += edit ? `<g${edit}>${rest}${hit(x - 3, t + dy + (base >= 4 ? 9 : 15), 30, 34)}</g>` : rest;
         if (e.fermata) out += above ? glyph(0xe4c0, x, Math.min(t - 8, t + dy - 8)) : glyph(0xe4c1, x, Math.max(t + 64 + 10, t + dy + 64 + 10));
         continue;
       }
@@ -840,6 +843,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       if (e.freeEnding) {
         const middle = t + 32, sx = above ? x + HEAD_W : x;
         out += `<g class="free-ending">${glyph(0xe104, x, middle)}${line(sx, middle, sx, middle + (above ? -3 : 3) * SP, 1.6)}</g>`;
+        out += hit(x - 3, middle - 10, HEAD_W + 6, 20);
         if (e.fermata) out += glyph(above ? 0xe4c0 : 0xe4c1, x - 3, above ? t - 12 : t + 76);
         if (d === 0 && above) highest[k] = Math.min(highest[k], t - 28);
         out += '</g>';
@@ -866,7 +870,9 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         out += glyph(ACC[n.show], x - 19 - column * 14, ys[i]);
       }
       const head = base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
-      e.notes.forEach((n, i) => { out += glyph(head, x + shift[i], ys[i]); });
+      e.notes.forEach((n, i) => {
+        out += glyph(head, x + shift[i], ys[i]) + hit(x + shift[i] - 3, ys[i] - 8, HEAD_W + 6, 16);
+      });
       if (e.ornament?.kind === 'g') {
         const { note } = e.ornament, gx = x - (e.notes[0].show == null ? 24 : 44), gy = yOf(e, note, t);
         out += `<g class="ornament" data-ornament="g"><title>Apoyatura: ${escape(spelled(note, sys))}</title>`;

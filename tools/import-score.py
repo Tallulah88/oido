@@ -594,6 +594,7 @@ def convert(root, args, report):
         report['measure_preview_complete'] = True
         report['preview_part'] = parts[0].get('id')
         report['issues'] = issues
+    source_boxes = (report.get('source_note_boxes') or {}).get(parts[0].get('id'), [])
 
     for i, measure in enumerate(measures):
         if any(ties.values()):
@@ -611,6 +612,8 @@ def convert(root, args, report):
             last_key, last_meter = key, meter
             cursor, end = F(0), F(0)
             streams, last, grace, clef_marks = defaultdict(list), {}, {}, defaultdict(dict)
+            boxes = source_boxes[i] if i < len(source_boxes) else {}
+            note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes else {}
             for el in measure:
                 if el.tag == 'attributes':
                     divisions = int(el.findtext('divisions', str(divisions)))
@@ -762,10 +765,14 @@ def convert(root, args, report):
                     else:
                         event = {'start': cursor, 'duration': duration, 'token': token, 'rest': rest, 'notes': [],
                                  'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {}}
+                        if boxes and str(note_ordinals[el]) in boxes:
+                            event['source_note'] = note_ordinals[el]
                         streams[track].append(event)
                         last[track] = event
                         cursor += duration
                         end = max(end, cursor)
+                    if chord:
+                        event.pop('source_note', None)
                     if not rest:
                         name = pitch(el)
                         tie = {x.get('type') for x in el.findall('tie') + el.findall('notations/tied')}
@@ -955,8 +962,12 @@ def convert(root, args, report):
                     voice_layers[i, staff, voice] = j
                     directives = clef_marks[staff] if j == 0 else {}
                     replacement = corrected and corrected.get(f'{staff}:{voice}')
+                    trace = [] if boxes and not replacement else None
                     bars[staff, j] = (' '.join([*directives.values(), replacement]) if replacement
-                                      else render_voice(streams[staff, voice], length, directives, warn))
+                                      else render_voice(streams[staff, voice], length, directives, warn, trace))
+                    if trace and any(event is not None for event in trace):
+                        voice_key = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
+                        info.setdefault('figure_sources', {})[voice_key] = trace
             if not streams:
                 warn('Compás sin notas ni silencios reconocidos.')
             score.append((bars, length))
@@ -1033,21 +1044,26 @@ def convert(root, args, report):
     return song
 
 
-def render_voice(events, length, directives, warn):
+def render_voice(events, length, directives, warn, trace=None):
     pos, out = F(0), []
     marks = iter(sorted(directives.items()))
     mark = next(marks, None)
+
+    def figures(tokens, source=None):
+        out.extend(tokens)
+        if trace is not None:
+            trace.extend([source] if len(tokens) == 1 else [None] * len(tokens))
 
     def fill(target):
         nonlocal pos, mark
         while mark and mark[0] <= target:
             if mark[0] < pos:
                 raise ImportError('Cambio de clave en medio de una nota.')
-            out.extend(rest_tokens(mark[0] - pos))
+            figures(rest_tokens(mark[0] - pos))
             pos = mark[0]
             out.append(mark[1])
             mark = next(marks, None)
-        out.extend(rest_tokens(target - pos))
+        figures(rest_tokens(target - pos))
         pos = target
 
     for event in events:
@@ -1061,7 +1077,7 @@ def render_voice(events, length, directives, warn):
             rests = rest_tokens(dur)
             if event['fermata']:
                 rests[-1] += '^'
-            out.extend(rests)
+            figures(rests, event.get('source_note'))
         else:
             suffix = '^' if event['fermata'] else ''
             if not event['rest']:
@@ -1085,7 +1101,8 @@ def render_voice(events, length, directives, warn):
                     suffix += '%' + articulations[0]
                 else:
                     warn('Articulación parcial o combinada en un acorde; coteja el MusicXML.')
-            out.append(('r' if event['rest'] else notes[0] if len(notes) == 1 else '[' + ' '.join(notes) + ']') + token + suffix)
+            figures([('r' if event['rest'] else notes[0] if len(notes) == 1 else '[' + ' '.join(notes) + ']') + token + suffix],
+                    event.get('source_note'))
         pos += dur
     fill(length)
     return ' '.join(out)

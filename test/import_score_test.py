@@ -100,6 +100,19 @@ class ImportScoreTests(unittest.TestCase):
             output.write_text(raw + ' ', encoding='utf-8')
             self.assertEqual(comparison.copisteria_note_boxes(root, output, image, 21)['P1'], [{}, {}])
 
+    def test_valid_draft_links_only_unambiguous_figures_in_rendered_voice_order(self):
+        chord = note('F4', 4, 'quarter', voice=4).replace('<note>', '<note><chord/>')
+        xml = (f'<score-partwise><part id="P1"><measure number="8">{ATTR}'
+               f'{note("D4", 4, "quarter", voice=4)}{chord}{note("E4", 4, "quarter", voice=4)}'
+               f'{BACK}<forward><duration>4</duration></forward>{note("A4", 4, "quarter", voice=2)}'
+               '</measure></part></score-partwise>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
+                               review_source=True)
+        report = {'measures': [], 'warnings': [], 'source_note_boxes': {'P1': [{str(i): {'page': 1} for i in range(4)}]}}
+        song = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertEqual((song['rh'], song['rh2']), ('rq A4q', '[D4 F4]q E4q'))
+        self.assertEqual(report['measures'][0]['figure_sources'], {'rh': [None, 3], 'rh2': [None, 2]})
+
     def test_duplicate_measure_numbers_do_not_alias_note_patches(self):
         head = '<score-partwise><part id="P1">'
         tail = '</part></score-partwise>'

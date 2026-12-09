@@ -267,7 +267,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   }
   async function renderReview(job) {
     await repairSave;
-    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair } =
+    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -488,7 +488,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       const image = q('[data-review-image]'), zoom = q('[data-review-zoom]');
       const crop = q('[data-review-crop]'), header = q('[data-review-header]'), full = q('[data-review-full]');
       const status = q('[data-review-crop-status]');
-      let pageImage, selection, drag, zoomRequest = 0, noteCrop = false;
+      let pageImage, selection, drag, zoomRequest = 0, noteCrop = false, unlinked = false;
       function arm(active) {
         crop.setAttribute('aria-pressed', String(active));
         image.classList.toggle('import-crop-selecting', active);
@@ -500,6 +500,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       function update() {
         zoomRequest++;
         noteCrop = false;
+        unlinked = false;
         arm(false);
         full.hidden = true;
         crop.hidden = false;
@@ -516,6 +517,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         }
         zoomRequest++;
         noteCrop = fromNote;
+        unlinked = false;
         arm(false);
         const view = document.createElement('div');
         view.className = 'import-pdf-crop';
@@ -564,13 +566,15 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (img.naturalWidth) zoomRegion();
         else img.addEventListener('load', zoomRegion, { once: true });
       }
-      locateSourceNote = (index, event) => {
+      locateSourceNote = (index, event, selected = event != null) => {
         const measure = report.measures?.[index];
         const region = report.source_note_boxes?.[report.preview_part]?.[index]?.[event];
         if (referencePdf || !region || measure?.page !== region.page || !pages.includes(region.page)) {
           zoomRequest++;
           if (noteCrop) update();
-          if (event != null) status.textContent = 'No hay una posición fiable para esta figura. Se muestra el PDF sin señalarla.';
+          if (selected || unlinked) status.textContent = selected
+            ? 'No hay una posición fiable para esta figura. Se muestra el PDF sin señalarla.' : '';
+          unlinked = selected;
           return false;
         }
         showRegionOnPage(region, true);
@@ -934,6 +938,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     form.elements.key.value = draft.key;
     const fields = [...form.querySelectorAll('[data-voice]')];
     const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
+    const openedVoices = Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, [...bars]]));
     const bar = q('[data-review-bar]');
     let current = 0;
     const meter = (value) => value.split('/').map(Number);
@@ -1134,6 +1139,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       input, label: voiceFields.find(([key]) => key === input.dataset.voice)[1], hand: input.dataset.voice.slice(0, 2),
     })), () => {
       stopAudio();
+      locateSourceNote(current);
       form.elements.approved.checked = false;
       let edits;
       try {
@@ -1180,6 +1186,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       const staff = Number(group.dataset.figureStaff);
       const events = editableFragment.staves[staff].events;
       const figure = events[Number(group.dataset.figureIndex)];
+      const ordinal = events.filter((entry) => entry.bar === figure.bar && entry.index < figure.index).length;
       if (figure.bar) {
         stopAudio();
         readBar();
@@ -1189,18 +1196,26 @@ export function bindScoreImport({ sound, midi, installed }) {
         editor.reset();
         updateScore();
       }
-      editor.select(staff, events.filter((entry) => entry.bar === figure.bar && entry.index < figure.index).length);
+      editor.select(staff, ordinal);
+      const key = fields[staff].dataset.voice;
+      const source = !changedSourceBars?.[key]?.includes(current) && voices[key][current] === openedVoices[key][current]
+        ? report.measures?.[current]?.figure_sources?.[key]?.[ordinal] : null;
+      locateSourceNote(current, source, true);
     });
     bar.onchange = act(() => {
       try { readBar(); } catch (error) { bar.value = current; throw error; }
       stopAudio();
       current = Number(bar.value);
+      locateSourceNote(current);
       showBar();
       editor.reset();
       message('');
       updateScore();
     });
-    form.oninput = (event) => { if (event.target !== form.elements.approved) form.elements.approved.checked = false; };
+    form.oninput = (event) => {
+      if (event.target.matches('[data-voice]')) locateSourceNote(current);
+      if (event.target !== form.elements.approved) form.elements.approved.checked = false;
+    };
     q('[data-review-update]').onclick = act(() => { updateScore(); message('Cambios válidos. Falta el cotejo musical.'); });
     q('[data-review-save]').onclick = act(async () => {
       updateScore();
