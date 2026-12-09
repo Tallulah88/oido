@@ -1001,9 +1001,16 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         assert corrected['verifiedBars'] == [1]
         assert corrected['report']['review_document'] == report['review_document']
         assert corrected['report']['measures'][0]['notes'][0]['id'] == report['measures'][0]['notes'][0]['id']
+        persisted = json.loads(state_path.read_bytes())
+        assert set(persisted['options']['note_edits']) == {'m1:n1'}
+        assert persisted['noteHistory']['entries'][-1]['key'] == 'm1:n1'
+        assert export.read_bytes() == original
         page.get_by_role('button', name='Deshacer altura').click()
         expect(page.locator('[data-review-score] [data-notes="60"]')).to_have_count(1, timeout=30_000)
         assert review()['verifiedBars'] == [0, 1]
+        page.get_by_role('button', name='Rehacer altura').click()
+        expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)
+        assert review()['verifiedBars'] == [1]
 
         header = browser.new_page()
         header.set_content('<p>Study 103</p><p>quarter note = 94</p><p style="margin-top: 700px">quarter note = 112</p>')

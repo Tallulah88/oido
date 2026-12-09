@@ -1,6 +1,7 @@
 """MusicXML note index for review; the source tree remains the authority."""
 from collections import defaultdict
 from fractions import Fraction
+import re
 from xml.etree import ElementTree as ET
 
 LETTERS = 'CDEFGAB'
@@ -105,11 +106,17 @@ def apply_pitch_edits(measures, edits, bound_source, current_source):
     """Apply reversible pitch overrides to the in-memory export, never to the artifact."""
     if edits and bound_source and bound_source != current_source:
         raise ValueError('Las correcciones de altura pertenecen a otro MusicXML o parte. No se aplicaron.')
+    plan = {}
     for address, change in edits.items():
         try:
-            bar, ordinal = map(int, address.split(':'))
-            if min(bar, ordinal) < 0:
-                raise IndexError
+            if match := re.fullmatch(r'm([1-9][0-9]*):n([1-9][0-9]*)', address):
+                if not bound_source or not bound_source.get('sha256'):
+                    raise ValueError
+                bar, ordinal = (int(item) - 1 for item in match.groups())
+            else:
+                bar, ordinal = map(int, address.split(':'))
+                if min(bar, ordinal) < 0:
+                    raise IndexError
             note = measures[bar].findall('note')[ordinal]
             pitch = note.find('pitch')
             step, octave = pitch.find('step'), pitch.find('octave')
@@ -120,6 +127,10 @@ def apply_pitch_edits(measures, edits, bound_source, current_source):
             raise ValueError('La corrección no corresponde a una nota del reconocimiento guardado.')
         if not 21 <= corrected <= 108:
             raise ValueError('La altura elegida queda fuera del teclado de piano.')
+        if (bar, ordinal) in plan:
+            raise ValueError('Dos correcciones guardadas apuntan a la misma nota. No se aplicaron.')
+        plan[bar, ordinal] = note, pitch, step, octave, change
+    for note, pitch, step, octave, change in plan.values():
         step.text = change['step']
         octave.text = str(change['octave'])
         for element in pitch.findall('alter'):
@@ -130,6 +141,7 @@ def apply_pitch_edits(measures, edits, bound_source, current_source):
             pitch.insert(1, accidental)
         for element in note.findall('accidental'):
             note.remove(element)
+    return set(plan)
 
 
 def pitch_coordinates(element):

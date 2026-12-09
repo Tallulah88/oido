@@ -560,8 +560,8 @@ def convert(root, args, report):
     review_source = getattr(args, 'review_source', False)
     note_edits = getattr(args, 'note_edits', {}) or {}
     try:
-        document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None),
-                                   {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')})
+        edited_notes = document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None),
+                                                   {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')})
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
     tie_links = document.tie_links(measures)
@@ -611,7 +611,7 @@ def convert(root, args, report):
         spec.loader.exec_module(verification)
         findings = verification.geometric_pitches(measures, source_boxes)
         report['pitch_suspicions'] = [finding for (index, event), finding in findings.items()
-                                      if f'{index}:{event}' not in note_edits]
+                                      if (index, event) not in edited_notes]
 
     for i, measure in enumerate(measures):
         entering_ties = {track for track, pending in ties.items() if pending}

@@ -165,10 +165,22 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual(corrected['rh'], 'C4h | D4h')
         self.assertEqual(report['issues'], [])
         args.note_edit_source = {'sha256': 'reading', 'part': 'P1'}
+        args.note_edits = {'m2:n1': {'step': 'D', 'alter': 0, 'octave': 4}}
+        report = {'musicxml_sha256': 'reading', 'measures': [], 'warnings': [], 'pages': [20, 21]}
+        corrected = importer.convert(importer.xml_root(xml), args, report)
+        self.assertEqual(corrected['rh'], 'C4h | D4h')
         for fingerprint, part in [('different', 'P1'), ('reading', 'P2')]:
             different = xml.replace(b'id="P1"', f'id="{part}"'.encode())
             with self.assertRaisesRegex(importer.ImportError, 'No se aplicaron'):
                 importer.convert(importer.xml_root(different), args, {'musicxml_sha256': fingerprint})
+
+    def test_pitch_edit_alias_conflict_does_not_partially_modify_the_document(self):
+        root = importer.xml_root(f'<part><measure>{note("C4", 8, "half")}</measure></part>'.encode())
+        source = {'sha256': 'reading', 'part': 'P1'}
+        edit = {'step': 'D', 'alter': 0, 'octave': 4}
+        with self.assertRaisesRegex(ValueError, 'misma nota'):
+            importer.document.apply_pitch_edits(root.findall('measure'), {'0:0': edit, 'm1:n1': edit}, source, source)
+        self.assertEqual(root.findtext('measure/note/pitch/step'), 'C')
 
     def test_octave_shift_only_suppresses_notes_in_its_staff_and_span(self):
         spec = importlib.util.spec_from_file_location('score_verification', ROOT / 'tools' / 'score-verification.py')
