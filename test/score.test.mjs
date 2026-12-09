@@ -24,6 +24,22 @@ test('6/8 keeps its signature and dotted-quarter pulse even next to an equally l
   assert.equal(model.demonstration.barTimes[0], 1.5);
 });
 
+test('compound and cut-time passages count their own pulses and engrave a two-digit meter', () => {
+  const twelve = 'C4e D4e E4e '.repeat(4).trim();
+  const compiled = compilePiece({ key: 'C', time: [2, 2], bpm: 120,
+    changes: [{ bar: 1, time: [12, 8] }, { bar: 2, time: [3, 8] }, { bar: 3, time: [9, 8] }],
+    staves: [{ clef: 'treble', voice: `C4w | ${twelve} | C4q. | C4h. D4q.` }] });
+  assert.deepEqual(compiled.barLens, [4, 6, 1.5, 4.5]);
+  assert.deepEqual(pieceClicks(compiled, 120).map((e) => e.t), [0, 1, 2, 2.75, 3.5, 4.25, 5, 5.25, 5.5, 5.75, 6.5, 7.25]);
+  const cut = barExtract(compiled, 1);
+  const svg = pieceSVG(cut);
+  assert.equal((svg.match(/class="beam"/g) ?? []).length, 4);
+  assert.match(svg, /\uE081<\/text><text[^>]+>\uE082<\/text>/u);
+  const played = pieceQuestionScript({ compiled: cut, bpm: 120, song: true }, { model: true });
+  assert.equal(played.demonstration.barTimes[0], 3);
+  assert.throws(() => compilePiece({ key: 'C', time: [7, 8], staves: [{ clef: 'treble', voice: 'C4h. C4e' }] }), /Compás no admitido/);
+});
+
 test('a section inherits written dynamics without inventing a printed mark or changing practice timing', () => {
   const song = validateSong({ title: 'Dinámicas', time: [2, 4], rh: 'C4h | D4q E4q', lh: 'C3h | C3h',
     dynamics: [{ bar: 1, kind: 'p' }, { bar: 2, beat: 2, kind: 'f', hand: 'right' }] });

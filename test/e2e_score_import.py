@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from urllib.request import Request, urlopen
@@ -134,6 +135,7 @@ def run(url, pdf, weak_pdf, data, headed):
         page.wait_for_function('() => oido.trainer.take?.follower?.i === 1')
         test_manifests(page, data, pdf)
         test_contrast_retry(page, weak_pdf)
+        test_compound_meter_retry(page, data)
         browser.close()
     assert not errors, errors
 
@@ -283,6 +285,26 @@ def test_contrast_retry(page, pdf):
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
     assert not page.locator('[data-song] option').filter(has_text='Escaneo tenue de prueba').count()
+
+
+def test_compound_meter_retry(page, data):
+    source = data / 'sin-metrica-compuesta.musicxml'
+    header = ATTR.replace('<time><beats>2</beats><beat-type>4</beat-type></time>', '')
+    source.write_text(f'<score-partwise><part id="P1"><measure number="1">{header}'
+                      f'{note("C4", 6, "quarter", other="<dot/>") * 4}</measure></part></score-partwise>',
+                      encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(str(source))
+    page.locator('[data-import-source]').select_option(label=source.name)
+    page.get_by_label('Título', exact=True).fill('Compás compuesto de prueba')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Compás compuesto de prueba')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    page.locator('[data-review-retry] select[name="meter"]').select_option('12/8')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score] svg')).to_have_attribute('aria-label', re.compile(r'compás 12/8, 1 compás'))
 
 
 if __name__ == '__main__':

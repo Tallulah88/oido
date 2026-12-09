@@ -125,9 +125,14 @@ export const barNo = (c, bar) => (c.firstBarNumber ?? 1) + bar;
 /** Length in beats of a bar (bars may change metre) and the bar holding a piece beat. */
 export const barLen = (c, bar) => c.barLens?.[bar] ?? c.barBeats;
 export const barTime = (c, bar) => c.timeBars?.[bar] ?? c.time ?? [barLen(c, bar), 4];
-export const barPulse = (c, bar) => barTime(c, bar)[1] === 8 ? 1.5 : 1;
-export const tempoUnit = (c) => barPulse(c, 0) === 1.5 ? 'negras/min' : 'pulsos/min';
-const supportedTime = ([n, d], min) => d === 8 ? n === 6 : d === 4 && Number.isInteger(n) && n >= min && n <= 7;
+export const barPulse = (c, bar) => {
+  const [n, d] = barTime(c, bar);
+  return d === 8 && n >= 6 && n % 3 === 0 ? 1.5 : 4 / d;
+};
+export const tempoUnit = (c) => barPulse(c, 0) !== 1 ? 'negras/min' : 'pulsos/min';
+export const EXTRA_METERS = Object.freeze(['2/2', '3/2', '3/8', '6/8', '9/8', '12/8']);
+const supportedTime = ([n, d], min) => Number.isInteger(n) && Number.isInteger(d) &&
+  (d === 4 ? n >= min && n <= 7 : EXTRA_METERS.includes(`${n}/${d}`));
 export function barOfBeat(c, beat) {
   const starts = c.barStarts;
   if (!starts) { const shift = c.pickup ? c.barBeats - c.pickup : 0; return Math.floor((beat + shift) / c.barBeats + 1e-9); }
@@ -163,7 +168,7 @@ export function compilePiece(piece) {
     if (!Number.isInteger(ch.bar) || ch.bar < 1 || ch.bar >= bars) throw new Error(`Cambio en un compás que no existe (${ch.bar})`);
     if (ch.key !== undefined && !Object.hasOwn(KEYS, ch.key)) throw new Error(`Tonalidad no admitida: ${ch.key}`);
     if (ch.time !== undefined && !(Array.isArray(ch.time) && ch.time.length === 2 && supportedTime(ch.time, 1))) {
-      throw new Error('Cambio de compás no admitido (de 1/4 a 7/4 o 6/8)');
+      throw new Error(`Cambio de compás no admitido: ${ch.time}`);
     }
     for (let b = ch.bar; b < bars; b++) { if (ch.key !== undefined) keyBars[b] = ch.key; if (ch.time) timeBars[b] = ch.time; }
   }
@@ -515,13 +520,14 @@ function layout(c, width, maxBars, lists, two, guideSys) {
     }
   });
   const keyW = (f) => (rhythm ? 0 : Math.abs(f) * 15 + (f ? 10 : 0));
-  const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 : 6);
+  const meterExtra = (b) => barTime(c, b)[0] >= 10 ? 16 : 0;
+  const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 + meterExtra(b) : 6);
   const bars = slotMaps.map((m, b) => {
     const list = [...m.values()].sort((x, y) => x.inBar - y.inBar);
     for (const s of list) { s.accW = (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0) + (s.arpeggioW ?? 0) + (s.graceW ?? 0); s.w = Math.max(s.tempoW ?? 0, s.labelW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
     // Room for a key or metre change written inside a system.
     const naturals = keyChangeAt(c, b) && !rhythm ? keySigChange(fifthsAt(c, b - 1), fifthsAt(c, b)).length : 0;
-    let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
+    let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 + meterExtra(b) : 0);
     // A clef change on the first beat of such a bar goes before the new key and metre, not after them.
     if (pre && clefChanges.some((ch) => ch.bar === b && ch.atStart)) { pre += 26; if (list[0]) { list[0].w -= list[0].clefW; list[0].clefW = 0; } }
     const direction = c.tempoDirections?.find((m) => m.bar === b);
@@ -566,7 +572,10 @@ const keyGlyphs = (fifths, clef, x, t) => {
   for (let i = 0; i < Math.abs(fifths); i++) out += glyph(fifths > 0 ? 0xe262 : 0xe260, x + i * 15, t + 64 - 8 * (pos[i] - BOTTOM_REF[clef]));
   return out;
 };
-const timeGlyphs = ([n, d], x, mid) => glyph(0xe080 + n, x, mid - 16) + glyph(0xe080 + d, x, mid + 16);
+const timeGlyphs = ([n, d], x, mid) => {
+  const digits = (value, left, y) => [...String(value)].map((digit, i) => glyph(0xe080 + Number(digit), left + i * 17, y)).join('');
+  return digits(n, x, mid - 16) + digits(d, x + (n >= 10 ? 8.5 : 0), mid + 16);
+};
 
 export const EXPRESSION = {
   rit: { label: 'rit.', faster: 0.05, slower: 0.45 },

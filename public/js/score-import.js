@@ -4,7 +4,7 @@ import { songPiece, validateSong } from './songs.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const prefix = '/api/score-import/';
-const meterValue = (value) => value === '6/8' ? value : Number(value.split('/')[0]) || null;
+const meterValue = (value) => value.endsWith('/4') ? Number(value.split('/')[0]) : value || null;
 const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['lh', 'Mano izquierda'], ['lh2', 'Izquierda, segunda voz']];
 const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
 const importStage = { input: 'Archivo de entrada', preparation: 'Preparación del PDF', recognition: 'Reconocimiento o exportación',

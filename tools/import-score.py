@@ -31,10 +31,15 @@ TEMPO = {'rit': 'rit', 'ritardando': 'rit', 'rall': 'rit', 'rallentando': 'rit',
          'accelerando': 'accel', 'accel': 'accel', 'rubato': 'rubato',
          'tempo rubato': 'rubato', 'molto rubato': 'moltoRubato', 'a tempo': 'aTempo',
          'molto ritardando': 'moltoRit', 'poco adagio': 'pocoAdagio', 'poco allegro': 'pocoAllegro'}
+EXTRA_METERS = ((2, 2), (3, 2), (3, 8), (6, 8), (9, 8), (12, 8))
 
 
 class ImportError(ValueError):
     pass
+
+
+def meter_override(value):
+    return list(map(int, value.split('/'))) if isinstance(value, str) else [value, 4]
 
 
 def parse_pages(text, count):
@@ -306,11 +311,11 @@ def convert(root, args, report):
                         if cursor or sig.find('senza-misura') is not None or len(sig.findall('beats')) != 1:
                             raise ImportError('Compás compuesto aditivo, sin pulso o cambiado dentro del compás.')
                         n, d = int(sig.findtext('beats')), int(sig.findtext('beat-type'))
-                        if (n, d) != (6, 8) and (d != 4 or not 1 <= n <= 7 or (not i and n < 2)):
+                        if (n, d) not in EXTRA_METERS and (d != 4 or not (1 if i else 2) <= n <= 7):
                             raise ImportError(f'Compás {n}/{d} no admitido por Oído.')
                         meter = [n, d]
                         if not i and args.meter and getattr(args, 'override_header', False):
-                            requested = [6, 8] if args.meter == '6/8' else [args.meter, 4]
+                            requested = meter_override(args.meter)
                             if requested != meter:
                                 warn('Compás inicial corregido por el usuario; se conservan las duraciones reconocidas.')
                                 meter = requested
@@ -519,7 +524,7 @@ def convert(root, args, report):
             if not meter:
                 if not args.meter:
                     raise ImportError('No se reconoció el compás inicial. Indícalo con --meter, verificándolo en el PDF.')
-                meter = [6, 8] if args.meter == '6/8' else [args.meter, 4]
+                meter = meter_override(args.meter)
                 warn('Compás inicial tomado de --meter; coteja la cabecera original.')
             if not key:
                 key = args.key or 'C'
@@ -834,7 +839,9 @@ def main():
     draft.add_argument('--title')
     draft.add_argument('--tempo', type=int, choices=range(30, 261), metavar='30..260')
     draft.add_argument('--level', type=int, choices=range(4), default=2)
-    draft.add_argument('--meter', type=int, choices=range(2, 8), help='compás inicial N/4 si no se detectó')
+    draft.add_argument('--meter', type=lambda value: int(value) if value.isdecimal() else value,
+                       choices=(*range(2, 8), *(f'{n}/{d}' for n, d in EXTRA_METERS)),
+                       help='compás inicial si no se detectó; usa un número para N/4')
     draft.add_argument('--key', choices=sorted(set(MAJOR.values()) | set(MINOR.values())), help='armadura inicial si no se detectó')
     draft.add_argument('--pickup', type=F, help='duración en negras de una anacrusa no marcada en el MusicXML')
     install = commands.add_parser('install', help='validar e instalar un JSON que ya has revisado')

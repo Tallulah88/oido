@@ -47,6 +47,22 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_compound_time_changes_and_confirmed_initial_meter_keep_exact_durations(self):
+        missing_meter = ATTR.replace('<time><beats>2</beats><beat-type>4</beat-type></time>', '')
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{missing_meter}'
+               f'{note("C4", 6, "quarter", other="<dot/>") * 4}</measure>'
+               '<measure number="2"><attributes><time><beats>9</beats><beat-type>8</beat-type></time></attributes>'
+               f'{note("D4", 6, "quarter", other="<dot/>") * 3}</measure></part></score-partwise>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter='12/8', key=None, pickup=None, tempo=None)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertEqual(song['time'], [12, 8])
+        self.assertEqual(song['changes'], [{'bar': 2, 'time': [9, 8]}])
+        self.assertEqual(song['rh'], 'C4q. C4q. C4q. C4q. | D4q. D4q. D4q.')
+        short = xml.replace(note('D4', 6, 'quarter', other='<dot/>') * 3, note('D4', 6, 'quarter', other='<dot/>') * 2)
+        with self.assertRaisesRegex(importer.ImportError, 'Reconocidas 3 negras de 9/2'):
+            importer.convert(importer.xml_root(short.encode()), args, {'measures': [], 'warnings': []})
+
     def test_unmatched_slurs_do_not_invent_endpoints(self):
         xml = FIXTURE.replace('<slur type="stop"/>', '<slur type="stop" number="3"/>')
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
