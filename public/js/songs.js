@@ -143,7 +143,10 @@ export function validateSong(raw) {
   if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [numerador, denominador], por ejemplo [3, 4] o [6, 8]');
   if (!Number.isFinite(song.bpm) || song.bpm < 30 || song.bpm > 260) throw new Error('«bpm» debe estar entre 30 y 260');
   song.bpm = Math.round(song.bpm);
-  if (raw.openingTempoText !== undefined) song.openingTempoText = str(raw.openingTempoText, 48, 'openingTempoText', true);
+  if (raw.openingTempoText !== undefined) {
+    const openingTempoText = str(raw.openingTempoText, 48, 'openingTempoText');
+    if (openingTempoText) song.openingTempoText = openingTempoText;
+  }
   if (!song.rh && !song.lh) throw new Error('Hace falta al menos una mano («rh» o «lh»)');
   for (const k of ['rhClef', 'lhClef']) if (raw[k] !== undefined) {
     if (!['treble', 'bass'].includes(raw[k])) throw new Error(`«${k}» debe ser "treble" o "bass"`);

@@ -99,6 +99,12 @@ export function bindScoreImport({ sound, midi, installed }) {
   function choose(id) {
     selected = sources.find((item) => item.id === id);
     $('pdf').hidden = !selected?.pages;
+    const references = sources.filter((source) => source.pages);
+    $('reference-pdf').hidden = !selected || !!selected.pages || !references.length;
+    $('reference-source').innerHTML = '<option value="">Sin PDF adjunto</option>' +
+      references.map((source) => `<option value="${source.id}">${escape(source.name)}</option>`).join('');
+    $('reference-pages').value = '';
+    $('reference-pages').disabled = true;
     $('save').disabled = !selected;
     $('pages').value = selected?.pages === 1 ? '1' : '';
     if (selected) $('add').elements.title.value = selected.name.replace(/\.[^.]+$/, '').slice(0, 80);
@@ -175,7 +181,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft, pages, canReuse, savedRepair, savedPartial, pendingFigures } = await api(`jobs/${job.id}/review`);
+    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures } = await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
     const count = draft ? validateSong(draft).bars : 0;
@@ -206,7 +212,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           ${Number.isFinite(s.elapsed_seconds) ? ` ${escape(s.elapsed_seconds)} s.` : ''}${exportsList(s.exports)}</li>`).join('')}</ul></details>` : exportsList(report.strategies?.[0]?.exports)}
       ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
       <div class="import-grid import-compare">
-        <section class="import-pane"><h4>Original</h4>${pages.length ?
+        <section class="import-pane"><h4>Original</h4>${referencePdf ? `<p class="small muted">${escape(referencePdf.name)} · PDF adjunto para cotejar</p>` : ''}${pages.length ?
           `<div class="import-actions"><label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label>
             <label>Zoom <select data-review-zoom><option value="100">100 %</option><option value="150">150 %</option><option value="200">200 %</option><option value="300">300 %</option></select></label>
             <button type="button" data-review-crop aria-pressed="false">Seleccionar zona</button>
@@ -230,6 +236,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <details><summary>Corregir título, tempo, notas o silencios</summary>
           <p class="small muted">Corrige el compás seleccionado sin tocar los demás. C4 es do central: C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Deja un espacio entre figuras.</p>
           <div class="import-fields">${[['title','Título'], ['composer','Compositor'], ['arranger','Arreglista'], ['bpm','Tempo (BPM)']].map(([key, label]) => `<label>${label}<input name="${key}" value="${escape(draft[key])}" ${key === 'bpm' ? 'type="number" min="30" max="260"' : ''}></label>`).join('')}
+            <label>Indicación de tempo inicial <input name="openingTempoText" maxlength="48" value="${escape(draft.openingTempoText)}" placeholder="p. ej. Allegro"></label>
             <label>Armadura inicial <select name="key">${keyOptions}</select></label></div>
           <div class="import-fields">${voiceFields.filter(([key]) => draft[key]).map(([key, label]) =>
             `<label>${label}<textarea data-voice="${key}" rows="2"></textarea></label>`).join('')}</div>
@@ -303,7 +310,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <label>Armadura inicial <select name="key">${keyOptions}</select></label>
         <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
         <label>Tempo original (negras/min) <input name="tempo" type="number" min="30" max="260" value="${escape(job.options.tempo)}"></label>
-        ${pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">Automático (volver a leer el PDF)</option>
+        ${!referencePdf && pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">Automático (volver a leer el PDF)</option>
           ${canReuse ? `<option value="reuse"${savedPartial || savedRepair || report.parts?.length > 1 ? ' selected' : ''}>Reinterpretar la última lectura si sigue vigente</option>` : ''}
           ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option>
           <option value="contrast">Ajustar contraste (${report.failed_pages?.length ? 'solo páginas con fallos' : 'páginas seleccionadas'})</option></select></label>` : ''}
@@ -331,7 +338,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         crop.hidden = false;
         zoom.disabled = false;
         status.textContent = '';
-        pageImage = setImage(image, job.source, original.value);
+        pageImage = setImage(image, referencePdf?.id ?? job.source, original.value);
         pageImage.draggable = false;
         image.scrollTo(0, 0);
       }
@@ -423,7 +430,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       }).join('')}</ul>${measure.notes_truncated ? '<p class="muted small">La lista del compás está abreviada.</p>' : ''}`;
     }
     function followPage(measure) {
-      if (original && pages.includes(measure?.page) && Number(original.value) !== measure.page) {
+      if (original && !referencePdf && pages.includes(measure?.page) && Number(original.value) !== measure.page) {
         original.value = measure.page;
         original.onchange();
       }
@@ -895,13 +902,21 @@ export function bindScoreImport({ sound, midi, installed }) {
     await refreshSources(first);
     message(errors.join(' · '));
   });
+  $('reference-source').onchange = () => {
+    const pdf = sources.find((source) => source.id === $('reference-source').value);
+    $('reference-pages').disabled = !pdf;
+    $('reference-pages').value = pdf?.pages === 1 ? '1' : '';
+  };
   $('add').onsubmit = (event) => {
     event.preventDefault();
     void act(async () => {
       if (!selected) return;
       const fields = Object.fromEntries(new FormData($('add')));
       const pages = selected.pages ? pageSelection($('pages').value, selected.pages) : [];
-      await api('jobs', 'POST', { ...fields, source: selected.id, pages, meter: meterValue(fields.meter), tempo: Number(fields.tempo) || null });
+      const pdf = !selected.pages && sources.find((source) => source.id === $('reference-source').value);
+      const referencePdf = pdf && { id: pdf.id, pages: pageSelection($('reference-pages').value, pdf.pages) };
+      await api('jobs', 'POST', { ...fields, source: selected.id, pages, ...(referencePdf && { referencePdf }),
+        meter: meterValue(fields.meter), tempo: Number(fields.tempo) || null });
       await refreshJobs();
       message('Pieza guardada. Puedes elegir otras páginas del mismo documento.');
     })();

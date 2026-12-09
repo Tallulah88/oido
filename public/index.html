@@ -231,6 +231,11 @@
           <h3 id="import-plan-title">Añadir una pieza al lote</h3>
           <form data-import-add>
             <label>Título <input name="title" maxlength="80" required></label>
+            <details data-import-reference-pdf hidden><summary>Adjuntar PDF original para cotejar el MusicXML</summary>
+              <label>PDF original <select aria-label="PDF original" data-import-reference-source></select></label>
+              <label>Páginas del original <input data-import-reference-pages placeholder="Ej.: 2-4,7" disabled></label>
+              <p class="small muted">El PDF se usa solo como referencia. Elige sus páginas al revisar; no se deduce la correspondencia con los compases.</p>
+            </details>
             <label>Compositor (opcional) <input name="composer" maxlength="120"></label>
             <label>Arreglista (opcional) <input name="arranger" maxlength="120"></label>
             <label>Tempo de estudio (opcional) <input name="tempo" type="number" min="30" max="260"></label>

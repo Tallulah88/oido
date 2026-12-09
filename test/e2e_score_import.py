@@ -159,7 +159,7 @@ def run(url, pdf, weak_pdf, data, headed):
         test_compound_meter_retry(page, data)
         test_confirm_partial_bar(page, data)
         test_choose_xml_part(page, data)
-        test_voice_transfer(page, data)
+        test_voice_transfer(page, data, pdf)
         test_simple_repeat(page, data)
         browser.close()
     assert not errors, errors
@@ -471,7 +471,7 @@ def test_choose_xml_part(page, data):
     assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
 
 
-def test_voice_transfer(page, data):
+def test_voice_transfer(page, data, reference_pdf=None):
     source = data / 'cambio-voz.musicxml'
     rest = '<note><rest/><duration>4</duration><voice>2</voice><type>quarter</type><staff>1</staff></note>'
     source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
@@ -482,10 +482,16 @@ def test_voice_transfer(page, data):
     page.locator('[data-import-files]').set_input_files(str(source))
     page.locator('[data-import-source]').select_option(label=source.name)
     page.get_by_label('Título', exact=True).fill('Cambio de voz de prueba')
+    if reference_pdf:
+        page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+        page.get_by_label('PDF original', exact=True).select_option(label=reference_pdf.name)
+        page.get_by_label('Páginas del original', exact=True).fill('2')
     page.get_by_role('button', name='Guardar pieza en el lote').click()
     row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Cambio de voz de prueba')
     page.get_by_role('button', name='Convertir lote').click()
     row.get_by_role('button', name='Revisar').click()
+    if reference_pdf:
+        expect(page.locator('[data-review-image] img')).to_have_attribute('alt', 'Página 2 del PDF original')
     editor = page.locator('[data-correction]')
     editor.get_by_role('button', name='Mover a la otra voz').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
@@ -494,6 +500,16 @@ def test_voice_transfer(page, data):
     page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
     expect(page.locator('[data-voice="rh"]')).to_have_value('rq D4q')
     expect(page.locator('[data-voice="rh2"]')).to_have_value('C4q F4q')
+    page.get_by_label('Indicación de tempo inicial', exact=True).fill('Allegro')
+    page.get_by_role('button', name='Guardar borrador').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score]')).to_contain_text('Allegro')
+    page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    page.get_by_label('Indicación de tempo inicial', exact=True).fill('')
+    page.get_by_role('button', name='Guardar borrador').click()
+    expect(page.locator('[data-review-score]')).not_to_contain_text('Allegro')
 
 
 def test_simple_repeat(page, data):
