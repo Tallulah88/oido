@@ -9,6 +9,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'tools' / 'import-score.py'
@@ -186,21 +187,78 @@ class ImportScoreTests(unittest.TestCase):
             importer.os.utime(executable, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             self.assertNotEqual(before, importer.recognition_fingerprint(source, '1', executable, profile))
 
-    def test_recognition_does_not_prefer_a_shorter_or_thinner_export_with_fewer_errors(self):
+    def test_recognition_ranks_recoverability_and_coverage_not_note_count(self):
         def trial(bars, notes, broken, valid=False):
-            return {'structure': {'bars': bars, 'notes': notes, 'broken': broken, 'missing': 0}, 'valid': valid}
+            return {'structure': {'bars': bars, 'notes': notes, 'broken': broken, 'missing': 0}, 'valid': valid,
+                    'entry': 'export.mxl' if bars else None}
         baseline = trial(30, 280, 3)
-        repaired = trial(30, 282, 0, True)
-        thinner = trial(30, 210, 0, True)
-        shorter = trial(28, 280, 0, True)
-        self.assertIs(importer.choose_recognition([baseline, thinner, shorter]), baseline)
+        repaired = trial(30, 263, 0, True)
+        fewer_errors = trial(30, 250, 1)
+        shorter = trial(28, 280, 0)
+        self.assertIs(importer.choose_recognition([baseline, shorter, fewer_errors]), fewer_errors)
         self.assertIs(importer.choose_recognition([baseline, shorter, repaired]), repaired)
+        self.assertIs(importer.choose_recognition([baseline, shorter]), baseline)
+        unusable = {**trial(0, 0, 0), 'report': {'failed_pages': [1, 2]}}
+        parts = {**trial(0, 0, 0), 'entry': 'parts.mxl'}
+        fragments = {**trial(0, 0, 0), 'report': {'exports': [{'file': 'segment.mxl'}]}}
+        self.assertIs(importer.choose_recognition([unusable, fragments]), fragments)
+        self.assertIs(importer.choose_recognition([unusable, fragments, parts]), parts)
         sound = {**trial(1, 1, 0, True), 'signature': [('c',)]}
         added = {**trial(1, 2, 0, True), 'signature': [('c', 'e')]}
         changed = {**trial(1, 2, 0, True), 'signature': [('d', 'e')]}
         self.assertIs(importer.choose_recognition([sound, added]), sound)
         self.assertIs(importer.choose_recognition([sound, changed, dict(changed)]), sound)
         self.assertIs(importer.choose_recognition([sound, added, dict(added)]), added)
+
+    def test_movement_provenance_preserves_overlapping_pages(self):
+        log = ('| Exporting sheet(s): [#1#2#3]\n| Score gray.mvt1 exported to gray.mxl\n'
+               '| Exporting sheet(s): [#3#4]\n| Score gray.mvt2 exported to gray2.mxl\n')
+        self.assertEqual(importer.export_provenance(log, [Path('gray.mvt1.mxl'), Path('gray.mvt2.mxl'),
+                                                         Path('unmatched.mxl')], [31, 32, 33, 34]),
+                         [{'file': 'gray.mvt1.mxl', 'pages': [31, 32, 33]},
+                          {'file': 'gray.mvt2.mxl', 'pages': [33, 34]}, {'file': 'unmatched.mxl', 'pages': None}])
+
+    def test_adaptive_stops_on_reviewable_draft_and_targets_known_failed_pages(self):
+        xml = f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure></part></score-partwise>'
+        options = SimpleNamespace(part=None, pages='7-8', level=2, title=None, tempo=None, pickup=None, meter=None, key=None)
+        for failed in (False, True):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                calls = []
+
+                def recognize(pdf, pages, executable, folder, dpi, report, adjusted, *rest):
+                    calls.append((folder.name, adjusted))
+                    report['pages'] = [7, 8]
+                    if failed and not adjusted:
+                        report['failed_pages'] = [8]
+                        raise importer.ImportError('No systems')
+                    export = folder / 'score.musicxml'
+                    export.write_text(xml, encoding='utf-8')
+                    return export, [7, 8]
+
+                with patch.object(importer, 'run_audiveris', side_effect=recognize):
+                    report = {'warnings': []}
+                    importer.adaptive_recognition(workspace / 'source.pdf', options, 'audiveris', workspace, report)
+                self.assertEqual(calls, [('omr-vector', None)] + ([('omr-contrast', [8])] if failed else []))
+                self.assertEqual(report['strategies'][-1]['classification'], 'review')
+
+    def test_recognition_policy_distinguishes_transcription_from_missing_staves(self):
+        self.assertEqual(importer.recovery_modes({'transcription_failed_pages': [3]}),
+                         ('vector250', 'contrast', 'binary'))
+        self.assertEqual(importer.recovery_modes({'failed_pages': [3]}), ('contrast', 'binary'))
+        candidate = {'valid': True, 'structure': {'broken': 0, 'missing': 1}, 'report': {}}
+        self.assertFalse(importer.usable_recognition(candidate))
+
+    def test_ocr_metronome_truncated_sound_is_tentatively_recovered(self):
+        for rate, sound, bpm in [('1oo', '1', 100), ('7o', '7', 70), ('1oo', '92', 92),
+                                 ('7o', '10', 10), ('70–80', 'invalid', None)]:
+            with self.subTest(rate=rate, sound=sound):
+                warnings = []
+                direction = importer.ET.fromstring(f'<direction><direction-type><metronome><beat-unit>quarter</beat-unit>'
+                                                   f'<per-minute>{rate}</per-minute></metronome></direction-type>'
+                                                   f'<sound tempo="{sound}"/></direction>')
+                self.assertEqual(importer.direction_tempo(direction, lambda s, _: warnings.append(s)), bpm)
+                self.assertTrue(warnings)
 
     def test_six_eight_retains_written_meter_and_dotted_tempo(self):
         attributes = ATTR.replace('<beats>2</beats><beat-type>4</beat-type>', '<beats>6</beats><beat-type>8</beat-type>')

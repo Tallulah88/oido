@@ -5,7 +5,6 @@ Pass a public-domain piano .mxl and a new output directory; all material stays l
 """
 import argparse
 from collections import Counter
-from difflib import SequenceMatcher
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,9 +15,9 @@ import verovio
 from import_score_test import importer
 
 
-def render(reference, pdf):
+def render(reference, pdf, options=None):
     toolkit = verovio.toolkit()
-    toolkit.setOptions({'pageWidth': 2100, 'pageHeight': 2970, 'scale': 42})
+    toolkit.setOptions({'pageWidth': 2100, 'pageHeight': 2970, 'scale': 42, **(options or {})})
     xml = importer.ET.tostring(importer.read_score(reference), encoding='unicode')
     if not toolkit.loadData(xml) or not toolkit.getPageCount():
         raise ValueError('Verovio could not typeset the reference')
@@ -31,6 +30,36 @@ def render(reference, pdf):
     return toolkit.getPageCount()
 
 
+def align_bars(written, recognized):
+    # Prefer an exact or similar measure over positional alignment across insertions/deletions.
+    a, b = list(map(Counter, written)), list(map(Counter, recognized))
+    m, n = len(a), len(b)
+    costs = [[0.0] * (n + 1) for _ in range(m + 1)]
+    move = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        costs[i][0], move[i][0] = i, 1
+    for j in range(1, n + 1):
+        costs[0][j], move[0][j] = j, 2
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            overlap = (a[i - 1] & b[j - 1]).total()
+            similarity = 2 * overlap / max(1, len(written[i - 1]) + len(recognized[j - 1]))
+            options = (costs[i - 1][j - 1] + 1 - similarity, costs[i - 1][j] + 1, costs[i][j - 1] + 1)
+            move[i][j] = min(range(3), key=options.__getitem__)
+            costs[i][j] = options[move[i][j]]
+    pairs = []
+    while m or n:
+        direction = move[m][n]
+        if direction == 0:
+            m, n = m - 1, n - 1
+            pairs.append((m, n))
+        elif direction == 1:
+            m -= 1
+        else:
+            n -= 1
+    return list(reversed(pairs))
+
+
 def compare(reference, result):
     def normalized(root):
         _, bars = importer.musical_structure(root)
@@ -40,9 +69,9 @@ def compare(reference, result):
             out.append(tuple(sorted((*e[:3], ids[e[2]].index(e[3]), *e[4:]) for e in bar)))
         return out
     written, recognized = normalized(reference), normalized(result)
-    alignment = SequenceMatcher(None, written, recognized, autojunk=False).get_opcodes()
+    alignment = align_bars(written, recognized)
     report = {'bars': [len(written), len(recognized)],
-              'exact_bars': sum(j - i for tag, i, j, _, _ in alignment if tag == 'equal')}
+              'exact_bars': sum(written[i] == recognized[j] for i, j in alignment)}
     fields = {'notes': (lambda e: e[4] != 'rest', (0, 1, 2, 4, 5, 6)),
               'pitches': (lambda e: e[4] != 'rest', (4, 5, 6)),
               'durations': (lambda e: True, (1,)),
@@ -51,15 +80,18 @@ def compare(reference, result):
     for name, (include, indices) in fields.items():
         def counts(bar):
             return Counter(tuple(e[i] for i in indices) for e in bar if include(e))
-        correct = sum(sum((counts(a) & counts(b)).values()) for tag, i, j, k, l in alignment
-                      if tag in ('equal', 'replace') for a, b in zip(written[i:j], recognized[k:l]))
+        correct = sum((counts(written[i]) & counts(recognized[j])).total() for i, j in alignment)
         report[name] = [correct, sum(sum(counts(b).values()) for b in written), sum(sum(counts(b).values()) for b in recognized)]
-    for name, xpath in [('keys', './/attributes/key/fifths'), ('meter', './/attributes/time/beats'),
+    for name, xpath in [('keys', './/attributes/key'), ('meter', './/attributes/time'), ('clefs', './/attributes/clef'),
                         ('tempo', './/direction/sound[@tempo]'), ('slurs', './/notations/slur'),
-                        ('dynamics', './/direction-type/dynamics'), ('repeats', './/barline/repeat')]:
+                        ('dynamics', './/direction-type/dynamics'), ('wedges', './/direction-type/wedge'),
+                        ('repeats', './/barline/repeat'), ('endings', './/barline/ending'),
+                        ('articulations', './/notations/articulations'), ('ornaments', './/notations/ornaments'),
+                        ('tuplets', './/time-modification'), ('lyrics', './/lyric/text'),
+                        ('harmony', './/harmony/root/root-step'), ('fingering', './/technical/fingering')]:
         items = lambda root: Counter(((e.text or '').strip(),
                                       (e.get('tempo') if name == 'tempo' else e.get('type') or e.get('direction')),
-                                      tuple(child.tag for child in e))
+                                      tuple((child.tag, (child.text or '').strip()) for child in e))
                                      for e in root.findall(xpath))
         a, b = items(reference), items(result)
         report[name] = [sum((a & b).values()), a.total(), b.total()]
@@ -75,7 +107,7 @@ if __name__ == '__main__':
     pdf = args.output / 'reference.pdf'
     pages = render(args.musicxml, pdf)
     options = SimpleNamespace(title=None, part=None, level=3, meter=None, key=None, pickup=None, tempo=None,
-                              pages=f'1-{pages}' if pages > 1 else '1', adaptive=True, compare=True,
+                              pages=f'1-{pages}' if pages > 1 else '1', adaptive=True, exhaustive=True,
                               audiveris=importer.find_audiveris(), review_source=True)
     try:
         importer.make_draft(pdf, options, args.output)

@@ -166,6 +166,9 @@ export function bindScoreImport({ sound, installed }) {
     const count = draft ? validateSong(draft).bars : 0;
     const firstBar = draft?.pickup ? 0 : 1;
     const barOptions = Array.from({ length: count }, (_, n) => `<option value="${n}">${firstBar + n}</option>`).join('');
+    const exportsList = (exports) => exports?.length > 1 ? `<ul>${exports.map((item) =>
+      `<li>${escape(item.file)} · ${item.pages?.length ? `páginas ${item.pages.map(escape).join(', ')}` : 'páginas sin confirmar'}</li>`
+    ).join('')}</ul>` : '';
     $('setup').hidden = true;
     const pane = $('review');
     pane.hidden = false;
@@ -176,13 +179,16 @@ export function bindScoreImport({ sound, installed }) {
       ${report.contrast_pages?.length ? `<p>Contraste ajustado en las páginas ${report.contrast_pages.map(escape).join(', ')}. La vista del PDF sigue mostrando el original.</p>` : ''}
       ${report.preview_error ? `<p>${escape(report.preview_error)}</p>` : ''}
       ${report.reused_musicxml ? '<p class="small muted">Se reutilizó el MusicXML del intento anterior.</p>' : ''}
+      ${!report.strategies?.length ? exportsList(report.exports) : ''}
       ${report.strategies?.length > 1 ? `<details><summary>Comparar ${report.strategies.length} estrategias de reconocimiento</summary>
-        <p class="small">La selección favorece lecturas completas, con menos carencias de métrica y cabecera. No certifica alturas ni sustituye el cotejo musical.</p>
+        <p class="small">Se priorizan los borradores que se pueden revisar y las lecturas que conservan más compases sin perder páginas. La selección no certifica la fidelidad al original.</p>
         <ul>${report.strategies.map((s) => `<li><strong>${escape(({ vector: 'PDF original', contrast: 'Contraste',
           gray: 'Escala de grises', binary: 'Binarización', grouping: 'Agrupación de pentagramas', vector250: 'PDF original' })[s.mode] ?? s.mode)} · ${escape(s.dpi)} ppp${s.mode === report.selected_strategy ? ' · Seleccionada' : ''}</strong>:
-          ${s.musicxml ? `${escape(s.structure.bars)} compases, ${escape(s.structure.notes)} notas, ${escape(s.structure.rests)} silencios, ${escape(s.structure.broken)} compases con anomalías estructurales` : 'No produjo un MusicXML completo'}.
+          ${s.musicxml ? `${escape(s.structure.bars)} compases, ${escape(s.structure.notes)} notas, ${escape(s.structure.rests)} silencios, ${escape(s.structure.broken)} compases con anomalías estructurales` : s.exports?.length ? 'Solo exportó fragmentos, conservados por separado' : 'No produjo un MusicXML aprovechable'}.
           ${s.failed_pages.length ? ` Páginas sin sistemas: ${s.failed_pages.map(escape).join(', ')}.` : ''}
-          ${s.musicxml && s.valid ? ' Borrador válido, falta cotejo.' : s.musicxml ? ' No supera la validación de Oído.' : ''}</li>`).join('')}</ul></details>` : ''}
+          ${s.transcription_failed_pages?.length ? ` Fallo al transcribir las páginas ${s.transcription_failed_pages.map(escape).join(', ')}.` : ''}
+          ${s.musicxml && s.valid ? ' Borrador válido, falta cotejo.' : s.musicxml ? ' Lectura parcial, no instalable.' : ''}
+          ${Number.isFinite(s.elapsed_seconds) ? ` ${escape(s.elapsed_seconds)} s.` : ''}${exportsList(s.exports)}</li>`).join('')}</ul></details>` : exportsList(report.strategies?.[0]?.exports)}
       ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${pages.length ?
@@ -253,13 +259,15 @@ export function bindScoreImport({ sound, installed }) {
           </details></form>` : ''}
         ${Object.keys(job.options.repairs ?? {}).length || Object.keys(job.options.partials ?? {}).length ? '<p class="small">Hay correcciones guardadas para el reconocimiento actual. <button type="button" data-review-discard>Descartar correcciones de compás</button></p>' : ''}
         <form data-review-retry><div class="import-fields">
-        <label>Parte de piano <input name="part" value="${escape(job.options.part)}" placeholder="P1"></label>
+        <label>Parte de piano ${report.parts?.length > 1 ? `<select name="part" required><option value="">Elige la parte del original</option>
+          ${report.parts.map((p) => `<option value="${escape(p.id)}"${p.id === job.options.part ? ' selected' : ''}>${escape(p.id)}${p.name ? ` · ${escape(p.name)}` : ''} · ${escape(p.measures)} ${p.measures === 1 ? 'compás' : 'compases'}</option>`).join('')}</select>` :
+          `<input name="part" value="${escape(job.options.part)}" placeholder="P1">`}</label>
         <label>Compás inicial <select name="meter">${$('add').elements.meter.innerHTML}</select></label>
         <label>Armadura inicial <select name="key">${keyOptions}</select></label>
         <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
         <label>Tempo original (negras/min) <input name="tempo" type="number" min="30" max="260" value="${escape(job.options.tempo)}"></label>
         ${pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">Automático (volver a leer el PDF)</option>
-          ${canReuse ? `<option value="reuse"${savedPartial || savedRepair ? ' selected' : ''}>Reinterpretar la última lectura si sigue vigente</option>` : ''}
+          ${canReuse ? `<option value="reuse"${savedPartial || savedRepair || report.parts?.length > 1 ? ' selected' : ''}>Reinterpretar la última lectura si sigue vigente</option>` : ''}
           ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option>
           <option value="contrast">Ajustar contraste (${report.failed_pages?.length ? 'solo páginas con fallos' : 'páginas seleccionadas'})</option></select></label>` : ''}
         </div><button type="submit">Reintentar conversión</button></form>`}`;

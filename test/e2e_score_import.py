@@ -137,6 +137,7 @@ def run(url, pdf, weak_pdf, data, headed):
         test_contrast_retry(page, weak_pdf)
         test_compound_meter_retry(page, data)
         test_confirm_partial_bar(page, data)
+        test_choose_xml_part(page, data)
         test_simple_repeat(page, data)
         browser.close()
     assert not errors, errors
@@ -344,6 +345,35 @@ def test_confirm_partial_bar(page, data):
     selected = page.locator('[data-review-bar]').select_option(label='2')
     assert selected == ['1'], selected
     expect(page.locator('[data-voice="rh"]')).to_have_value('D4h.')
+
+
+def test_choose_xml_part(page, data):
+    source = data / 'dos-partes.musicxml'
+    tempo = ('<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>7o</per-minute>'
+             '</metronome></direction-type><sound tempo="7"/></direction>')
+    source.write_text('<score-partwise><part-list>'
+                      '<score-part id="P1"><part-name>Parte A</part-name></score-part>'
+                      '<score-part id="P2"><part-name>Parte B</part-name></score-part></part-list>'
+                      f'<part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure></part>'
+                      f'<part id="P2"><measure number="1">{ATTR}{tempo}{note("D4", 8, "half")}</measure></part>'
+                      '</score-partwise>', encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(str(source))
+    page.locator('[data-import-source]').select_option(label=source.name)
+    page.get_by_label('Título', exact=True).fill('Partes separadas de prueba')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Partes separadas de prueba')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    chooser = page.locator('[data-review-retry] select[name="part"]')
+    expect(chooser.locator('option')).to_have_text(['Elige la parte del original', 'P1 · Parte A · 1 compás', 'P2 · Parte B · 1 compás'])
+    chooser.select_option('P2')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    row.get_by_role('button', name='Revisar').click()
+    page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    expect(page.locator('[data-voice="rh"]')).to_have_value('D4h')
+    expect(page.locator('[data-review-form] input[name="bpm"]')).to_have_value('70')
+    assert not page.get_by_label('He cotejado esta versión', exact=False).is_checked()
 
 
 def test_simple_repeat(page, data):
