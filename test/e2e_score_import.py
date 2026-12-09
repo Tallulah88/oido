@@ -272,7 +272,10 @@ def test_duration_repair(page, data):
     page.get_by_role('button', name='Convertir lote').click()
     row.get_by_role('button', name='Ver error').click()
     expect(page.locator('[data-review-bar-actions] [data-review-repair]')).to_be_visible()
-    page.get_by_text('Corregir compás 1', exact=True).click()
+    page.locator('svg [data-fragment-note="0"] .draft-hit').click()
+    expect(page.locator('[data-repair-toggle]')).to_have_attribute('aria-expanded', 'true')
+    expect(page.locator('[data-correction] [data-figure-choice]')).to_be_focused()
+    expect(page.locator('[data-correction] [data-figure-choice]')).to_have_value('1 · Do4 · Negra')
     page.get_by_text('Editar voces como texto', exact=True).click()
     right = page.locator('textarea[name="1:1"]')
     left = page.locator('textarea[name="2:1"]')
@@ -285,6 +288,16 @@ def test_duration_repair(page, data):
     editor.get_by_role('button', name='Deshacer').click()
     expect(right).to_have_value('C4q')
     editor.get_by_role('button', name='Rehacer').click()
+    expect(page.locator('[data-repair-draft-status]')).to_have_text('Borrador guardado. Aún no está aplicado.')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    page.get_by_text('Corregir compás 1', exact=True).click()
+    page.get_by_text('Editar voces como texto', exact=True).click()
+    expect(right).to_have_value('C4q D4q')
+    expect(left).to_have_value('C3q')
+    expect(page.locator('[data-repair-draft-status]')).to_contain_text('Borrador recuperado')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Aplica o descarta el borrador')
     page.locator('[data-repair-confirm]').check()
     save = page.get_by_role('button', name='Guardar corrección del compás')
     save.click()
@@ -295,6 +308,10 @@ def test_duration_repair(page, data):
     page.locator('[data-repair-confirm]').check()
     save.click()
     expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
+    right.fill('C4q')
+    expect(page.locator('[data-repair-draft-status]')).to_have_text('Borrador guardado. Aún no está aplicado.')
+    page.get_by_role('button', name='Descartar borrador del compás').click()
+    expect(page.get_by_role('button', name='Descartar borrador del compás')).to_be_hidden()
     page.get_by_role('button', name='Volver al lote').click()
     row.get_by_role('button', name='Ver error').click()
     page.get_by_text('Corregir compás 1', exact=True).click()
@@ -713,21 +730,38 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         assert not errors, errors
 
 
+def run_rhythm_workflow(url, data, headed):
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 400, 'height': 850}, permissions=['midi', 'midi-sysex'])
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        test_duration_repair(page, data)
+        assert not errors, errors
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('pdf', type=Path, help='One-page public-domain Petzold minuet (Mutopia A4)')
+    parser.add_argument('pdf', type=Path, nargs='?', help='One-page public-domain Petzold minuet (Mutopia A4)')
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--install-root', type=Path, default=ROOT)
-    parser.add_argument('--compare', action='store_true', help='Exercise all engines on the two-page Bach BWV 846 benchmark PDF')
-    parser.add_argument('--repair-pitch', action='store_true', help='Exercise a synthetic bad pitch next to a reference PDF')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--compare', action='store_true', help='Exercise all engines on the two-page Bach BWV 846 benchmark PDF')
+    modes.add_argument('--repair-pitch', action='store_true', help='Exercise a synthetic bad pitch next to a reference PDF')
+    modes.add_argument('--repair-rhythm', action='store_true', help='Exercise synthetic graphical rhythm repair without a PDF')
     parser.add_argument('--screenshots', type=Path)
     args = parser.parse_args()
+    if args.pdf is None and not args.repair_rhythm:
+        parser.error('a PDF is required unless --repair-rhythm is used')
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
         work = Path(tmp)
         env = os.environ.copy()
         python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
         pdf = work / 'minueto.pdf'
-        if not args.compare and not args.repair_pitch:
+        if not (args.compare or args.repair_pitch or args.repair_rhythm):
             subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
                 'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
                 str(args.pdf), str(pdf)], check=True)
@@ -751,6 +785,8 @@ if __name__ == '__main__':
                 print('COMPARISON E2E OK: Edge, tres motores, PDF original y esfuerzo local')
             elif args.repair_pitch:
                 run_pitch_workflow(url, args.pdf, args.screenshots, args.headed)
+            elif args.repair_rhythm:
+                run_rhythm_workflow(url, work / 'data', args.headed)
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')

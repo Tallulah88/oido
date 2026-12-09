@@ -33,7 +33,7 @@ function previewEvents(notes, bpm) {
 function writtenPitch(note) {
   return note.rest ? 'Silencio' : `${note.step ?? '?'}${({'-2': '♭♭', '-1': '♭', 1: '♯', 2: '𝄪'})[note.alter] ?? ''}${note.octave ?? ''}`;
 }
-function draftStaff(notes, highlighted) {
+function draftStaff(notes, highlighted, editRests) {
   const axis = notes.every((note) => Number.isFinite(note.onset));
   const onsets = axis ? [...new Set(notes.map((note) => note.onset))].sort((a, b) => a - b) : notes.map((_, i) => i);
   const width = Math.max(340, 68 + onsets.length * 27);
@@ -51,7 +51,7 @@ function draftStaff(notes, highlighted) {
       .map((p) => `<line x1="${x - 9}" x2="${x + 9}" y1="${bottom - 4 * p}" y2="${bottom - 4 * p}"/>`).join('');
     const pitch = escape(writtenPitch(note));
     const blank = note.type === 'half' || note.type === 'whole';
-    return `<g ${note.step ? `role="button" tabindex="0" data-fragment-note="${i}" aria-pressed="false"` : ''}
+    return `<g ${note.step || (editRests && note.rest) ? `role="button" tabindex="0" data-fragment-note="${i}" aria-pressed="false"` : ''}
       class="${highlighted.has(i) ? 'draft-issue' : ''}" aria-label="${pitch} · voz ${escape(note.voice)}">
       <title>${pitch} · ${escape(figures[note.type] ?? note.type ?? 'Figura')} · voz ${escape(note.voice)}</title>
       ${ledger}${note.rest ? `<path d="M${x - 4} ${y - 4}h8v6h-8z"/>` :
@@ -104,7 +104,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   const $ = (name) => dialog.querySelector(`[data-import-${name}]`);
   const message = (text) => { $('message').textContent = text; };
   let sources = [], jobs = [], selected, page = 1, timer, audio = 0, openingReview = false, stopReviewClock, comparisonParent, pendingNote;
-  let jobRefresh = Promise.resolve(), refreshPending = 0, loadingManifest = false, initializing = false;
+  let jobRefresh = Promise.resolve(), repairSave = Promise.resolve(), refreshPending = 0, loadingManifest = false, initializing = false;
   const syncStart = () => { $('start').disabled = initializing || loadingManifest || !jobs.some((j) => j.status === 'guardada'); };
   let recording = false;
   const active = (row) => ['en cola', 'convirtiendo', 'cancelando'].includes(row.status);
@@ -266,7 +266,9 @@ export function bindScoreImport({ sound, midi, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures } = await api(`jobs/${job.id}/review`);
+    await repairSave;
+    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair } =
+      await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
     stopReviewClock?.();
@@ -385,20 +387,23 @@ export function bindScoreImport({ sound, midi, installed }) {
         <p class="small muted">Crea otro borrador con el importador actual, sin volver a reconocer el PDF. Este borrador y sus correcciones no cambian. Guarda primero cualquier edición abierta que quieras conservar.</p>
         <button type="button" data-review-reanalyze>Crear otra revisión</button>
       </details>` : ''}` : `${repair ? `<form data-review-repair>
-        <details><summary>Corregir compás ${escape(repair.label)}</summary>
+        <button type="button" data-repair-toggle aria-expanded="false" aria-controls="import-repair-editor">Corregir compás ${escape(repair.label)}</button>
+        <div id="import-repair-editor" data-repair-fields hidden>
           <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
           ${repair.overlap ? '<p>Las voces con figuras solapadas se dejan vacías en el editor. Sigue viendo todas las figuras detectadas en el detalle del compás. Reconstruye esas voces cotejando el PDF.</p>' : ''}
           <div data-correction></div>
           <details><summary>Editar voces como texto</summary>
           <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>
-          <div class="import-fields">${Object.entries(savedRepair ?? repair.voices).map(([key, value]) => {
+          <div class="import-fields">${Object.entries(pendingRepair ?? savedRepair ?? repair.voices).map(([key, value]) => {
             const [staff, voice] = key.split(':');
             return `<label>${staff === '1' ? 'Mano derecha' : 'Mano izquierda'} · Voz ${escape(voice)}
               <textarea name="${escape(key)}" rows="2" maxlength="2000" required>${escape(value)}</textarea></label>`;
           }).join('')}</div></details>
+          <p class="small muted" data-repair-draft-status aria-live="polite">${pendingRepair ? 'Borrador recuperado. Aún no está aplicado.' : ''}</p>
           <label><input type="checkbox" data-repair-confirm required> He cotejado todas las voces de este compás con el original.</label>
-          <button type="submit">Guardar corrección del compás</button>
-        </details></form>` : ''}
+          <div class="import-actions"><button type="submit">Guardar corrección del compás</button>
+            <button type="button" data-discard-repair-draft ${pendingRepair ? '' : 'hidden'}>Descartar borrador del compás</button></div>
+        </div></form>` : ''}
         ${report.partial_candidate ? `<form data-review-partial-form>
           <details><summary>Confirmar compás parcial ${escape(report.partial_candidate.label)}</summary>
             <p>Todas las voces reconocidas terminan a las ${escape(report.partial_candidate.beats)} negras en vez de ${escape(report.partial_candidate.nominal)}. Confirma solo si el original también tiene un compás parcial; si falta alguna figura, corrige las notas.</p>
@@ -640,8 +645,15 @@ export function bindScoreImport({ sound, midi, installed }) {
       const play = q('[data-review-draft-play]'), stop = q('[data-review-draft-stop]');
       const barActions = q('[data-review-bar-actions]');
       const issues = report.issues ?? [];
+      const repairToggle = q('[data-repair-toggle]'), repairFields = q('[data-repair-fields]');
+      let repairEditor;
       if (correction) barActions.append(correction);
       if (partialForm) barActions.append(partialForm);
+      function showRepair(open) {
+        repairFields.hidden = !open;
+        repairToggle.setAttribute('aria-expanded', String(open));
+      }
+      if (repairToggle) repairToggle.onclick = () => showRepair(repairFields.hidden);
       const bpm = Number(job.options.tempo) || 80;
       play.onclick = act(async () => {
         const measure = report.measures?.[Number(selected?.value)];
@@ -707,28 +719,57 @@ export function bindScoreImport({ sound, midi, installed }) {
             } finally { submit.disabled = false; }
           })();
         };
+        selectMark(event);
+      }
+      function selectMark(event) {
         for (const button of fragment.querySelectorAll('[data-fragment-note]')) {
           button.setAttribute('aria-pressed', String(Number(button.dataset.fragmentNote) === event));
         }
       }
+      function selectFigure(index, event) {
+        const note = report.measures[index]?.notes?.[event];
+        if (!note) return;
+        if (repairEditor && index === repair.index && !note.grace) {
+          const voice = [...correction.querySelectorAll('textarea')].findIndex((input) => input.name === `${note.staff}:${note.voice}`);
+          const midi = previewMidi(note.step, note.octave, note.alter);
+          const wasOpen = !repairFields.hidden;
+          showRepair(true);
+          const found = repairEditor.selectAt(voice, note.onset, (item) =>
+            Math.abs(item.dur - note.duration) < 1e-8 &&
+            (note.rest ? item.rest : item.notes.some((pitch) => pitch.midi === midi)));
+          if (found) {
+            editor.replaceChildren();
+            selectMark(event);
+            return;
+          }
+          if (note.rest) {
+            message('No hay una figura equivalente en esa voz del borrador. Selecciona la figura desde los controles del compás.');
+            return;
+          }
+          showRepair(wasOpen);
+        }
+        editNote(index, event);
+      }
       function showFragment(index) {
         const notes = report.measures[index]?.notes ?? [];
+        const editRests = index === repair?.index;
         editor.replaceChildren();
-        fragment.innerHTML = notes.length ? `<p class="small muted">Vista de trabajo de las figuras detectadas. Selecciona una nota para corregir su altura.</p>
-          ${draftStaff(notes, new Set(issues.filter((issue) => issue.index === index).map((issue) => issue.event)))}
+        fragment.innerHTML = notes.length ? `<p class="small muted">${editRests ?
+          'Selecciona una figura para buscarla en el editor del compás.' : 'Selecciona una nota para corregir su altura.'}</p>
+          ${draftStaff(notes, new Set(issues.filter((issue) => issue.index === index).map((issue) => issue.event)), editRests)}
           <div class="import-fragment" aria-label="Figuras detectadas">${notes.map((note, i) => {
             const marked = issues.some((issue) => issue.index === index && issue.event === i);
             return `<button type="button" data-fragment-note="${i}" data-problem="${marked}" aria-pressed="false"
-              ${note.step ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figures[note.type] ?? note.type ?? 'Figura')} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;
+              ${note.step || (editRests && note.rest) ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figures[note.type] ?? note.type ?? 'Figura')} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;
           }).join('')}</div>` : '<p>No hay figuras reconocidas en este compás.</p>';
         fragment.onclick = (event) => {
           const button = event.target.closest('[data-fragment-note]');
-          if (button) editNote(index, Number(button.dataset.fragmentNote));
+          if (button) selectFigure(index, Number(button.dataset.fragmentNote));
         };
         fragment.onkeydown = (event) => {
           if (!['Enter', ' '].includes(event.key) || !event.target.matches('svg [data-fragment-note]')) return;
           event.preventDefault();
-          editNote(index, Number(event.target.dataset.fragmentNote));
+          selectFigure(index, Number(event.target.dataset.fragmentNote));
         };
         const issue = issues.find((item) => item.index === index);
         if (issue) editNote(index, issue.event);
@@ -766,11 +807,11 @@ export function bindScoreImport({ sound, midi, installed }) {
       const meter = q('[data-review-retry]').elements.meter;
       meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
       q('[data-review-retry]').elements.key.value = job.options.key ?? '';
-      let unsavedRepair = false;
+      let unsavedRepair = Boolean(pendingRepair);
       if (partialForm) partialForm.onsubmit = (e) => {
         e.preventDefault();
         return act(async () => {
-          if (unsavedRepair) throw new Error('Hay una edición de figuras sin guardar. Vuelve a abrir la revisión si quieres descartarla.');
+          if (unsavedRepair) throw new Error('Aplica o descarta el borrador de figuras antes de confirmar un compás parcial.');
           await api(`jobs/${job.id}/save-partial`, 'POST', {
             attempt: job.folder, index: report.partial_candidate.index, confirmed: q('[data-partial-confirm]').checked,
           });
@@ -780,28 +821,54 @@ export function bindScoreImport({ sound, midi, installed }) {
         })();
       };
       if (correction) {
+        const draftStatus = q('[data-repair-draft-status]'), discardDraft = q('[data-discard-repair-draft]');
+        const inputs = [...correction.querySelectorAll('textarea')];
+        const repairData = () => ({ attempt: job.folder, index: repair.index,
+          voices: Object.fromEntries(inputs.map(({ name, value }) => [name, value])) });
+        let revision = 0;
         const markEdited = () => {
           unsavedRepair = true;
           q('[data-repair-confirm]').checked = false;
+          discardDraft.hidden = false;
+          draftStatus.textContent = 'Guardando borrador…';
+          const version = ++revision;
+          const data = repairData();
+          repairSave = repairSave.then(async () => {
+            if (version !== revision) return;
+            await api(`jobs/${job.id}/save-repair-draft`, 'POST', data);
+            if (version === revision) draftStatus.textContent = 'Borrador guardado. Aún no está aplicado.';
+          }).catch((error) => {
+            if (version === revision) draftStatus.textContent = `No se pudo guardar el borrador: ${error.message}`;
+          });
         };
-        const inputs = [...correction.querySelectorAll('textarea')];
-        mountCorrection(q('[data-correction]'), inputs.map((input) => ({
+        repairEditor = mountCorrection(q('[data-correction]'), inputs.map((input) => ({
           input, label: input.labels[0].textContent.trim(), hand: input.name.slice(0, 2),
         })), markEdited, message);
         for (const input of inputs) input.addEventListener('input', markEdited);
+        const writeRepair = async (action, data, finish) => {
+          if (correction.inert) return;
+          correction.inert = true;
+          try {
+            await repairSave;
+            await api(`jobs/${job.id}/${action}`, 'POST', data);
+            await finish();
+          } finally { correction.inert = false; }
+        };
         correction.onsubmit = (event) => {
           event.preventDefault();
-          void act(async () => {
-            await api(`jobs/${job.id}/save-repair`, 'POST', { attempt: job.folder, index: repair.index,
-              confirmed: q('[data-repair-confirm]').checked, voices: Object.fromEntries(new FormData(correction)) });
+          void act(() => writeRepair('save-repair', { ...repairData(), confirmed: q('[data-repair-confirm]').checked }, async () => {
             unsavedRepair = false;
+            discardDraft.hidden = true;
+            draftStatus.textContent = '';
             await refreshJobs();
             message('Corrección guardada. Reintenta para comprobar toda la partitura.');
-          })();
+          }))();
         };
+        discardDraft.onclick = act(() => writeRepair('discard-repair-draft', { attempt: job.folder }, () => renderReview(job)));
       }
       const discard = q('[data-review-discard]');
       if (discard) discard.onclick = act(async () => {
+        await repairSave;
         await api(`jobs/${job.id}/discard-repair`, 'POST', { attempt: job.folder });
         await refreshJobs();
         const latest = jobs.find((row) => row.id === job.id);
@@ -809,7 +876,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         message('Correcciones de compás descartadas. El archivo original no ha cambiado.');
       });
       q('[data-review-retry]').onsubmit = act(async (event) => {
-        if (unsavedRepair) throw new Error('Guarda la corrección del compás antes de reintentar.');
+        if (unsavedRepair) throw new Error('Aplica o descarta el borrador de figuras antes de reintentar.');
         const form = event.target, values = new FormData(form);
         await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
           key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,

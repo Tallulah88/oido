@@ -248,12 +248,32 @@ export function mountCorrection(root, fields, commit, reportError) {
   selected.onchange = controls;
   for (const { input } of fields) input.addEventListener('input', () => refresh());
   refresh();
+  function select(staff, index) {
+    voice.selectedIndex = staff;
+    refresh(index);
+    selected.focus();
+  }
   return {
     reset() { past.length = 0; future.length = 0; refresh(0); },
-    select(staff, index) {
-      voice.selectedIndex = staff;
-      refresh(index);
-      selected.focus();
+    select,
+    selectAt(staff, onset, matches) {
+      if (!fields[staff] || !Number.isFinite(onset)) return false;
+      let beat = 0, index = 0;
+      for (const token of tokens(fields[staff].input.value)) {
+        if (/^\{(?:treble|bass)\}$/.test(token)) continue;
+        if (!figure.test(token)) return false;
+        let event;
+        try { event = parseToken(token); }
+        catch { return false; }
+        if (Math.abs(beat - onset) < 1e-8 && matches(event)) {
+          select(staff, index);
+          return true;
+        }
+        if (beat > onset) return false;
+        beat += event.dur;
+        index++;
+      }
+      return false;
     },
   };
 }
