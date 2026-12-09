@@ -489,6 +489,95 @@ def validate(file):
         raise ImportError('Oído rechazó el JSON: ' + result.stderr.strip())
 
 
+def make_draft(source, args, workspace):
+    report = {'input': source.name, 'pages': [], 'measures': [], 'warnings': []}
+    try:
+        if not source.is_file():
+            raise ImportError(f'No se encontró el archivo: {source}')
+        if source.suffix.lower() == '.pdf':
+            executable = shutil.which(args.audiveris)
+            if not executable:
+                raise ImportError('No se encontró Audiveris. Instálalo o indica su ejecutable con --audiveris.')
+            source, report['pages'] = run_audiveris(source, args.pages, executable, workspace)
+        elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
+            raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
+        report['musicxml'] = source.name
+        if source.parent != workspace:
+            report['musicxml'] = 'original' + source.suffix
+            shutil.copyfile(source, workspace / report['musicxml'])
+        song = convert(read_score(source), args, report)
+        candidate = workspace / 'borrador.json'
+        candidate.write_text(json.dumps(song, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        validate(candidate)
+        report['draft_valid'] = True
+    except Exception as exc:
+        report.update(draft_valid=False, error=str(exc))
+        raise
+    finally:
+        write_json(workspace / 'revision.json', report)
+    return report
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+IMPORT_ERRORS = (ValueError, TypeError, OSError, ET.ParseError, RuntimeError, zipfile.BadZipFile, KeyError)
+
+
+def batch_entries(manifest):
+    entries = json.loads(manifest.read_text(encoding='utf-8-sig'))
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 100:
+        raise ImportError('El manifiesto debe contener entre 1 y 100 entradas.')
+    seen = set()
+    for i, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict) or set(entry) - {'name', 'title', 'input', 'pages'}:
+            raise ImportError(f'Entrada {i}: solo admite name, title, input y pages (opcional).')
+        for field in ('name', 'title', 'input'):
+            if not isinstance(entry.get(field), str) or not entry[field].strip():
+                raise ImportError(f'Entrada {i}: falta un valor para {field}.')
+        name = entry['name']
+        if not valid_name(name) or name in seen:
+            raise ImportError(f'Entrada {i}: nombre no válido o duplicado: {name}.')
+        seen.add(name)
+        pages = entry.get('pages')
+        if 'pages' in entry:
+            if not isinstance(pages, str) or not pages.strip():
+                raise ImportError(f'Entrada {i}: pages debe ser un texto, por ejemplo "8" o "20-22".')
+            parse_pages(pages, 100000)
+        yield name, entry['title'], (manifest.parent / entry['input']).resolve(), pages
+
+
+def valid_name(name):
+    return re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', name) and not re.fullmatch(
+        r'con|prn|aux|nul|com[1-9]|lpt[1-9]', name)
+
+
+def run_batch(entries, args, workspace):
+    results = []
+    failed = False
+    summary = workspace / 'resumen.json'
+    for name, title, source, pages in entries:
+        print(f'[{len(results) + 1}/{len(entries)}] {title}', flush=True)
+        folder = workspace / name
+        folder.mkdir()
+        job = argparse.Namespace(audiveris=args.audiveris, title=title, pages=pages,
+                                 part=None, tempo=None, level=2, meter=None, key=None, pickup=None)
+        result = {'name': name, 'title': title, 'report': f'{name}/revision.json'}
+        try:
+            report = make_draft(source, job, folder)
+            result.update(status='para revisar', warnings=len(report['warnings']), draft=f'{name}/borrador.json')
+        except IMPORT_ERRORS as exc:
+            failed = True
+            result.update(status='requiere corrección', error=str(exc))
+        results.append(result)
+        write_json(summary, results)
+        print(f"  {result['status']}" + (f": {result['error']}" if 'error' in result else
+                                       f" ({result['warnings']} avisos)"), flush=True)
+    print(f'Resumen: {summary}\nNo se ha instalado ninguna canción.')
+    return int(failed)
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if not stream.isatty():
@@ -513,6 +602,11 @@ def main():
     data_option(install)
     install.add_argument('input', type=Path)
     install.add_argument('--name', required=True, help='nombre local sin .json (letras a-z, números o guiones)')
+    batch = commands.add_parser('batch', help='preparar borradores de un manifiesto local sin instalarlos')
+    data_option(batch)
+    batch.add_argument('input', type=Path, help='manifiesto JSON con los títulos, archivos y páginas')
+    batch.add_argument('--audiveris', default=find_audiveris(), help='ruta al ejecutable instalado')
+    batch.add_argument('--list', action='store_true', help='comprobar el manifiesto y las rutas sin convertir')
     args = parser.parse_args()
     workspace = None
     source, data = args.input.resolve(), args.data_dir.resolve()
@@ -520,7 +614,7 @@ def main():
         if data.is_relative_to(ROOT) and not data.is_relative_to(ROOT / 'data'):
             raise ImportError('Dentro de Oído, guarda archivos de importación solo bajo data/, excluida de Git.')
         if args.command == 'install':
-            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', args.name):
+            if not valid_name(args.name):
                 raise ImportError('Usa entre 1 y 64 letras a-z, números y guiones.')
             dest = data / 'songs' / (args.name + '.json')
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -534,34 +628,24 @@ def main():
             print(f'Instalado: {dest}. Vuelve a abrir Oído para cargar la biblioteca.')
             return 0
         parent = data / 'imports'
+        if args.command == 'batch':
+            entries = list(batch_entries(source))
+            if args.list:
+                missing = False
+                for _, title, file, pages in entries:
+                    exists = file.is_file()
+                    missing |= not exists
+                    print(f'{"OK" if exists else "NO ENCONTRADO"}: {title} — {file.name} ({pages or "completo"})')
+                return int(missing)
+            parent.mkdir(parents=True, exist_ok=True)
+            workspace = Path(tempfile.mkdtemp(prefix='lote-', dir=parent))
+            return run_batch(entries, args, workspace)
         parent.mkdir(parents=True, exist_ok=True)
         workspace = Path(tempfile.mkdtemp(prefix='partitura-', dir=parent))
-        report = {'input': source.name, 'pages': [], 'measures': [], 'warnings': []}
-        try:
-            if source.suffix.lower() == '.pdf':
-                executable = shutil.which(args.audiveris)
-                if not executable:
-                    raise ImportError('No se encontró Audiveris. Instálalo o indica su ejecutable con --audiveris.')
-                source, report['pages'] = run_audiveris(source, args.pages, executable, workspace)
-            elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
-                raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
-            report['musicxml'] = source.name
-            if source.parent != workspace:
-                shutil.copyfile(source, workspace / ('original' + source.suffix))
-                report['musicxml'] = 'original' + source.suffix
-            song = convert(read_score(source), args, report)
-            candidate = workspace / 'borrador.json'
-            candidate.write_text(json.dumps(song, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-            validate(candidate)
-            report['draft_valid'] = True
-        except Exception as exc:
-            report.update(draft_valid=False, error=str(exc))
-            raise
-        finally:
-            (workspace / 'revision.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        print(f'Borrador: {candidate}\nAvisos: {len(report["warnings"])}. Revisa {workspace / "revision.json"} antes de instalar.')
+        report = make_draft(source, args, workspace)
+        print(f'Borrador: {workspace / "borrador.json"}\nAvisos: {len(report["warnings"])}. Revisa {workspace / "revision.json"} antes de instalar.')
         return 0
-    except (ValueError, TypeError, OSError, ET.ParseError, RuntimeError, zipfile.BadZipFile, KeyError) as exc:
+    except IMPORT_ERRORS as exc:
         print(f'Error: {exc}', file=sys.stderr)
         if workspace:
             print(f'Archivos de revisión: {workspace}', file=sys.stderr)

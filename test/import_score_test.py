@@ -115,6 +115,35 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual(song['rh'], 'C5s D5s | E5h')
         self.assertEqual(song['tempoChanges'], [{'bar': 0, 'beat': 2.75, 'bpm': 90}])
 
+    def test_batch_keeps_order_and_records_failures_without_installing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'estudio.xml').write_text(FIXTURE, encoding='utf-8')
+            manifest = tmp / 'lote.json'
+            entries = [{'name': 'primera', 'title': 'Primera', 'input': 'falta.pdf', 'pages': '8'},
+                       {'name': 'segunda', 'title': 'Segunda', 'input': 'estudio.xml'}]
+            manifest.write_text(json.dumps(entries), encoding='utf-8')
+            data = tmp / 'data'
+            cmd = [sys.executable, str(SCRIPT), 'batch', str(manifest), '--data-dir', str(data)]
+            self.assertEqual(subprocess.run([*cmd, '--list'], capture_output=True).returncode, 1)
+            self.assertFalse(data.exists())
+            result = subprocess.run(cmd, encoding='utf-8', capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            folder = next((data / 'imports').iterdir())
+            summary = json.loads((folder / 'resumen.json').read_text(encoding='utf-8'))
+            self.assertEqual([s['name'] for s in summary], ['primera', 'segunda'])
+            self.assertIn('falta.pdf', summary[0]['error'])
+            self.assertNotIn('draft', summary[0])
+            for s in summary:
+                self.assertTrue((folder / s['report']).is_file())
+            self.assertEqual(json.loads((folder / summary[1]['draft']).read_text(encoding='utf-8'))['title'], 'Segunda')
+            self.assertFalse((data / 'songs').exists())
+            entries[1]['name'] = entries[0]['name']
+            manifest.write_text(json.dumps(entries), encoding='utf-8')
+            result = subprocess.run(cmd, encoding='utf-8', capture_output=True)
+            self.assertIn('duplicado', result.stderr)
+            self.assertEqual(list((data / 'imports').iterdir()), [folder])
+
 
 if __name__ == '__main__':
     unittest.main()

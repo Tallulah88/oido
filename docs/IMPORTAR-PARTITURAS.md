@@ -40,3 +40,20 @@ py .\tools\import-score.py install 'C:\ruta\mostrada\borrador.json' --name mi-pa
 ```
 
 La instalación no sobrescribe un archivo existente. Reinicia Oído y busca el título en **Canciones → biblioteca**. Empieza por una mano y una sección breve en **A mi ritmo**, y compara **Escuchar modelo** con el original antes de practicar a tempo. Conserva la carpeta de revisión mientras te resulte útil; puedes borrarla después sin quitar la canción instalada. Nada de `data\imports\` ni `data\songs\` necesita publicarse.
+
+## Preparar varias partituras de una vez
+
+Guarda un manifiesto JSON fuera de Git, por ejemplo en `data\mi-lote.json`. Los nombres deben ser distintos; las rutas relativas se resuelven desde el manifiesto. `pages` es opcional y solo se usa con PDF.
+
+```json
+[
+  {"name": "pieza-uno", "title": "Pieza uno", "input": "D:\\Partituras\\Libro.pdf", "pages": "8"},
+  {"name": "pieza-dos", "title": "Pieza dos", "input": "D:\\Partituras\\Libro.pdf", "pages": "20-22"}
+]
+```
+
+```powershell
+py .\tools\import-score.py batch .\data\mi-lote.json
+```
+
+Añade `--list` para comprobar el manifiesto y si los archivos existen sin abrir los PDF ni crear borradores. El lote procesa las entradas en orden y continúa si una pieza falla. Al final imprime la ruta a `resumen.json`, con un borrador y un informe por pieza válida o el error y el informe para la que requiera corrección. Si hay algún error, devuelve un código distinto de cero incluso si otras piezas salen bien. **No instala nada**: revisa cada borrador y usa `install` solo con los que hayas cotejado.
