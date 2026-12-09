@@ -6,6 +6,18 @@ import { barExtract, pieceQuestionScript, pieceClicks, songTiming, pieceFeedback
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
 import { normalizeProgress } from '../public/js/model.js';
 
+test('mixed chord values share one attack and keep independent releases without printing a synthetic rest', () => {
+  const song = validateSong({ title: 'Acorde mixto', time: [2, 4], bpm: 60, rh: 'C4h', rh2: 'G4q rq%space' });
+  const { compiled, hand } = songMaterial(song, {});
+  assert.equal(hand, 'right');
+  assert.deepEqual(compiled.perf.map((e) => [e.beat, e.notes]), [[0, [60, 67]]]);
+  assert.deepEqual(pieceScript(compiled, 60).map(({ t, notes, dur }) => [t, notes, dur]), [
+    [0, [60], 1.84], [0, [67], 0.92],
+  ]);
+  const svg = pieceSVG(compiled, { editEvents: true });
+  assert.equal((svg.match(/data-figure-index=/g) ?? []).length, 2);
+});
+
 test('cross-staff tied notes are drawn and sustained, not expected as a second attack', () => {
   const raw = { title: 'Ligadura entre pentagramas', bpm: 60, time: [2, 4],
     rh: 'C4h | D4h | rh', lh: 'rh | C4h~ | C4h',

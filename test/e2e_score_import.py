@@ -1047,6 +1047,36 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         expect(highlight).to_be_visible()
 
 
+def open_synthetic_review(page, source, title):
+    page.locator('[data-import-files]').set_input_files(str(source))
+    page.locator('[data-import-source]').select_option(label=source.name)
+    page.get_by_label('Título', exact=True).fill(title)
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text=title)
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Revisar').click()
+
+
+def test_mixed_chord(page, data, screenshots):
+    source = data / 'acorde-de-dos-figuras.musicxml'
+    short = note('G4', 4, 'quarter').replace('<note>', '<note><chord/>')
+    source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}{short}'
+                      '</measure></part></score-partwise>', encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    open_synthetic_review(page, source, 'Acorde de prueba')
+    engraving = page.locator('[data-review-score]')
+    expect(engraving.locator('[data-figure-staff]')).to_have_count(2)
+    engraving.locator('[data-notes="67"] .score-figure-hit').first.click()
+    expect(page.get_by_label('Duración', exact=True)).to_have_value('q')
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots / 'oido-acorde-dos-figuras.png'))
+    page.get_by_label('He cotejado esta versión', exact=False).check()
+    page.get_by_role('button', name='Añadir a la biblioteca').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Añadida a la biblioteca')
+    print('Mixed chord: two written figures selectable separately, with no extra written rest')
+
+
 def test_cross_staff_tie(page, data, screenshots):
     source = data / 'ligadura-entre-pentagramas.musicxml'
     start_note = note('C4', 8, 'half', other='<tie type="start"/>')
@@ -1055,14 +1085,7 @@ def test_cross_staff_tie(page, data, screenshots):
                       f'<measure number="2"><print new-page="yes"/>{end_note}'
                       f'<backup><duration>8</duration></backup>{note("D4", 8, "half", voice=2)}</measure>'
                       '</part></score-partwise>', encoding='utf-8')
-    page.get_by_role('button', name='Volver al lote').click()
-    page.locator('[data-import-files]').set_input_files(str(source))
-    page.locator('[data-import-source]').select_option(label=source.name)
-    page.get_by_label('Título', exact=True).fill('Ligadura de prueba')
-    page.get_by_role('button', name='Guardar pieza en el lote').click()
-    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Ligadura de prueba')
-    page.get_by_role('button', name='Convertir lote').click()
-    row.get_by_role('button', name='Revisar').click()
+    open_synthetic_review(page, source, 'Ligadura de prueba')
     expect(page.locator('[data-review-score] .tie-cross-staff')).to_be_visible()
     page.get_by_label('He cotejado esta versión', exact=False).check()
     page.get_by_role('button', name='Añadir a la biblioteca').click()
@@ -1092,6 +1115,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         page.get_by_role('button', name='Importar partituras').click()
         test_duration_repair(page, data)
         test_overlap_repair(page, screenshots)
+        test_mixed_chord(page, data, screenshots)
         test_cross_staff_tie(page, data, screenshots)
         assert not errors, errors
 

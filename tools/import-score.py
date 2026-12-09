@@ -537,6 +537,7 @@ def convert(root, args, report):
     composer = root.findtext("identification/creator[@type='composer']", '')
     song = {'title': title.strip(), 'composer': composer.strip(), 'level': args.level}
     score = []
+    mixed_projection = False
     meter, key, divisions = None, None, 1
     clefs = {}
     pick = F(0)
@@ -547,6 +548,11 @@ def convert(root, args, report):
     tied_entries = set()
     open_slurs, slurs, voice_layers, repaired_bars = {}, [], {}, set()
     open_wedges, wedges = {}, []
+
+    def new_event(start, duration, token, rest, trace):
+        return {'start': start, 'duration': duration, 'token': token, 'rest': rest, 'notes': [],
+                'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {},
+                **({'source_notes': []} if trace else {})}
 
     mapped_pages = measure_pages(measures, report.get('pages'), report.get('page_measure_counts'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
@@ -608,7 +614,8 @@ def convert(root, args, report):
                                       if f'{index}:{event}' not in note_edits]
 
     for i, measure in enumerate(measures):
-        if any(ties.values()):
+        entering_ties = {track for track, pending in ties.items() if pending}
+        if entering_ties:
             tied_entries.add(i)
         info = report['measures'][i]
         label = info['source']
@@ -769,18 +776,21 @@ def convert(root, args, report):
                         if not token:
                             raise ImportError(f'Duración de {duration} negras no representable.')
                         warn('Figura ausente: deducida a partir de la duración.', el)
+
                     if chord:
                         event = last.get(track)
                         if event is None or event['rest'] or rest or event['start'] + event['duration'] != cursor or duration > event['duration']:
                             raise ImportError('Acorde incoherente: revisa la voz y las duraciones de sus notas.')
                         if duration < event['duration']:
-                            raise ImportError('Límite de práctica de Oído: este acorde contiene notas simultáneas '
-                                              'de distinta duración. El MusicXML original se conserva.')
+                            if el.find('tie') is not None or el.find('notations/tied') is not None or el.find('notations/slur') is not None:
+                                raise ImportError('Límite de práctica: no se puede separar una altura ligada de un acorde de duraciones distintas.')
+                            if 'short' not in event:
+                                event['short'] = new_event(event['start'], duration, token, False, note_ordinals)
+                            event = event['short']
+                            if event['duration'] != duration or event['token'] != token:
+                                raise ImportError('Límite de práctica: el acorde necesita más de dos figuras simultáneas.')
                     else:
-                        event = {'start': cursor, 'duration': duration, 'token': token, 'rest': rest, 'notes': [],
-                                 'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {}}
-                        if note_ordinals:
-                            event['source_notes'] = []
+                        event = new_event(cursor, duration, token, rest, note_ordinals)
                         streams[track].append(event)
                         last[track] = event
                         cursor += duration
@@ -789,6 +799,8 @@ def convert(root, args, report):
                         event['source_notes'].append(note_ordinals[el])
                     if not rest:
                         name = pitch(el)
+                        step, octave, alter = document.pitch_coordinates(el)
+                        event.setdefault('midis', set()).add(12 * (octave + 1) + PITCH_CLASSES[step] + alter)
                         tie = {x.get('type') for x in el.findall('tie') + el.findall('notations/tied')}
                         ordinal = note_ordinals.get(el)
                         links = tie_links.get((i, ordinal), {})
@@ -914,6 +926,17 @@ def convert(root, args, report):
                 elif getattr(args, 'review_source', False):
                     report['partial_candidate'] = partial
             corrected = None
+            auxiliary = defaultdict(list)
+            for (staff, _), events in streams.items():
+                for event in events:
+                    if (short := event.get('short')) is None:
+                        continue
+                    if any(group.get(mark) for group in (event, short) for mark in ('arpeggio', 'ornament', 'fermata')):
+                        raise ImportError('Límite de práctica: no se puede separar este acorde de duraciones distintas '
+                                          'sin alterar su arpegio, adorno o calderón.')
+                    if event['midis'] & short['midis']:
+                        raise ImportError('Límite de práctica: una tecla no puede tener dos duraciones simultáneas.')
+                    auxiliary[staff].append(short)
             overlapping = {voice for voice, events in streams.items()
                            if any(a['start'] + a['duration'] > b['start'] for a, b in zip(events, events[1:]))}
             if overlapping or end != length or length <= 0:
@@ -924,7 +947,7 @@ def convert(root, args, report):
                 empty = (not streams and not len(measure.findall('note')) and not any(clef_marks.values()) and
                          getattr(args, 'compare_engine', None) != 'homr')
                 can_repair = (getattr(args, 'review_source', False) and (streams or empty) and length > 0 and
-                              not tied_notes and not any(ties.values()) and
+                              not auxiliary and not tied_notes and not any(ties.values()) and
                               not any(pos for positions in clef_marks.values() for pos in positions) and
                               not any(bar == i and offset for bar, offset in tempi) and
                               all(sum(s == staff for s, _ in streams) <= 2 for staff in (1, 2)))
@@ -978,6 +1001,10 @@ def convert(root, args, report):
             bars = {}
             for staff in sorted({s for s, _ in streams} | clef_marks.keys()):
                 voices = sorted(v for s, v in streams if s == staff)
+                short_events = auxiliary.get(staff)
+                if short_events and (len(voices) != 1 or any(s == staff and v != voices[0] for s, v in entering_ties)):
+                    raise ImportError(f'Límite de práctica: el pentagrama {staff} no dispone de una voz gráfica libre '
+                                      'para las figuras cortas de un acorde de duraciones distintas.')
                 if len(voices) > 2:
                     raise ImportError(f'Pentagrama {staff}: {len(voices)} voces; Oído admite dos. Revisa la asignación en MusicXML.')
                 max_voices[staff] = max(max_voices[staff], len(voices))
@@ -1002,6 +1029,14 @@ def convert(root, args, report):
                         if any(ordinal is not None for ordinal in trace):
                             voice_key = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
                             info.setdefault('figure_sources', {})[voice_key] = trace
+                if short_events:
+                    trace = [] if boxes else None
+                    bars[staff, 1] = render_voice(short_events, length, {}, warn, trace, spacer=True)
+                    max_voices[staff] = 2
+                    if trace and any(str(ordinal) in boxes for ordinal in trace):
+                        key2 = 'rh2' if staff == 1 else 'lh2'
+                        info.setdefault('figure_sources', {})[key2] = [n if str(n) in boxes else None for n in trace]
+                    mixed_projection = True
             if not streams:
                 warn('Compás sin notas ni silencios reconocidos.')
             score.append((bars, length))
@@ -1067,6 +1102,9 @@ def convert(root, args, report):
     if song.get('crossStaffTies'):
         report['warnings'].append({'message': 'Se conservaron ligaduras entre pentagramas. Estudia la pieza con ambas manos: '
                                                'el MusicXML no identifica qué mano sostiene esas notas.'})
+    if mixed_projection:
+        report['warnings'].append({'message': 'Se conservaron las duraciones de las notas simultáneas. '
+                                               'Las figuras cortas usan una segunda capa gráfica del mismo pentagrama.'})
 
     for start in open_slurs.values():
         if start:
@@ -1095,7 +1133,7 @@ def convert(root, args, report):
     return song
 
 
-def render_voice(events, length, directives, warn, trace=None):
+def render_voice(events, length, directives, warn, trace=None, *, spacer=False):
     pos, out = F(0), []
     marks = iter(sorted(directives.items()))
     mark = next(marks, None)
@@ -1114,7 +1152,8 @@ def render_voice(events, length, directives, warn, trace=None):
             pos = mark[0]
             out.append(mark[1])
             mark = next(marks, None)
-        figures(rest_tokens(target - pos))
+        rests = rest_tokens(target - pos)
+        figures([rest + '%space' for rest in rests] if spacer else rests)
         pos = target
 
     for event in events:

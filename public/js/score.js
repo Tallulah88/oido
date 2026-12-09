@@ -36,7 +36,7 @@ export function parsePitch(text) {
 // Duration: w h q e s t (thirty-second), then 3 for a triplet value (C4e3: a third of a quarter) and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent))?$/;
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent|space))?$/;
 const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
 export const DYNAMICS = { ppp: .38, pp: .49, p: .62, mp: .8, mf: 1, f: 1.17, ff: 1.31, fff: 1.39 };
 export function dynamicAt(c, hand, beat) {
@@ -61,11 +61,14 @@ export function parseToken(token) {
   if (ornament && !m[2]) throw new Error('Un adorno necesita una sola nota principal');
   if (arpeggio && !m[1]) throw new Error('Un arpegio necesita un acorde');
   if (m[3]) {
-    if (m[13]) throw new Error('Un silencio no lleva articulación');
+    const spacer = m[13] === 'space';
+    if (m[13] && !spacer) throw new Error('Un silencio no lleva articulación');
+    if (spacer && fermata) throw new Error('Un espacio gráfico no lleva calderón');
     if (m[7]) throw new Error('Un silencio no se liga');
     if (m[8]) throw new Error('Un silencio no lleva digitación');
-    return { rest: true, dur, ...shape, notes: [], fermata };
+    return { rest: true, dur, ...shape, notes: [], fermata, ...(spacer ? { spacer } : {}) };
   }
+  if (m[13] === 'space') throw new Error('Un espacio gráfico no contiene notas');
   const parts = (m[1] ? m[1].trim().split(/\s+/) : [m[2]]).map((p) => {
     const own = /~$/.test(p);
     if (own && !m[1]) throw new Error(`Símbolo no válido: ${token}`);
@@ -532,7 +535,7 @@ function staffEvents(c) {
   c.staves.forEach((st, si) => {
     const d = drawOf(st, si);
     while (lists.length <= d) lists.push([]);
-    for (const e of st.events) lists[d].push({ e, st });
+    for (const e of st.events) if (!e.spacer) lists[d].push({ e, st });
   });
   for (const list of lists) list.sort((a, b) => a.e.beat - b.e.beat || (a.st.layer ?? 1) - (b.st.layer ?? 1));
   return lists;
@@ -829,7 +832,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const tipY = new Map(), dirOf = new Map();
   // A rest both voices share (same place and value) is printed once, centred, as engravers do.
   const restKey = (d, e) => `${d}|${e.bar}|${e.inBar}|${e.dur}`;
-  const restsOf = (layer) => new Set(c.staves.flatMap((st, si) => (st.layer === 2) === (layer === 2) ? st.events.filter((e) => e.rest).map((e) => restKey(drawOf(st, si), e)) : []));
+  const restsOf = (layer) => new Set(c.staves.flatMap((st, si) => (st.layer === 2) === (layer === 2) ? st.events.filter((e) => e.rest && !e.spacer).map((e) => restKey(drawOf(st, si), e)) : []));
   const rests1 = restsOf(1), rests2 = restsOf(2);
   for (const [si, st] of c.staves.entries()) {
     const d = drawOf(st, si), layer2 = st.layer === 2;
@@ -872,6 +875,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       out += '</g>';
     }
     for (const e of st.events) {
+      if (e.spacer) continue;
       const k = bars[e.bar].system, t = staffTop(k, d), x = xOf(e), { base, dotted } = shapeOf(e);
       const above = layer2 ? false : isTwo(e) ? true : upperDraw(d);
       const edit = editEvents ? ` data-figure-staff="${e.staff}" data-figure-index="${e.index}"` : '';

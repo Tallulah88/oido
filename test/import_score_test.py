@@ -189,16 +189,22 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual(set(verification.geometric_pitches(measures, boxes)),
                          {(0, 0), (0, 1), (1, 0), (1, 2), (2, 1)})
 
-    def test_shorter_chord_tone_is_a_practice_limit_not_a_malformed_chord(self):
+    def test_shorter_chord_tone_keeps_its_duration_and_original_voice_in_review(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
                                review_source=True)
         chord = note('G4', 4, 'quarter').replace('<note>', '<note><chord/>')
         source = f'<score-partwise><part id="P1"><measure>{ATTR}{note("C4", 8, "half")}{chord}</measure></part></score-partwise>'
         report = {'measures': [], 'warnings': []}
-        with self.assertRaisesRegex(importer.ImportError, 'Límite de práctica'):
-            importer.convert(importer.ET.fromstring(source), args, report)
+        song = importer.convert(importer.ET.fromstring(source), args, report)
+        self.assertEqual((song['rh'], song['rh2']), ('C4h', 'G4q rq%space'))
         notes = report['measures'][0]['notes']
         self.assertEqual([(n['onset'], n['duration']) for n in notes], [(0, 2), (0, 1)])
+        self.assertEqual([n['voice_id'] for n in notes], ['1', '1'])
+
+        additional_voice = '<backup><duration>8</duration></backup>' + note('D4', 8, 'half', voice=2)
+        full = source.replace('</measure>', additional_voice + '</measure>')
+        with self.assertRaisesRegex(importer.ImportError, 'no dispone de una voz gráfica libre'):
+            importer.convert(importer.ET.fromstring(full), args, {'measures': [], 'warnings': []})
 
     def test_review_document_does_not_conflate_voice_staff_or_printed_and_sounding_pitch(self):
         xml = '<measure><attributes><divisions>3</divisions></attributes>' \
