@@ -302,6 +302,8 @@ export function bindScoreImport({ sound, midi, installed }) {
       ${job.noteHistory && !job.edits && !job.pendingFigures ? `
         <button type="button" data-note-history="undo" ${job.noteHistory.cursor ? '' : 'disabled'}>Deshacer altura</button>
         <button type="button" data-note-history="redo" ${job.noteHistory.cursor < job.noteHistory.entries.length ? '' : 'disabled'}>Rehacer altura</button>` : ''}
+      <button type="button" data-measure-history="undo" hidden>Deshacer cambio de compás</button>
+      <button type="button" data-measure-history="redo" hidden>Rehacer cambio de compás</button>
       <button type="button" data-review-back>Volver al lote</button></div></div>
       ${job.compare ? `<p class="small muted">${engineNames[job.compare.engine]} · Comparación experimental. Se mide el tiempo con esta revisión en primer plano; la pausa por inactividad empieza tras 60 s.</p>` : ''}
       <p>${draft ? '<strong>Pendiente de revisión musical.</strong> Comprueba alturas, duraciones, manos y repeticiones. La validación no confirma la fidelidad.' : `<strong>No apta para practicar todavía.</strong> ${escape(report.error || job.error)}`}</p>
@@ -454,7 +456,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           <option value="contrast">Audiveris experimental: ajustar contraste (${report.failed_pages?.length ? 'solo páginas con fallos' : 'páginas seleccionadas'})</option></select></label>` : ''}
         </div><button type="submit">Reintentar conversión</button></form>`}`;
     const q = (selector) => pane.querySelector(selector);
-    async function checkPatchedNote(action, payload) {
+    async function recheckSource(action, payload) {
       const noteId = action === 'save-note' && report.review_document
         ? report.measures?.[payload.index]?.notes?.[payload.event]?.id : undefined;
       await api(`jobs/${job.id}/${action}`, 'POST', { attempt: job.folder, noteId, ...payload });
@@ -466,8 +468,33 @@ export function bindScoreImport({ sound, midi, installed }) {
     for (const button of pane.querySelectorAll('[data-note-history]')) button.onclick = act(async () => {
       if (pendingNote || button.disabled) return;
       button.disabled = true;
-      try { await checkPatchedNote('note-history', { direction: button.dataset.noteHistory }); }
+      try { await recheckSource('note-history', { direction: button.dataset.noteHistory }); }
       finally { button.disabled = false; }
+    });
+    const measureControls = [...pane.querySelectorAll('[data-measure-history]')];
+    let checkingMeasure = false, unsavedRepair = !!pendingRepair;
+    function syncMeasureHistory(current) {
+      const history = current?.measureHistory, source = report.review_document;
+      for (const button of measureControls) {
+        const entry = history?.entries[history.cursor - (button.dataset.measureHistory === 'undo' ? 1 : 0)];
+        const target = entry?.after.target;
+        button.hidden = !source || !history || current.status === 'instalada' || !!(current.edits || current.pendingFigures);
+        button.disabled = checkingMeasure || unsavedRepair || !target || target.sha256 !== source?.sha256 || target.part !== source?.part;
+        button.title = unsavedRepair ? 'Aplica o descarta primero el borrador de figuras.' : '';
+      }
+    }
+    syncMeasureHistory(job);
+    for (const button of measureControls) button.onclick = act(async () => {
+      if (pendingNote || checkingMeasure || button.disabled) return;
+      checkingMeasure = true;
+      syncMeasureHistory(jobs.find((row) => row.id === job.id));
+      try {
+        await repairSave;
+        await recheckSource('measure-history', { direction: button.dataset.measureHistory });
+      } finally {
+        checkingMeasure = false;
+        syncMeasureHistory(jobs.find((row) => row.id === job.id));
+      }
     });
     const right = q('[data-review-result]');
     for (const selector of ['[data-review-repair]', '[data-review-partial-form]']) {
@@ -826,7 +853,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (!issue?.proposal || proposal.hidden || pendingNote || proposal.disabled) return;
         if (!canConfirmProposal()) throw new Error('Hay cambios sin guardar. Usa el editor de figuras para conservarlos.');
         proposal.disabled = true;
-        try { await checkPatchedNote('save-note', { index: issue.index, event: issue.event, ...issue.proposal }); }
+        try { await recheckSource('save-note', { index: issue.index, event: issue.event, ...issue.proposal }); }
         finally { proposal.disabled = false; }
       });
       defer.onclick = act(async () => {
@@ -959,7 +986,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             if (pendingNote || submit.disabled) return;
             submit.disabled = true;
             try {
-              await checkPatchedNote('save-note', { index, event,
+              await recheckSource('save-note', { index, event,
                 step: values.get('step'), octave: Number(values.get('octave')), alter: Number(values.get('alter')) });
             } finally { submit.disabled = false; }
           })();
@@ -1058,7 +1085,6 @@ export function bindScoreImport({ sound, midi, installed }) {
       const meter = q('[data-review-retry]').elements.meter;
       meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
       q('[data-review-retry]').elements.key.value = job.options.key ?? '';
-      let unsavedRepair = Boolean(pendingRepair);
       if (partialForm) partialForm.onsubmit = (e) => {
         e.preventDefault();
         return act(async () => {
@@ -1079,6 +1105,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         let revision = 0;
         const markEdited = () => {
           unsavedRepair = true;
+          syncMeasureHistory(jobs.find((row) => row.id === job.id));
           q('[data-repair-confirm]').checked = false;
           discardDraft.hidden = false;
           draftStatus.textContent = 'Guardando borrador…';
@@ -1112,6 +1139,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             discardDraft.hidden = true;
             draftStatus.textContent = '';
             await refreshJobs();
+            syncMeasureHistory(jobs.find((row) => row.id === job.id));
             message('Corrección guardada. Reintenta para comprobar toda la partitura.');
           }))();
         };

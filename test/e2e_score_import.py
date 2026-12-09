@@ -401,7 +401,9 @@ def test_overlap_repair(page, screenshots=None):
     page.get_by_role('button', name='Guardar pieza en el lote').click()
     page.get_by_role('button', name='Convertir lote').click()
     row = page.locator('[data-import-jobs] li').filter(has_text='Control de voces solapadas')
-    row.get_by_role('button', name='Ver error').click()
+    open_error = row.get_by_role('button', name='Ver error')
+    job_id = open_error.get_attribute('data-job')
+    open_error.click()
     status = page.locator('[data-review-issue-status]')
     expect(status).to_contain_text('Bloqueo · Compás 2')
     page.get_by_role('button', name='Posponer esta').click()
@@ -454,6 +456,13 @@ def test_overlap_repair(page, screenshots=None):
     expect(page.locator('[data-review-issue-status]')).to_contain_text('Aviso · Compás 1')
     page.get_by_role('button', name='Siguiente compás').click()
     expect(page.locator('[data-review-score] [data-notes="62 64"]')).to_have_count(1)
+    page.get_by_role('button', name='Deshacer cambio de compás').click()
+    expect(page.locator('[data-review-partial]')).to_be_visible()
+    page.get_by_role('button', name='Rehacer cambio de compás').click()
+    expect(page.locator('[data-review-score] svg')).to_be_visible()
+    review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
+    assert review['draft']['rh'] == 'C4h | [D4 E4]h'
+    assert review['report']['reused_musicxml'] is True
     print('Overlap correction: 2 actions to recover the written chord, then confirmation and revalidation')
 
 
@@ -535,7 +544,9 @@ def test_confirm_partial_bar(page, data):
     page.get_by_role('button', name='Guardar pieza en el lote').click()
     row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Compás parcial por cotejar')
     page.get_by_role('button', name='Convertir lote').click()
-    row.get_by_role('button', name='Ver error').click()
+    open_error = row.get_by_role('button', name='Ver error')
+    job_id = open_error.get_attribute('data-job')
+    open_error.click()
     page.get_by_text('Confirmar compás parcial 2', exact=True).click()
     expect(page.locator('[data-review-partial-form]')).to_contain_text('3 negras en vez de 4')
     page.locator('[data-partial-confirm]').check()
@@ -543,7 +554,39 @@ def test_confirm_partial_bar(page, data):
     expect(page.locator('[data-import-message]')).to_contain_text('Compás parcial confirmado')
     page.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click()
+    verify = page.get_by_role('button', name='Confirmar cotejo del compás')
+    verify.click()
+    page.get_by_role('button', name='Siguiente compás').click()
     expect(page.locator('[data-review-score] svg')).to_have_attribute('aria-label', re.compile(r'Compás parcial 2'))
+    verify.click()
+    expect(page.locator('[data-review-coverage]')).to_contain_text('2 de 2')
+    page.get_by_role('button', name='Deshacer cambio de compás').click()
+    expect(page.locator('[data-review-partial-form]')).to_be_visible()
+    redo = page.get_by_role('button', name='Rehacer cambio de compás')
+    expect(redo).to_be_enabled()
+    base = page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}'
+    job = page.request.get(base + '/review').json()
+    voices = job['report']['repair']['voices']
+    state = next(entry for entry in page.request.get(page.url.rstrip('/') + '/api/score-import/jobs').json()
+                 if entry['id'] == job_id)
+    attempt = state['folder']
+    repair = {'attempt': attempt, 'index': 1, 'voices': voices}
+    assert page.request.post(base + '/save-repair-draft', data=repair).ok
+    blocked = page.request.post(base + '/measure-history', data={'attempt': attempt, 'direction': 'redo'})
+    assert blocked.status == 400
+    assert page.request.get(base + '/review').json()['pendingRepair'] == voices
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    expect(redo).to_be_disabled()
+    assert page.request.post(base + '/discard-repair-draft', data={'attempt': attempt}).ok
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    redo.click()
+    expect(page.locator('[data-review-coverage]')).to_contain_text('1 de 2')
+    updated = page.request.get(base + '/review').json()
+    assert updated['verifiedBars'] == [0]
+    assert updated['draft']['partialBars'] == [{'bar': 2, 'beats': 3}]
+    assert page.request.post(base + '/measure-history', data={'attempt': attempt, 'direction': 'undo'}).status == 409
     page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
     selected = page.locator('[data-review-bar]').select_option(label='2')
     assert selected == ['1'], selected
@@ -1143,6 +1186,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         page.get_by_role('button', name='Importar partituras').click()
         test_duration_repair(page, data)
         test_overlap_repair(page, screenshots)
+        test_confirm_partial_bar(page, data)
         test_mixed_chord(page, data, screenshots)
         test_cross_staff_tie(page, data, screenshots)
         assert not errors, errors
