@@ -185,6 +185,10 @@ Copisteria permite saltar a las zonas que reinterpretó respecto de su detector,
 
 Para reproducir una prueba pública, ejecuta `test/omr_compare.py PDF MUSICXML SALIDA` en el entorno de pruebas con los tres motores locales. Usa el PDF y MusicXML de la misma edición. El informe guarda huellas de las imágenes, coincidencias de notas (altura escrita, ataque, duración y pentagrama), silencios, voces, compases y recuentos de indicaciones. Un compás exacto en esta tabla coincide en notas, silencios y voces normalizadas; los cambios de armadura, expresión y otras indicaciones se cuentan aparte. Los tiempos incluyen los arranques de cada motor. Las coincidencias de indicaciones son recuentos de XML, no una verificación de su colocación.
 
+El resultado `pitch_verifier` de Copisteria mide la comprobación geométrica (no las sospechas de registro). Solo puntúa pares de notas inequívocos en compases alineados: mismo ataque, duración y pentagrama, con una sola nota por lado. No puntúa notas omitidas, ataques desplazados, asignaciones a otro pentagrama ni acordes ambiguos. Puedes repetirlo solo con Copisteria usando `--engine copisteria`. `--cross-staff SALIDA --engine copisteria` genera y graba un control de una voz con barras que cruzan pentagramas y notas con líneas adicionales.
+
+En ese control Copisteria produjo 6 errores de altura entre 43 pares; la geometría detectó 3, los 3 que estaban dentro del teclado. No señaló ninguno de los 37 pares correctos ni propuso una sustitución. Sobre los regrabados públicos de Bach BWV 846 y Mozart K.545 se evaluaron 590 y 172 pares respectivamente, todos con geometría disponible; no tenían errores de altura en esos pares ni falsos positivos. Estos resultados no demuestran la fidelidad del resto de las notas ni estiman la precisión en todo el repertorio.
+
 | Control (CPU, mismas imágenes) | Audiveris | Copisteria | HOMR |
 |---|---:|---:|---:|
 | Sintéticos reservados, 16 páginas: F1 exacta | 62,88 % en 2/4 exportaciones | 88,73 % | 84,87 % |
