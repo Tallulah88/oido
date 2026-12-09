@@ -340,8 +340,11 @@ export function bindScoreImport({ sound, midi, installed }) {
             <label>Zoom <select data-review-zoom><option value="100">100 %</option><option value="150">150 %</option><option value="200">200 %</option><option value="300">300 %</option></select></label>
             <button type="button" data-review-crop aria-pressed="false">Seleccionar zona</button>
             <button type="button" data-review-header>Ver parte superior</button>
+            ${job.status === 'instalada' ? '' : '<button type="button" data-review-find-tempo>Buscar tempo inicial</button>'}
             <button type="button" data-review-full hidden>Ver página completa</button></div>
             <p class="small muted" data-review-crop-status aria-live="polite"></p>
+            <p class="small muted" data-review-tempo-status aria-live="polite"></p>
+            <button type="button" data-review-use-tempo hidden></button>
             <div class="import-pdf-scroll" data-review-image></div>
             ${report.source_regions?.length ? `<details><summary>Zonas que Copisteria reinterpretó</summary>
               <p class="small muted">Son cambios respecto al detector, no errores confirmados ni una lista exhaustiva.</p>
@@ -584,6 +587,36 @@ export function bindScoreImport({ sound, midi, installed }) {
         status.textContent = '';
       };
       header.onclick = () => focus(0, 0, 1, .35);
+      const findTempo = q('[data-review-find-tempo]'), useTempo = q('[data-review-use-tempo]');
+      const tempoStatus = q('[data-review-tempo-status]');
+      if (findTempo) findTempo.onclick = act(async () => {
+        const firstPage = pages[0];
+        findTempo.disabled = true;
+        useTempo.hidden = true;
+        tempoStatus.textContent = 'Buscando una indicación metronómica en la cabecera…';
+        showRegionOnPage({ page: firstPage, box: [0, 0, 1, .35] });
+        try {
+          const result = await api(`sources/${referencePdf?.id ?? job.source}/header-tempo?n=${firstPage}`);
+          if (result.status !== 'candidate') {
+            tempoStatus.textContent = result.status === 'ambiguous' ? 'Se encontraron varias indicaciones. Coteja la cabecera y elige el tempo.'
+              : result.status === 'unsupported' ? 'La indicación no se puede convertir con seguridad. Coteja la cabecera.'
+                : 'No se encontró una indicación con figura y número en el texto del PDF. Si es un escaneo, coteja la imagen.';
+            return;
+          }
+          tempoStatus.textContent = `Cabecera: ${result.unit}${result.dotted ? ' con puntillo' : ''} = ${result.rate}. Comprueba la figura y el número antes de usarla.`;
+          useTempo.textContent = `Usar ${result.bpm} BPM tras cotejar`;
+          useTempo.hidden = false;
+          useTempo.onclick = () => {
+            const input = q(draft ? '[data-review-form] [name="bpm"]' : '[data-review-retry] [name="tempo"]');
+            const details = input.closest('details');
+            if (details) details.open = true;
+            input.value = result.bpm;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
+            tempoStatus.textContent = 'Tempo preparado. Guarda el borrador o reinterpreta la lectura para aplicarlo.';
+          };
+        } finally { findTempo.disabled = false; }
+      });
       full.onclick = () => { update(); crop.focus(); };
       function showRegionOnPage(region, fromNote = false, fromMeasure = false) {
         if (Number(original.value) !== region.page) {

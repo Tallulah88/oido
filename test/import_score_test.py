@@ -50,6 +50,16 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_pdf_header_tempo_requires_one_explicit_metronome_mark(self):
+        self.assertEqual(importer.header_tempo('Title 104\n♩ = 96')['bpm'], 96)
+        self.assertEqual(importer.header_tempo('♪· = 120')['bpm'], 90)
+        self.assertEqual(importer.header_tempo('quarter note = 96\n♩ = 96')['bpm'], 96)
+        for text, expected in [('Op. 88, p. 92; Allegro', 'missing'), ('♩ = 90–100', 'missing'),
+                               ('♩ = 90\n♪ = 120', 'ambiguous'), ('half note = 160', 'unsupported'),
+                               ('♪ = 121', 'unsupported')]:
+            with self.subTest(text=text):
+                self.assertEqual(importer.header_tempo(text)['status'], expected)
+
     def test_copisteria_trace_does_not_annotate_or_guess_exported_notes(self):
         import hashlib
         from PIL import Image

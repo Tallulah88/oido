@@ -899,6 +899,36 @@ def run_valid_source_workflow(url, work, headed):
         page.get_by_role('button', name='Deshacer altura').click()
         expect(page.locator('[data-review-score] [data-notes="60"]')).to_have_count(1, timeout=30_000)
 
+        header = browser.new_page()
+        header.set_content('<p>Study 103</p><p>quarter note = 94</p><p style="margin-top: 700px">quarter note = 112</p>')
+        header_pdf = header.pdf(format='A4')
+        header.close()
+        page.get_by_role('button', name='Volver al lote').click()
+        page.locator('[data-import-files]').set_input_files([
+            {'name': 'cabecera.pdf', 'mimeType': 'application/pdf', 'buffer': header_pdf},
+            {'name': 'metronomo.musicxml', 'mimeType': 'application/xml', 'buffer': xml.read_bytes()},
+        ])
+        page.locator('[data-import-source]').select_option(label='metronomo.musicxml')
+        page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+        page.locator('[data-import-reference-source]').select_option(label='cabecera.pdf')
+        page.locator('[data-import-reference-pages]').fill('1')
+        page.get_by_label('Título', exact=True).fill('Control de tempo de cabecera')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control de tempo de cabecera')
+        row.get_by_role('button', name='Revisar').click()
+        page.get_by_role('button', name='Buscar tempo inicial').click()
+        tempo = page.get_by_label('Tempo (BPM)', exact=True)
+        expect(tempo).to_have_value('80')
+        expect(page.locator('[data-review-tempo-status]')).to_contain_text('negra = 94')
+        page.get_by_role('button', name='Usar 94 BPM tras cotejar').click()
+        expect(tempo).to_have_value('94')
+        page.get_by_role('button', name='Guardar borrador', exact=True).click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado')
+        page.get_by_role('button', name='Volver al lote').click()
+        row.get_by_role('button', name='Revisar').click()
+        expect(tempo).to_have_value('94')
+
 
 def run_rhythm_workflow(url, data, headed, screenshots=None):
     with sync_playwright() as playwright, playwright.chromium.launch(

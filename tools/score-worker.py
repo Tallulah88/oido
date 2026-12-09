@@ -49,7 +49,7 @@ def run(action, directory, value):
         return {'measures': previews}
     source = next(p for p in directory.iterdir()
                   if p.stem == 'source' and p.suffix in ('.pdf', '.xml', '.musicxml', '.mxl'))
-    if action in ('inspect', 'page'):
+    if action in ('inspect', 'page', 'header-tempo'):
         if source.suffix != '.pdf':
             importer.read_score(source)
             return {'pages': 0}
@@ -61,6 +61,13 @@ def run(action, directory, value):
             if not 1 <= number <= len(pdf):
                 raise ValueError('Página fuera del documento.')
             with contextlib.closing(pdf[number - 1]) as page:
+                if action == 'header-tempo':
+                    left, bottom, right, top = page.get_bbox()
+                    if page.get_rotation():
+                        return {'status': 'unsupported'}
+                    with contextlib.closing(page.get_textpage()) as text:
+                        header = text.get_text_bounded(left, top - .35 * (top - bottom), right, top)
+                        return importer.header_tempo(header[:4000])
                 with contextlib.closing(page.render(scale=min(3, 2000 / max(page.get_size())))) as bitmap:
                     bitmap.to_pil().save(directory / f'page-{number}-review.png')
             return {}

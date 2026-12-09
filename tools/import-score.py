@@ -512,6 +512,24 @@ def direction_tempo(direction, warn):
     return bpm if bpm is not None else written
 
 
+def header_tempo(text):
+    """Return a candidate only for an explicit, unique unit/rate in the PDF header."""
+    units = {'♩': (F(1), 'negra'), 'negra': (F(1), 'negra'), 'quarter note': (F(1), 'negra'),
+             '♪': (F(1, 2), 'corchea'), 'corchea': (F(1, 2), 'corchea'), 'eighth note': (F(1, 2), 'corchea'),
+             '𝅗𝅥': (F(2), 'blanca'), 'blanca': (F(2), 'blanca'), 'half note': (F(2), 'blanca')}
+    pattern = r'(?<!\w)(quarter[ \t]+note|eighth[ \t]+note|half[ \t]+note|negra|corchea|blanca|[♩♪𝅗𝅥])'
+    pattern += r'[ \t]*(\.|·|con puntillo|dotted)?[ \t]*=[ \t]*(\d{2,3})(?![\w.,]|[ \t]*[-–—/])'
+    matches = {(units[' '.join(unit.split())], bool(dot), int(rate))
+               for unit, dot, rate in re.findall(pattern, text.casefold())}
+    if len(matches) != 1:
+        return {'status': 'ambiguous' if matches else 'missing'}
+    (factor, unit), dotted, rate = matches.pop()
+    bpm = factor * rate * (F(3, 2) if dotted else 1)
+    if bpm.denominator != 1 or not 30 <= bpm <= 260:
+        return {'status': 'unsupported'}
+    return {'status': 'candidate', 'bpm': int(bpm), 'unit': unit, 'dotted': dotted, 'rate': rate}
+
+
 def convert(root, args, report):
     parts = root.findall('part')
     if len(parts) > 1:
