@@ -43,6 +43,10 @@ def traced_write(writer, reading, options):
         if ordinal < 160 and 0 <= system < len(layout.systems):
             row['notes'][ordinal] = {'symbol': int(index), 'system': int(system) + 1,
                                      'box': [x1, y1, x2, y2]}
+            if getattr(layout, 'ink', False) and getattr(symbol, 'fam', '') == 'note':
+                staves = [layout.staves[s] for s in layout.systems[system].staves]
+                if len(staves) == 2 and all(s.x0 <= (x1 + x2) / 2 <= s.x1 and s.y1 > s.y0 for s in staves):
+                    row['notes'][ordinal]['staff_lines'] = [[float(s.y0), float(s.y1)] for s in staves]
         return result
 
     original = writer.write

@@ -267,7 +267,8 @@ export function bindScoreImport({ sound, midi, installed }) {
   }
   async function renderReview(job) {
     await repairSave;
-    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars } =
+    const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars,
+      pitchSuspicions = [], canPatchPitch, verifiedBars = [] } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -285,7 +286,8 @@ export function bindScoreImport({ sound, midi, installed }) {
     const notesToReview = draft ? [] : (report.issues ?? []);
     const block = !draft && (repair || !notesToReview.some(({ index }) => index === report.blocked_measure))
       && (report.error || job.error) ? [{ index: report.blocked_measure, message: report.error || job.error, kind: 'Bloqueo' }] : [];
-    const navigableIssues = [...block, ...notesToReview.map((issue) => ({ ...issue, kind: 'Nota' })),
+    const navigableIssues = [...block, ...notesToReview.map((issue) => ({ ...issue, kind: 'Error confirmado' })),
+      ...pitchSuspicions.map((issue) => ({ ...issue, kind: 'Sospecha' })),
       ...(report.warnings ?? []).map((issue) => ({ ...issue, kind: 'Aviso' }))]
       .filter(({ index }) => positionOf(index) !== null);
     const seen = new Set();
@@ -327,8 +329,11 @@ export function bindScoreImport({ sound, midi, installed }) {
       ${report.warnings?.length ? `<details><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
       ${reviewIssues.length ? `<div class="import-actions" role="group" aria-label="Navegación de incidencias">
         <button type="button" data-review-prev-issue>Anterior</button><button type="button" data-review-next-issue>Siguiente incidencia</button>
+        <button type="button" data-review-focus-issue hidden>Ver esta figura</button>
+        <button type="button" data-review-related-issue hidden>Siguiente del mismo tipo</button>
         <button type="button" data-review-defer-issue>Posponer esta</button><button type="button" data-review-restore-issues hidden>Recuperar pospuestas</button>
-        <p class="small" data-review-issue-status aria-live="polite"></p></div>` : ''}
+        <p class="small" data-review-issue-status aria-live="polite"></p>
+        <button type="button" data-review-proposal hidden></button></div>` : ''}
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${referencePdf ? `<p class="small muted">${escape(referencePdf.name)} · PDF adjunto para cotejar</p>` : ''}${pages.length ?
           `<div class="import-actions"><label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label>
@@ -345,8 +350,11 @@ export function bindScoreImport({ sound, midi, installed }) {
               <button type="button" data-review-region-open>Ampliar zona detectada</button></details>` : ''}` :
           `<p class="small muted">${escape(job.file)} · ${job.pdf ? 'PDF sin vista disponible' : 'MusicXML'}</p><div data-review-original></div>`}</section>
         <section class="import-pane" data-review-result><h4>Resultado en Oído</h4>${draft ?
-          `<div class="import-actions"><label>Desde el compás <select data-review-bar>${barOptions}</select></label>
+          `<div class="import-actions"><label>Compás <select data-review-bar>${barOptions}</select></label>
+            <button type="button" data-review-next-bar>Siguiente compás</button>
+            <button type="button" data-review-verify-bar>Confirmar cotejo del compás</button>
             <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
+            <p class="small muted" data-review-coverage aria-live="polite"></p>
             <div class="notation import-score" data-review-score></div>` :
           `<p>La conversión no se puede instalar. ${canReuse ? 'Puedes ajustar la cabecera sin repetir el reconocimiento.' : 'Comprueba el archivo original y las páginas elegidas.'}</p>
           ${report.measures?.length ? `<label>Compás reconocido <select data-review-partial>${report.measures.map((m, i) =>
@@ -505,6 +513,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     q('[data-review-back]').focus();
     const original = q('[data-review-page]');
     let locateSourceNote = () => false;
+    let locateMeasure = () => {};
     if (original) {
       const image = q('[data-review-image]'), zoom = q('[data-review-zoom]');
       const crop = q('[data-review-crop]'), header = q('[data-review-header]'), full = q('[data-review-full]');
@@ -531,13 +540,13 @@ export function bindScoreImport({ sound, midi, installed }) {
         pageImage.draggable = false;
         image.scrollTo(0, 0);
       }
-      function focus(left, top, width, height, highlight, fromNote = false) {
+      function focus(left, top, width, height, highlight, fromNote = false, fromMeasure = false) {
         if (!pageImage.naturalWidth || !image.contains(pageImage)) {
           status.textContent = 'Espera a que cargue la página antes de ampliar una zona.';
           return;
         }
         zoomRequest++;
-        noteCrop = fromNote;
+        noteCrop = fromNote || fromMeasure;
         unlinked = false;
         arm(false);
         const view = document.createElement('div');
@@ -559,7 +568,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         full.hidden = false;
         zoom.disabled = true;
         status.textContent = fromNote ? 'Símbolo detectado en el PDF original. Usa Ver página completa para salir.'
-          : 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
+          : fromMeasure ? 'Zona de las figuras vinculadas a este compás. Usa Ver página completa para ver la clave.'
+            : 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
       }
       crop.onclick = () => {
         const active = crop.getAttribute('aria-pressed') !== 'true';
@@ -575,18 +585,35 @@ export function bindScoreImport({ sound, midi, installed }) {
       };
       header.onclick = () => focus(0, 0, 1, .35);
       full.onclick = () => { update(); crop.focus(); };
-      function showRegionOnPage(region, fromNote = false) {
+      function showRegionOnPage(region, fromNote = false, fromMeasure = false) {
         if (Number(original.value) !== region.page) {
           original.value = region.page;
           update();
         }
         const img = pageImage, request = ++zoomRequest;
         const zoomRegion = () => {
-          if (pageImage === img && request === zoomRequest) focus(...region.box, region.highlight, fromNote);
+          if (pageImage === img && request === zoomRequest) focus(...region.box, region.highlight, fromNote, fromMeasure);
         };
         if (img.naturalWidth) zoomRegion();
         else img.addEventListener('load', zoomRegion, { once: true });
       }
+      locateMeasure = (index) => {
+        const page = measures[index]?.page;
+        const regions = Object.values(report.source_note_boxes?.[report.preview_part]?.[index] ?? {})
+          .filter((region) => region.page === page);
+        if (referencePdf || !pages.includes(page) || !regions.length || new Set(regions.map((r) => r.system)).size !== 1) {
+          zoomRequest++;
+          if (noteCrop) update();
+          status.textContent = 'No hay una zona fiable para este compás; coteja la página del PDF.';
+          unlinked = true;
+          return;
+        }
+        const left = Math.min(...regions.map(({ box }) => box[0]));
+        const top = Math.max(0, Math.min(...regions.map(({ box }) => box[1])) - .035);
+        const right = Math.max(...regions.map(({ box }) => box[0] + box[2]));
+        const bottom = Math.min(1, Math.max(...regions.map(({ box }) => box[1] + box[3])) + .035);
+        showRegionOnPage({ page, box: [left, top, right - left, bottom - top] }, false, true);
+      };
       locateSourceNote = (index, event, selected = event != null) => {
         const measure = report.measures?.[index];
         const region = report.source_note_boxes?.[report.preview_part]?.[index]?.[event];
@@ -672,18 +699,27 @@ export function bindScoreImport({ sound, midi, installed }) {
       }
     }
     let syncIssueNavigation = () => {};
+    let canConfirmProposal = () => true;
     function setupIssueNavigation(jump, selectedPosition) {
       if (!reviewIssues.length) return;
       const previous = q('[data-review-prev-issue]'), next = q('[data-review-next-issue]');
       const defer = q('[data-review-defer-issue]'), restore = q('[data-review-restore-issues]');
       const status = q('[data-review-issue-status]');
+      const proposal = q('[data-review-proposal]');
+      const focusIssue = q('[data-review-focus-issue]'), relatedIssue = q('[data-review-related-issue]');
       const deferred = new Set();
       let currentIssue = reviewIssues.findIndex(({ index }) => positionOf(index) === selectedPosition);
       const active = () => reviewIssues.map((_, i) => i).filter((i) => !deferred.has(i));
+      const relatedTo = (issue) => issue?.cause ? active().filter((i) => reviewIssues[i].cause === issue.cause) : [];
       function update() {
         const pending = active(), issue = reviewIssues[currentIssue];
         previous.disabled = next.disabled = pending.length === 0;
         defer.disabled = !issue;
+        focusIssue.hidden = !Number.isInteger(issue?.event);
+        const related = relatedTo(issue);
+        relatedIssue.hidden = related.length < 2;
+        proposal.hidden = !issue?.proposal || !canPatchPitch || !!referencePdf;
+        if (!proposal.hidden) proposal.textContent = `Confirmar ${writtenPitch(issue.proposal)} tras cotejar`;
         restore.hidden = !deferred.size;
         if (!issue) {
           status.textContent = pending.length ? `${pending.length} incidencias localizables. Pulsa Siguiente incidencia para empezar.`
@@ -691,7 +727,8 @@ export function bindScoreImport({ sound, midi, installed }) {
           return;
         }
         const measure = measures[issue.index], page = measure.page ? ` · página ${measure.page}` : '';
-        status.textContent = `${pending.indexOf(currentIssue) + 1} de ${pending.length} · ${issue.kind} · Compás ${measure.oido ?? issue.index + 1}${page}: ${issue.message}`;
+        const pitch = measure.notes?.[issue.event];
+        status.textContent = `${pending.indexOf(currentIssue) + 1} de ${pending.length} · ${issue.kind} · Compás ${measure.oido ?? issue.index + 1}${page}: ${pitch ? `${writtenPitch(pitch)} · ` : ''}${issue.message}${related.length > 1 ? ` (${related.length} incidencias del mismo tipo)` : ''}`;
       }
       function showIssue(i) {
         jump(reviewIssues[i]);
@@ -706,6 +743,19 @@ export function bindScoreImport({ sound, midi, installed }) {
       }
       previous.onclick = act(() => move(-1));
       next.onclick = act(() => move(1));
+      focusIssue.onclick = act(() => { if (!focusIssue.hidden) showIssue(currentIssue); });
+      relatedIssue.onclick = act(() => {
+        const related = relatedTo(reviewIssues[currentIssue]);
+        if (related.length > 1) showIssue(related[(related.indexOf(currentIssue) + 1) % related.length]);
+      });
+      proposal.onclick = act(async () => {
+        const issue = reviewIssues[currentIssue];
+        if (!issue?.proposal || proposal.hidden || pendingNote || proposal.disabled) return;
+        if (!canConfirmProposal()) throw new Error('Hay cambios sin guardar. Usa el editor de figuras para conservarlos.');
+        proposal.disabled = true;
+        try { await checkPatchedNote('save-note', { index: issue.index, event: issue.event, ...issue.proposal }); }
+        finally { proposal.disabled = false; }
+      });
       defer.onclick = act(() => {
         if (currentIssue < 0) return;
         const postponed = currentIssue;
@@ -897,7 +947,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         };
         const issue = issues.find((item) => item.index === index);
         if (issue) editNote(index, issue.event);
-        else locateSourceNote(index);
+        else locateMeasure(index);
       }
       if (selected) {
         selected.value = report.blocked_measure ?? Math.max(0, report.measures.length - 1);
@@ -1024,6 +1074,14 @@ export function bindScoreImport({ sound, midi, installed }) {
     const openedVoices = Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, [...bars]]));
     const bar = q('[data-review-bar]');
     let current = 0;
+    const coverage = new Set(verifiedBars);
+    const verifyBar = q('[data-review-verify-bar]'), nextBar = q('[data-review-next-bar]');
+    function showCoverage() {
+      const verified = coverage.has(current);
+      verifyBar.textContent = verified ? 'Quitar confirmación del compás' : 'Confirmar cotejo del compás';
+      nextBar.disabled = current === count - 1;
+      q('[data-review-coverage]').textContent = `${coverage.size} de ${count} compases cotejados · ${verified ? 'Compás confirmado' : 'Pendiente de cotejo'}`;
+    }
     const meter = (value) => value.split('/').map(Number);
     const initialMeter = q('[data-initial-meter]');
     initialMeter.value = draft.time.join('/');
@@ -1200,6 +1258,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
     let savedChanges = JSON.stringify(changes());
+    canConfirmProposal = () => JSON.stringify(changes()) === savedChanges;
     let figuresPending = Boolean(pendingFigures);
     let saveQueue = Promise.resolve();
     function queueSave(write) {
@@ -1214,6 +1273,8 @@ export function bindScoreImport({ sound, midi, installed }) {
           await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
           savedChanges = content;
           figuresPending = false;
+          coverage.clear();
+          showCoverage();
         }
       });
     }
@@ -1243,6 +1304,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         void queueSave(async () => {
           await api(`jobs/${job.id}/save-figures`, 'POST', pending);
           figuresPending = true;
+          coverage.clear();
+          showCoverage();
         }).then(() => notify(`${error.message} · Figuras en curso guardadas. La partitura muestra la última versión válida.`))
           .catch((failure) => { if (pane.contains(form)) message(`No se guardaron las figuras: ${failure.message}`); });
         return;
@@ -1258,8 +1321,9 @@ export function bindScoreImport({ sound, midi, installed }) {
       const song = validateSong({ ...draft, ...changes() });
       const compiled = compilePiece(songPiece(song));
       const cut = barExtract(compiled, current, Math.min(current + 3, compiled.bars - 1), { restartTies: true });
-      q('[data-review-score]').innerHTML = pieceSVG(cut, { width: 660, maxBars: 2, editEvents: true });
-      editableFragment = cut;
+      const notation = barExtract(compiled, current, current, { restartTies: true });
+      q('[data-review-score]').innerHTML = pieceSVG(notation, { width: 640, maxBars: 1, editEvents: true });
+      editableFragment = notation;
       return cut;
     }
     q('[data-review-score]').onclick = act((event) => {
@@ -1296,6 +1360,24 @@ export function bindScoreImport({ sound, midi, installed }) {
       editor.reset();
       message('');
       updateScore();
+      locateMeasure(current);
+      showCoverage();
+    });
+    nextBar.onclick = () => { bar.value = current + 1; bar.onchange(); };
+    verifyBar.onclick = act(async () => {
+      if (verifyBar.disabled) return;
+      verifyBar.disabled = true;
+      try {
+        await saveQueue;
+        if (figuresPending || JSON.stringify(changes()) !== savedChanges) {
+          throw new Error('Guarda las correcciones válidas antes de confirmar el compás.');
+        }
+        const index = current, verified = !coverage.has(index);
+        await api(`jobs/${job.id}/verify-bar`, 'POST', { attempt: job.folder, bar: index, verified });
+        if (verified) coverage.add(index);
+        else coverage.delete(index);
+        showCoverage();
+      } finally { verifyBar.disabled = false; }
     });
     form.oninput = (event) => {
       if (event.target.matches('[data-voice]')) locateSourceNote(current);
@@ -1344,7 +1426,9 @@ export function bindScoreImport({ sound, midi, installed }) {
       editableFragment = null;
       message('Figuras en curso recuperadas. La partitura muestra la última versión válida hasta que termines de corregirlas.');
     } else updateScore();
-    setupIssueNavigation(({ index }) => {
+    locateMeasure(current);
+    showCoverage();
+    setupIssueNavigation(({ index, event }) => {
       readBar();
       stopAudio();
       current = positionOf(index);
@@ -1354,6 +1438,8 @@ export function bindScoreImport({ sound, midi, installed }) {
       editor.reset();
       message('');
       updateScore();
+      if (!Number.isInteger(event) || !locateSourceNote(index, event)) locateMeasure(index);
+      showCoverage();
     }, current);
   }
 

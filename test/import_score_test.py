@@ -113,6 +113,30 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual((song['rh'], song['rh2']), ('rq A4q', '[D4 F4]q E4q'))
         self.assertEqual(report['measures'][0]['figure_sources'], {'rh': [None, 3], 'rh2': [None, 2]})
 
+    def test_geometry_controls_cover_octaves_ledger_lines_and_between_staves(self):
+        control = [
+            ('G5', 130, 1, True, 4),  # center of G4 on its own staff
+            ('G4', 130, 1, False, None),
+            ('C4', 150, 1, False, None),  # lower ledger line of treble (between staves)
+            ('A7', 150, 1, True, None),
+            ('E6', 80, 1, True, None),  # two ledger lines above treble
+            ('C6', 80, 1, False, None),
+            ('G2', 280, 2, False, None),
+        ]
+        xml = '<score-partwise><part id="P1">' + ''.join(
+            f'<measure number="{i}">{ATTR if i == 1 else ""}{note(written, 8, "half", staff=staff)}</measure>'
+            for i, (written, _, staff, _, _) in enumerate(control, 1)) + '</part></score-partwise>'
+        boxes = [{'0': {'geometry': {'head': [40, y - 4, 52, y + 4], 'staves': [[100, 140], [240, 280]]}}}
+                 for _, y, _, _, _ in control]
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
+                               review_source=True)
+        report = {'measures': [], 'warnings': [], 'source_note_boxes': {'P1': boxes}}
+        importer.convert(importer.xml_root(xml.encode()), args, report)
+        found = {item['index']: item for item in report['pitch_suspicions']}
+        for i, (_, _, _, suspect, proposed) in enumerate(control):
+            self.assertEqual(i in found, suspect, f'control {i}')
+            self.assertEqual(found.get(i, {}).get('proposal', {}).get('octave'), proposed, f'control {i}')
+
     def test_duplicate_measure_numbers_do_not_alias_note_patches(self):
         head = '<score-partwise><part id="P1">'
         tail = '</part></score-partwise>'

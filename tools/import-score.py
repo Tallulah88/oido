@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from fractions import Fraction as F
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
+from importlib.util import module_from_spec, spec_from_file_location
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -595,6 +596,13 @@ def convert(root, args, report):
         report['preview_part'] = parts[0].get('id')
         report['issues'] = issues
     source_boxes = (report.get('source_note_boxes') or {}).get(parts[0].get('id'), [])
+    if source_boxes and review_source:
+        spec = spec_from_file_location('score_verification', Path(__file__).with_name('score-verification.py'))
+        verification = module_from_spec(spec)
+        spec.loader.exec_module(verification)
+        findings = verification.geometric_pitches(measures, source_boxes)
+        report['pitch_suspicions'] = [finding for (index, event), finding in findings.items()
+                                      if f'{index}:{event}' not in note_edits]
 
     for i, measure in enumerate(measures):
         if any(ties.values()):

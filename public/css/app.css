@@ -378,6 +378,7 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 #score-import [data-import-page] { width: 5rem; }
 .import-score { overflow: auto; }
 .import-score svg { min-width: 29rem; }
+.import-compare .import-score svg { width: 100%; height: auto; }
 .import-original-notes { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; font-size: .88rem; }
 .import-mark { align-items: end; padding-bottom: .4rem; min-inline-size: 0; }
 #score-import .import-mark label { margin: 0; }

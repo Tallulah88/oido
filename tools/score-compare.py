@@ -114,6 +114,8 @@ def copisteria_note_boxes(root, output, image, page):
                     continue
                 region = image_region(note['box'], width, height)
                 if region is not None:
+                    if note.get('staff_lines'):
+                        region['geometry'] = {'head': note['box'], 'staves': note['staff_lines']}
                     regions[part][index][ordinal] = {**region, 'page': page, 'system': note['system'], 'symbol': note['symbol']}
     return regions
 

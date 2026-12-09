@@ -429,8 +429,9 @@ def test_overlap_repair(page, screenshots=None):
     expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
     page.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click()
-    expect(page.locator('[data-review-score] [data-notes="62 64"]')).to_have_count(1)
     expect(page.locator('[data-review-issue-status]')).to_contain_text('Aviso · Compás 1')
+    page.get_by_role('button', name='Siguiente compás').click()
+    expect(page.locator('[data-review-score] [data-notes="62 64"]')).to_have_count(1)
     print('Overlap correction: 2 actions to recover the written chord, then confirmation and revalidation')
 
 
@@ -838,6 +839,8 @@ def run_valid_source_workflow(url, work, headed):
         result = review()
         assert result['draft'], result['report'].get('error')
         assert result['report']['measures'][0]['figure_sources']['rh'][0] is not None
+        assert any(box.get('geometry') for measure in result['report']['source_note_boxes'][result['report']['preview_part']]
+                   for box in measure.values()), 'Copisteria did not supply ink-line evidence for the control PDF'
         expect(page.locator('[data-review-score] svg')).to_be_visible()
         figure = page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="0"] .score-figure-hit').first
         highlight = page.locator('.import-region-highlight')
@@ -853,8 +856,48 @@ def run_valid_source_workflow(url, work, headed):
         figure.click()
         expect(highlight).to_have_count(0)
         expect(page.locator('[data-review-crop-status]')).to_contain_text('No hay una posición fiable')
-        page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="1"] .score-figure-hit').first.click()
+        page.get_by_role('button', name='Confirmar cotejo del compás').click()
+        expect(page.locator('[data-review-coverage]')).to_contain_text('1 de 4 compases')
+        page.get_by_role('button', name='Volver al lote').click()
+        row.get_by_role('button', name='Revisar').click()
+        expect(page.locator('[data-review-coverage]')).to_contain_text('Compás confirmado')
+        page.get_by_role('button', name='Siguiente compás').click()
+        expect(page.locator('[data-review-bar]')).to_have_value('1')
+        expect(page.locator('[data-review-crop-status]')).to_contain_text('Zona de las figuras vinculadas')
+        figure.click()
         expect(highlight).to_be_visible()
+
+        # Inject a labeled verifier result into a separate, untouched recognition attempt.
+        page.get_by_role('button', name='Volver al lote').click()
+        page.get_by_label('Título', exact=True).fill('Control de propuesta geométrica')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control de propuesta geométrica')
+        expect(row.get_by_role('button', name='Revisar')).to_be_visible(timeout=45_000)
+        job_id = row.locator('[data-action="review"]').get_attribute('data-job')
+        job = work / 'data' / 'imports' / 'gui' / 'jobs' / job_id
+        state = json.loads((job / 'state.json').read_text(encoding='utf-8'))
+        filename = job / state['folder'] / 'revision.json'
+        report = json.loads(filename.read_text(encoding='utf-8'))
+        assert report['measures'][0]['notes'][0]['step'] == 'C'
+        report['pitch_suspicions'] = [
+            {'index': 0, 'event': 0, 'cause': 'geometría', 'message': 'Propuesta sintética.',
+             'proposal': {'step': 'C', 'octave': 5, 'alter': 0}},
+            {'index': 1, 'event': 0, 'cause': 'geometría', 'message': 'Segunda figura sintética.'},
+        ]
+        filename.write_text(json.dumps(report), encoding='utf-8')
+        row.get_by_role('button', name='Revisar').click()
+        expect(page.locator('[data-review-issue-status]')).to_contain_text('Sospecha')
+        page.get_by_role('button', name='Ver esta figura').click()
+        expect(highlight).to_be_visible()
+        related = page.get_by_role('button', name='Siguiente del mismo tipo')
+        related.click()
+        expect(page.locator('[data-review-bar]')).to_have_value('1')
+        related.click()
+        page.get_by_role('button', name='Confirmar C5 tras cotejar').click()
+        expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)
+        page.get_by_role('button', name='Deshacer altura').click()
+        expect(page.locator('[data-review-score] [data-notes="60"]')).to_have_count(1, timeout=30_000)
 
 
 def run_rhythm_workflow(url, data, headed, screenshots=None):
