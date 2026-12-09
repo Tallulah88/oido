@@ -24,6 +24,10 @@ Un compás posterior al inicial puede ser legítimamente más corto sin cambiar 
 
 El servidor de Oído solo escucha en este equipo. Guarda las copias de los originales, el lote, las conversiones y sus informes en `data\imports\gui\`, y las canciones aprobadas en `data\songs\`; ambos directorios quedan fuera de Git. No se envían documentos a Audiveris en Internet: Oído ejecuta la versión instalada en el ordenador.
 
+En **Original**, pulsa **Seleccionar zona** y arrastra sobre la página para ampliar un fragmento. **Ver parte superior** muestra el tercio superior sin tener que arrastrar; sirve para localizar indicaciones de cabecera como el tempo. **Ver página completa** restaura la vista y el zoom. Estos recortes muestran el PDF original intacto: Oído no presume haber localizado un símbolo específico.
+
+Si la conversión se detiene en un compás, **Compás reconocido** permite consultar lo que exportó el motor antes y después del error. Los compases posteriores figuran como **no validado**: son una vista de la lectura, no un resultado apto para instalar.
+
 **Preparación inicial en otro equipo.** Oído usa un Python local (3.10 o posterior). En Windows, prepara `%LOCALAPPDATA%\Oido\import-env`, o indica el ejecutable Python con `OIDO_IMPORT_PYTHON`. Para páginas PDF, instala `pypdf`, `pypdfium2` y `Pillow` en ese entorno y coloca [Audiveris](https://github.com/Audiveris/audiveris/releases) en `PATH` o en `%LOCALAPPDATA%\Oido\tools\Audiveris`. Los MusicXML no requieren Audiveris ni esos paquetes. En la instalación habitual de Windows, el programa se encuentra en `%LOCALAPPDATA%\Programs\Oido`.
 
 ## Alternativa de línea de comandos

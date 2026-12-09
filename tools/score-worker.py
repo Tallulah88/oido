@@ -22,9 +22,11 @@ def run(action, directory, value):
             return {'measures': []}
         measures = parts[0].findall('measure')
         pages = importer.measure_pages(measures, report.get('pages'))
+        recorded = report['measures']
         return {'measures': [
-            {**info, **importer.measure_preview(measure), **({'page': pages[i]} if i in pages else {})}
-            for i, (info, measure) in enumerate(zip(report['measures'], measures))
+            {**(recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}),
+             **importer.measure_preview(measure), **({'page': pages[i]} if i in pages else {})}
+            for i, measure in enumerate(measures)
         ]}
     source = next(p for p in directory.iterdir()
                   if p.stem == 'source' and p.suffix in ('.pdf', '.xml', '.musicxml', '.mxl'))

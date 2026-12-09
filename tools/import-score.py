@@ -442,16 +442,22 @@ def convert(root, args, report):
     mapped_pages = measure_pages(measures, report.get('pages'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
+    review_source = getattr(args, 'review_source', False)
     for i, measure in enumerate(measures):
-        if any(ties.values()):
-            tied_entries.add(i)
-        label = measure.get('number', str(i + 1))
-        info = {'source': label, 'oido': None}
+        info = {'source': measure.get('number', str(i + 1)), 'oido': None}
         if i in mapped_pages:
             info['page'] = mapped_pages[i]
         report['measures'].append(info)
-        if getattr(args, 'review_source', False):
+        if review_source:
             info.update(measure_preview(measure))
+    if review_source:
+        report['measure_preview_complete'] = True
+
+    for i, measure in enumerate(measures):
+        if any(ties.values()):
+            tied_entries.add(i)
+        info = report['measures'][i]
+        label = info['source']
 
         def warn(message, element=None):
             item = {'measure': label, 'message': message}
@@ -756,7 +762,6 @@ def convert(root, args, report):
             for dynamic_key in [k for k in dynamics if k[0] == i and not 0 <= k[1] < length]:
                 _, element = dynamics.pop(dynamic_key)
                 warn('Dinámica reconocida fuera de la duración del compás; coteja su posición.', element)
-            report['measures'][-1]['oido'] = number
             if not i:
                 song.update(time=meter, key=key, pickup=float(pick))
             elif meter != last_meter or key != last_key:
@@ -786,6 +791,7 @@ def convert(root, args, report):
             if not streams:
                 warn('Compás sin notas ni silencios reconocidos.')
             score.append((bars, length))
+            info['oido'] = number
         except (ValueError, TypeError, ZeroDivisionError) as exc:
             report['blocked_measure'] = i
             raise ImportError(f'Compás MusicXML {label}: {exc}') from exc

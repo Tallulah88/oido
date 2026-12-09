@@ -153,7 +153,17 @@ class ImportScoreTests(unittest.TestCase):
             report = json.loads((blocked / 'revision.json').read_text(encoding='utf-8'))
             self.assertEqual((report['stage'], report['blocked_measure'], report['measures'][0]['page']), ('musicxml', 0, 4))
             self.assertTrue(report['measures'][0]['notes'])
+            self.assertEqual([(m['source'], m['oido']) for m in report['measures']], [('10', None), ('11', None)])
+            self.assertTrue(report['measures'][1]['notes'])
             self.assertFalse((blocked / 'borrador.json').exists())
+            report['measures'] = report['measures'][:1]
+            report.pop('measure_preview_complete')
+            (blocked / 'revision.json').write_text(json.dumps(report), encoding='utf-8')
+            preview = json.loads(subprocess.check_output([sys.executable, str(ROOT / 'tools' / 'score-worker.py'),
+                                                          'legacy-preview', str(blocked / 'original.musicxml')]))
+            self.assertEqual([(m['source'], m['page'], m['oido']) for m in preview['measures']],
+                             [('10', 4, None), ('11', 4, None)])
+            self.assertTrue(preview['measures'][1]['notes'])
             corrected = folder / 'corrected'
             corrected.mkdir()
             args.meter = 2

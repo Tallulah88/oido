@@ -80,6 +80,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       if (container.contains(img)) container.textContent = 'No se pudo mostrar la página. Prueba seleccionándola de nuevo.';
     });
     container.replaceChildren(img);
+    return img;
   }
   function showPage() {
     if (!selected?.pages) return;
@@ -207,7 +208,11 @@ export function bindScoreImport({ sound, midi, installed }) {
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${pages.length ?
           `<div class="import-actions"><label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label>
-            <label>Zoom <select data-review-zoom><option value="100">100 %</option><option value="150">150 %</option><option value="200">200 %</option><option value="300">300 %</option></select></label></div>
+            <label>Zoom <select data-review-zoom><option value="100">100 %</option><option value="150">150 %</option><option value="200">200 %</option><option value="300">300 %</option></select></label>
+            <button type="button" data-review-crop aria-pressed="false">Seleccionar zona</button>
+            <button type="button" data-review-header>Ver parte superior</button>
+            <button type="button" data-review-full hidden>Ver página completa</button></div>
+            <p class="small muted" data-review-crop-status aria-live="polite"></p>
             <div class="import-pdf-scroll" data-review-image></div>` :
           `<p class="small muted">${escape(job.file)} · ${job.pdf ? 'PDF sin vista disponible' : 'MusicXML'}</p><div data-review-original></div>`}</section>
         <section class="import-pane"><h4>Resultado en Oído</h4>${draft ?
@@ -216,7 +221,8 @@ export function bindScoreImport({ sound, midi, installed }) {
             <div class="notation import-score" data-review-score></div>` :
           `<p>La conversión no se puede instalar. ${canReuse ? 'Puedes ajustar la cabecera sin repetir el reconocimiento.' : 'Comprueba el archivo original y las páginas elegidas.'}</p>
           ${report.measures?.length ? `<label>Compás reconocido <select data-review-partial>${report.measures.map((m, i) =>
-            `<option value="${i}">${escape(m.source)}${i === report.blocked_measure ? ' · error' : ''}</option>`).join('')}</select></label>` : ''}
+            `<option value="${i}">${escape(m.source)}${i === report.blocked_measure ? ' · error' :
+              i > report.blocked_measure ? ' · no validado' : ''}</option>`).join('')}</select></label>` : ''}
           <div data-review-partial-notes></div>`}</section>
       </div>
       ${draft ? `<form data-review-form>
@@ -308,7 +314,99 @@ export function bindScoreImport({ sound, midi, installed }) {
     const original = q('[data-review-page]');
     if (original) {
       const image = q('[data-review-image]'), zoom = q('[data-review-zoom]');
-      const update = () => setImage(image, job.source, original.value);
+      const crop = q('[data-review-crop]'), header = q('[data-review-header]'), full = q('[data-review-full]');
+      const status = q('[data-review-crop-status]');
+      let pageImage, selection, drag;
+      function arm(active) {
+        crop.setAttribute('aria-pressed', String(active));
+        image.classList.toggle('import-crop-selecting', active);
+        if (!active) {
+          drag = null;
+          selection?.remove();
+        }
+      }
+      function update() {
+        arm(false);
+        full.hidden = true;
+        crop.hidden = false;
+        zoom.disabled = false;
+        status.textContent = '';
+        pageImage = setImage(image, job.source, original.value);
+        pageImage.draggable = false;
+        image.scrollTo(0, 0);
+      }
+      function focus(left, top, width, height) {
+        if (!pageImage.naturalWidth || !image.contains(pageImage)) {
+          status.textContent = 'Espera a que cargue la página antes de ampliar una zona.';
+          return;
+        }
+        arm(false);
+        const view = document.createElement('div');
+        view.className = 'import-pdf-crop';
+        view.style.aspectRatio = `${pageImage.naturalWidth * width} / ${pageImage.naturalHeight * height}`;
+        view.style.setProperty('--crop-image-width', `${100 / width}%`);
+        view.style.setProperty('--crop-image-left', `${-left * 100}%`);
+        view.style.setProperty('--crop-image-top', `${-top * 100}%`);
+        image.replaceChildren(view);
+        view.append(pageImage);
+        image.scrollTo(0, 0);
+        crop.hidden = true;
+        full.hidden = false;
+        zoom.disabled = true;
+        status.textContent = 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
+      }
+      crop.onclick = () => {
+        const active = crop.getAttribute('aria-pressed') !== 'true';
+        arm(active);
+        status.textContent = active ? 'Arrastra sobre el PDF para delimitar la zona.' : '';
+      };
+      crop.onkeydown = (event) => {
+        if (event.key !== 'Escape' || crop.getAttribute('aria-pressed') !== 'true') return;
+        event.preventDefault();
+        arm(false);
+        status.textContent = '';
+      };
+      header.onclick = () => focus(0, 0, 1, .35);
+      full.onclick = () => { update(); crop.focus(); };
+      function normalized(event) {
+        const { left, top, width, height } = pageImage.getBoundingClientRect();
+        const bound = (value) => Math.max(0, Math.min(1, value));
+        return [bound((event.clientX - left) / width), bound((event.clientY - top) / height)];
+      }
+      image.onpointerdown = (event) => {
+        if (!image.classList.contains('import-crop-selecting') || event.target !== pageImage || !event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        const point = normalized(event);
+        drag = { point, pointer: event.pointerId };
+        selection = document.createElement('div');
+        selection.className = 'import-crop-outline';
+        image.append(selection);
+        image.setPointerCapture(event.pointerId);
+      };
+      const region = (event) => {
+        const [x, y] = normalized(event), [sx, sy] = drag.point;
+        return [Math.min(x, sx), Math.min(y, sy), Math.abs(x - sx), Math.abs(y - sy)];
+      };
+      image.onpointermove = (event) => {
+        if (drag?.pointer !== event.pointerId) return;
+        const [left, top, width, height] = region(event);
+        selection.style.left = `${pageImage.offsetLeft + left * pageImage.offsetWidth}px`;
+        selection.style.top = `${pageImage.offsetTop + top * pageImage.offsetHeight}px`;
+        selection.style.width = `${width * pageImage.offsetWidth}px`;
+        selection.style.height = `${height * pageImage.offsetHeight}px`;
+      };
+      image.onpointerup = (event) => {
+        if (drag?.pointer !== event.pointerId) return;
+        const bounds = region(event);
+        arm(false);
+        if (bounds[2] < .05 || bounds[3] < .025) {
+          status.textContent = 'La selección es demasiado pequeña. Pulsa Seleccionar zona y vuelve a arrastrar.';
+          return;
+        }
+        focus(...bounds);
+        full.focus();
+      };
+      image.onpointercancel = () => { arm(false); status.textContent = ''; };
       zoom.onchange = () => image.style.setProperty('--import-zoom', `${Number(zoom.value)}%`);
       original.onchange = update;
       if (pages.includes(report.failed_pages?.[0])) original.value = report.failed_pages[0];
