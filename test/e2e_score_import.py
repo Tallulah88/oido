@@ -881,6 +881,12 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         expect(page.locator('[data-review-crop-status]')).to_contain_text('Zona de las figuras vinculadas')
         figure.click()
         expect(highlight).to_be_visible()
+        page.get_by_role('button', name='Confirmar cotejo del compás').click()
+        expect(page.locator('[data-review-coverage]')).to_contain_text('2 de 4 compases')
+        editor.get_by_label('Nota', exact=True).select_option('G')
+        editor.get_by_role('button', name='Aplicar figura').click()
+        expect(page.locator('[data-review-coverage]')).to_contain_text('1 de 4 compases')
+        assert review()['verifiedBars'] == [0]
 
         # Inject a labeled verifier result into a separate, untouched recognition attempt.
         page.get_by_role('button', name='Volver al lote').click()
@@ -965,6 +971,7 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         related = page.get_by_role('button', name='Siguiente del mismo tipo')
         related.click()
         expect(page.locator('[data-review-bar]')).to_have_value('1')
+        expect(editor.get_by_label('Nota', exact=True)).to_have_value('D')
         related.click()
         page.get_by_role('button', name='Confirmar C5 tras cotejar').click()
         expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)

@@ -1345,10 +1345,11 @@ export function bindScoreImport({ sound, midi, installed }) {
       const content = JSON.stringify(edits);
       return queueSave(async () => {
         if (content !== savedChanges || figuresPending) {
-          await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
+          const { verifiedBars } = await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
           savedChanges = content;
           figuresPending = false;
           coverage.clear();
+          for (const bar of verifiedBars) coverage.add(bar);
           showCoverage();
         }
       });
@@ -1513,7 +1514,16 @@ export function bindScoreImport({ sound, midi, installed }) {
       editor.reset();
       message('');
       updateScore();
-      if (!Number.isInteger(event) || !locateSourceNote(index, event)) locateMeasure(index);
+      if (Number.isInteger(event)) {
+        const sources = report.measures[index]?.figure_sources;
+        const matches = fields.flatMap((field, staff) => {
+          const key = field.dataset.voice;
+          if (changedSourceBars?.[key]?.includes(current) || voices[key][current] !== openedVoices[key][current]) return [];
+          return (sources?.[key] ?? []).flatMap((source, ordinal) => source === event ? [{ staff, ordinal }] : []);
+        });
+        if (matches.length === 1) editor.select(matches[0].staff, matches[0].ordinal);
+        if (!locateSourceNote(index, event)) locateMeasure(index);
+      } else locateMeasure(index);
       showCoverage();
     }, current);
   }

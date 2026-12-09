@@ -164,6 +164,67 @@ class ImportScoreTests(unittest.TestCase):
         corrected = importer.convert(importer.xml_root(xml), args, report)
         self.assertEqual(corrected['rh'], 'C4h | D4h')
         self.assertEqual(report['issues'], [])
+        args.note_edit_source = {'sha256': 'reading', 'part': 'P1'}
+        for fingerprint, part in [('different', 'P1'), ('reading', 'P2')]:
+            different = xml.replace(b'id="P1"', f'id="{part}"'.encode())
+            with self.assertRaisesRegex(importer.ImportError, 'No se aplicaron'):
+                importer.convert(importer.xml_root(different), args, {'musicxml_sha256': fingerprint})
+
+    def test_octave_shift_only_suppresses_notes_in_its_staff_and_span(self):
+        spec = importlib.util.spec_from_file_location('score_verification', ROOT / 'tools' / 'score-verification.py')
+        verification = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verification)
+
+        def direction(kind, offset=0):
+            return (f'<direction><direction-type><octave-shift type="{kind}"/></direction-type>'
+                    f'<offset>{offset}</offset><staff>1</staff></direction>')
+
+        one = note('G5', 4, 'quarter')
+        bass = note('G3', 8, 'half', staff=2)
+        bars = [ATTR + one + one, one + one + direction('up', -4) + BACK + bass,
+                one + direction('stop') + one]
+        measures = [importer.ET.fromstring(f'<measure>{bar}</measure>') for bar in bars]
+        boxes = [{str(i): {'geometry': {'head': [40, y - 4, 52, y + 4], 'staves': [[100, 140], [240, 280]]}}
+                  for i, y in enumerate(ys)} for ys in ((130, 130), (130, 130, 280), (130, 130))]
+        self.assertEqual(set(verification.geometric_pitches(measures, boxes)),
+                         {(0, 0), (0, 1), (1, 0), (1, 2), (2, 1)})
+
+    def test_shorter_chord_tone_is_a_practice_limit_not_a_malformed_chord(self):
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
+                               review_source=True)
+        chord = note('G4', 4, 'quarter').replace('<note>', '<note><chord/>')
+        source = f'<score-partwise><part id="P1"><measure>{ATTR}{note("C4", 8, "half")}{chord}</measure></part></score-partwise>'
+        report = {'measures': [], 'warnings': []}
+        with self.assertRaisesRegex(importer.ImportError, 'Límite de práctica'):
+            importer.convert(importer.ET.fromstring(source), args, report)
+        notes = report['measures'][0]['notes']
+        self.assertEqual([(n['onset'], n['duration']) for n in notes], [(0, 2), (0, 1)])
+
+    def test_same_voice_ties_persist_across_system_and_page_markers(self):
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None,
+                               review_source=True)
+        figures = [(ATTR, '<tie type="start"/>'), ('<print new-system="yes"/>', '<tie type="stop"/><tie type="start"/>'),
+                   ('<print new-page="yes"/>', '<tie type="stop"/>')]
+        source = '<score-partwise><part id="P1">' + ''.join(
+            f'<measure number="{index}">{prefix}{note("C4", 8, "half", voice=3, other=tie)}</measure>'
+            for index, (prefix, tie) in enumerate(figures, 1)) + '</part></score-partwise>'
+        song = importer.convert(importer.ET.fromstring(source), args, {'measures': [], 'warnings': [], 'pages': [12, 13]})
+        self.assertEqual(song['rh'], 'C4h~ | C4h~ | C4h')
+
+    def test_page_join_remaps_part_ids_without_shifting_source_rows(self):
+        spec = importlib.util.spec_from_file_location('score_compare', ROOT / 'tools' / 'score-compare.py')
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        pages = [importer.ET.fromstring(f'<score-partwise><part id="{id}"><measure number="1"/></part></score-partwise>')
+                 for id in ('P1', 'P42', 'P1')]
+        refs = [(None, 12), (None, 13), (None, 14)]
+        report = {}
+        with patch.object(importer, 'read_score', side_effect=pages), patch.object(adapter, 'copisteria_note_boxes',
+                side_effect=[{'P1': [{'0': {'page': 12}}]}, {'P42': [{}]}, {'P1': [{'0': {'page': 14}}]}]):
+            merged = adapter.merge_pages(importer, [None] * 3, report, refs)
+        self.assertEqual(len(merged.findall('part/measure')), 3)
+        self.assertEqual(report['page_measure_counts'], [1, 1, 1])
+        self.assertEqual(report['source_note_boxes'], {'P1': [{'0': {'page': 12}}, {}, {'0': {'page': 14}}]})
 
     def test_first_and_second_endings_are_transferred(self):
         ending = lambda n, kind: f'<ending number="{n}" type="{kind}"/>'

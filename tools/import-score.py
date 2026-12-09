@@ -567,6 +567,10 @@ def convert(root, args, report):
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     review_source = getattr(args, 'review_source', False)
     note_edits = getattr(args, 'note_edits', {}) or {}
+    edit_source = getattr(args, 'note_edit_source', None)
+    if note_edits and edit_source and (edit_source['sha256'] != report.get('musicxml_sha256') or
+                                      edit_source['part'] != parts[0].get('id')):
+        raise ImportError('Las correcciones de altura pertenecen a otro MusicXML o parte. No se aplicaron.')
     for address, change in note_edits.items():
         bar, event = map(int, address.split(':'))
         note = measures[bar].findall('note')[event]
@@ -786,8 +790,11 @@ def convert(root, args, report):
                         warn('Figura ausente: deducida a partir de la duración.', el)
                     if chord:
                         event = last.get(track)
-                        if event is None or event['duration'] != duration or event['rest'] or rest or event['start'] + duration != cursor:
+                        if event is None or event['rest'] or rest or event['start'] + event['duration'] != cursor or duration > event['duration']:
                             raise ImportError('Acorde incoherente: revisa la voz y las duraciones de sus notas.')
+                        if duration < event['duration']:
+                            raise ImportError('Límite de práctica de Oído: este acorde contiene notas simultáneas '
+                                              'de distinta duración. El MusicXML original se conserva.')
                     else:
                         event = {'start': cursor, 'duration': duration, 'token': token, 'rest': rest, 'notes': [],
                                  'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {}}
@@ -1448,6 +1455,11 @@ def make_draft(source, args, workspace):
             report['musicxml'] = 'original' + source.suffix
             shutil.copyfile(source, workspace / report['musicxml'])
         report['stage'] = 'musicxml'
+        digest = hashlib.sha256()
+        with source.open('rb') as exported:
+            for block in iter(lambda: exported.read(64 * 1024), b''):
+                digest.update(block)
+        report['musicxml_sha256'] = digest.hexdigest()
         root = read_score(source)
         if getattr(args, 'compare_engine', None) == 'homr':
             homr_header_measures(root, report, getattr(args, 'homr_header_confirmed', False))

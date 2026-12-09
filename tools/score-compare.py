@@ -47,19 +47,20 @@ def invoke(argv, cwd, log, cancel, deadline, env=None):
 
 def merge_pages(importer, outputs, report=None, original_pages=None):
     roots = [importer.read_score(output) for output in outputs]
+    parts = [root.findall('part') for root in roots]
+    if len(roots) > 1 and any(len(page) != 1 or not page[0].findall('measure') for page in parts):
+        raise ValueError('No se unieron las páginas: hay exportaciones vacías o con varias partes.')
     if original_pages is not None:
         source_boxes = {}
-        for root, output, (image, page) in zip(roots, outputs, original_pages):
+        target_part = parts[0][0].get('id') if len(roots) > 1 else None
+        for root, output, (image, page) in zip(roots, outputs, original_pages, strict=True):
             for part, rows in copisteria_note_boxes(root, output, image, page).items():
-                source_boxes.setdefault(part, []).extend(rows)
+                source_boxes.setdefault(part if len(roots) == 1 else target_part, []).extend(rows)
         if any(any(rows) for rows in source_boxes.values()):
             report['source_note_boxes'] = source_boxes
     if len(roots) == 1:
         return roots[0]
     target = roots[0]
-    parts = [root.findall('part') for root in roots]
-    if any(len(page) != 1 or not page[0].findall('measure') for page in parts):
-        raise ValueError('No se unieron las páginas: hay exportaciones vacías o con varias partes.')
     if report is not None:
         report['page_measure_counts'] = [len(page[0].findall('measure')) for page in parts]
     for page in parts[1:]:
