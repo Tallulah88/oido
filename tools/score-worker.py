@@ -12,7 +12,16 @@ importer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(importer)
 
 
+def comparison_module():
+    spec = importlib.util.spec_from_file_location('score_compare', Path(__file__).with_name('score-compare.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def run(action, directory, value):
+    if action == 'engines':
+        return comparison_module().capabilities(importer)
     if action == 'legacy-preview':
         report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
         parts = importer.read_score(directory).findall('part')
@@ -53,6 +62,9 @@ def run(action, directory, value):
     options = argparse.Namespace(**job, audiveris=importer.find_audiveris(),
                                  pickup=Fraction(pickup) if pickup is not None else None,
                                  review_source=True, override_header=True)
+    if job.get('compare_engine') and not job.get('explicit_reanalysis'):
+        comparison = comparison_module()
+        options.compare_recognize = lambda *arguments: comparison.recognize(importer, *arguments)
     importer.make_draft(source, options, workspace)
     return {}
 

@@ -50,6 +50,39 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_homr_header_is_only_moved_after_confirmation(self):
+        root = importer.xml_root((f'<score-partwise><part id="P1"><measure number="1">{ATTR}</measure>'
+                                  f'<measure number="2">{note("C4", 8, "half")}</measure>'
+                                  '<measure number="3"><attributes/><direction/></measure>'
+                                  f'<measure number="4">{note("D4", 8, "half")}</measure>'
+                                  '</part></score-partwise>').encode())
+        report = {'warnings': []}
+        before = importer.ET.tostring(root)
+        importer.homr_header_measures(root, report, False)
+        self.assertEqual(report['homr_header_candidates'], 1)
+        self.assertEqual(before, importer.ET.tostring(root))
+        importer.homr_header_measures(root, report, True)
+        measures = root.findall('part/measure')
+        self.assertEqual([m.get('number') for m in measures], ['2', '3', '4'])
+        self.assertEqual([n.tag for n in measures[0]], ['attributes', 'note'])
+        self.assertEqual(len(root.findall('.//note')), 2)
+
+    def test_overlap_requires_explicit_reconstruction_of_affected_voice(self):
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
+               '<backup><duration>4</duration></backup>'
+               f'{note("E4", 4, "quarter")}{BACK}{note("C3", 8, "half", staff=2)}'
+               '</measure></part></score-partwise>').encode()
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        with self.assertRaisesRegex(importer.ImportError, 'se solapan'):
+            importer.convert(importer.xml_root(xml), args, report)
+        self.assertEqual(report['repair']['voices'], {'1:1': '', '2:1': 'C3h'})
+        self.assertEqual(len(report['measures'][0]['notes']), 3)
+        args.repairs = {'0': {**report['repair'], 'voices': {'1:1': 'C4q E4q', '2:1': 'C3h'}}}
+        corrected = importer.convert(importer.xml_root(xml), args, {'measures': [], 'warnings': []})
+        self.assertEqual(corrected['rh'], 'C4q E4q')
+
     def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
         report = {'measures': [], 'warnings': []}

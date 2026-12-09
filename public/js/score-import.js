@@ -5,6 +5,7 @@ import { mountCorrection } from './score-correction.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const prefix = '/api/score-import/';
+const engineNames = { audiveris: 'Audiveris', copisteria: 'Copisteria', homr: 'HOMR' };
 const meterValue = (value) => value.endsWith('/4') ? Number(value.split('/')[0]) : value || null;
 const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['lh', 'Mano izquierda'], ['lh2', 'Izquierda, segunda voz']];
 const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
@@ -54,7 +55,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   const dialog = document.querySelector('#score-import');
   const $ = (name) => dialog.querySelector(`[data-import-${name}]`);
   const message = (text) => { $('message').textContent = text; };
-  let sources = [], jobs = [], selected, page = 1, timer, audio = 0, openingReview = false;
+  let sources = [], jobs = [], selected, page = 1, timer, audio = 0, openingReview = false, stopReviewClock;
   let jobRefresh = Promise.resolve(), refreshPending = 0, loadingManifest = false, initializing = false;
   const syncStart = () => { $('start').disabled = initializing || loadingManifest || !jobs.some((j) => j.status === 'guardada'); };
   let recording = false;
@@ -131,12 +132,16 @@ export function bindScoreImport({ sound, midi, installed }) {
       $('progress').value = finished;
       $('progress-text').textContent = jobs.length ? `${finished} de ${jobs.length} procesadas` : 'Todavía no hay piezas.';
       syncStart();
-      $('retry-failed').hidden = !jobs.some((j) => j.status === 'error');
-      $('recognize').hidden = !jobs.some((j) => j.pdf && !active(j) && j.status !== 'instalada');
+      $('retry-failed').hidden = !jobs.some((j) => j.status === 'error' && !j.compare);
+      $('recognize').hidden = !jobs.some((j) => j.pdf && !j.compare && !active(j) && j.status !== 'instalada');
       $('recognize').disabled = $('confirm-restart').disabled = jobs.some(active);
       $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
           <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.archivedReview ? ' · Revisión anterior conservada' : j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
+          ${j.compare ? `<p class="small muted">Comparación · ${engineNames[j.compare.engine]} · ${escape(j.compare.group.slice(0, 6))}
+            ${j.compare.recognitionSeconds != null ? ` · ${escape(j.compare.recognitionSeconds)} s de reconocimiento · ${escape(j.compare.warnings)} avisos` : ''}
+            · ${escape(j.compare.activeSeconds)} s de revisión activa · ${escape(j.compare.corrections)} guardados con cambios</p>` : ''}
           <div class="import-actions"><span class="small">${status[j.status]}</span>
+          ${!j.compare && !active(j) && /\.pdf$/i.test(j.file) ? `<button data-job="${j.id}" data-action="compare">Comparar motores</button>` : ''}
           ${j.status === 'convirtiendo' ? '<progress aria-label="Conversión en curso"></progress>' : ''}
           ${reviewable(j) ? `<button data-job="${j.id}" data-action="review">${j.status === 'error' ? 'Ver error' : 'Revisar'}</button>` : ''}
           ${['en cola', 'convirtiendo'].includes(j.status) ? `<button data-job="${j.id}" data-action="cancel">Cancelar</button>` : ''}
@@ -170,6 +175,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     return preferred;
   }
   function setup() {
+    stopReviewClock?.();
     stopAudio();
     $('setup').hidden = false;
     $('review').hidden = true;
@@ -184,6 +190,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures } = await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
+    stopReviewClock?.();
     const count = draft ? validateSong(draft).bars : 0;
     const firstBar = draft?.pickup ? 0 : 1;
     const barOptions = Array.from({ length: count }, (_, n) => `<option value="${n}">${firstBar + n}</option>`).join('');
@@ -194,6 +201,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     const pane = $('review');
     pane.hidden = false;
     pane.innerHTML = `<div class="import-header"><h3>${escape(job.title)}</h3><button type="button" data-review-back>Volver al lote</button></div>
+      ${job.compare ? `<p class="small muted">${engineNames[job.compare.engine]} · Comparación experimental. Se mide el tiempo con esta revisión en primer plano; la pausa por inactividad empieza tras 60 s.</p>` : ''}
       <p>${draft ? '<strong>Pendiente de revisión musical.</strong> Comprueba alturas, duraciones, manos y repeticiones. La validación no confirma la fidelidad.' : `<strong>Error bloqueante:</strong> ${escape(report.error || job.error)}`}</p>
       ${!draft && importStage[report.stage] ? `<p class="small muted">Etapa: ${importStage[report.stage]}</p>` : ''}
       ${report.failed_pages?.length ? `<p>Páginas del PDF sin sistemas detectados: ${report.failed_pages.map(escape).join(', ')}.</p>` : ''}
@@ -219,7 +227,12 @@ export function bindScoreImport({ sound, midi, installed }) {
             <button type="button" data-review-header>Ver parte superior</button>
             <button type="button" data-review-full hidden>Ver página completa</button></div>
             <p class="small muted" data-review-crop-status aria-live="polite"></p>
-            <div class="import-pdf-scroll" data-review-image></div>` :
+            <div class="import-pdf-scroll" data-review-image></div>
+            ${report.source_regions?.length ? `<details><summary>Zonas que Copisteria reinterpretó</summary>
+              <p class="small muted">Son cambios respecto al detector, no errores confirmados ni una lista exhaustiva.</p>
+              <label>Zona detectada <select aria-label="Zona detectada" data-review-region><option value="">Elige una zona</option>
+                ${report.source_regions.map((region, i) => `<option value="${i}">Página ${escape(region.page)} · símbolo ${i + 1}</option>`).join('')}</select></label>
+              <button type="button" data-review-region-open>Ampliar zona detectada</button></details>` : ''}` :
           `<p class="small muted">${escape(job.file)} · ${job.pdf ? 'PDF sin vista disponible' : 'MusicXML'}</p><div data-review-original></div>`}</section>
         <section class="import-pane"><h4>Resultado en Oído</h4>${draft ?
           `<div class="import-actions"><label>Desde el compás <select data-review-bar>${barOptions}</select></label>
@@ -277,13 +290,14 @@ export function bindScoreImport({ sound, midi, installed }) {
           <button type="button" data-review-save>Guardar borrador</button></div>
         <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
         <button type="submit" class="primary">Añadir a la biblioteca</button>
-      </form>${canReuse ? `<details>
+      </form>${canReuse && !job.compare ? `<details>
         <summary>Volver a interpretar el MusicXML</summary>
         <p class="small muted">Crea otro borrador con el importador actual, sin volver a ejecutar Audiveris. Este borrador y sus correcciones no cambian. Guarda primero cualquier edición abierta que quieras conservar.</p>
         <button type="button" data-review-reanalyze>Crear otra revisión</button>
       </details>` : ''}` : `${repair ? `<form data-review-repair>
         <details><summary>Corregir compás ${escape(repair.label)}</summary>
           <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
+          ${repair.overlap ? '<p>Las voces con figuras solapadas se dejan vacías en el editor. Sigue viendo todas las figuras detectadas en el detalle del compás. Reconstruye esas voces cotejando el PDF.</p>' : ''}
           <div data-correction></div>
           <details><summary>Editar voces como texto</summary>
           <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>
@@ -310,12 +324,49 @@ export function bindScoreImport({ sound, midi, installed }) {
         <label>Armadura inicial <select name="key">${keyOptions}</select></label>
         <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
         <label>Tempo original (negras/min) <input name="tempo" type="number" min="30" max="260" value="${escape(job.options.tempo)}"></label>
-        ${!referencePdf && pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">Automático (volver a leer el PDF)</option>
+        ${report.homr_header_candidates ? `<label><input name="homrHeader" type="checkbox"> He comprobado en el PDF que ${report.homr_header_candidates === 1 ?
+          'la cabecera vacía detectada no es un compás' : `las ${escape(report.homr_header_candidates)} cabeceras vacías detectadas no son compases`}</label>` : ''}
+        ${!referencePdf && !job.compare && pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">Automático (volver a leer el PDF)</option>
           ${canReuse ? `<option value="reuse"${savedPartial || savedRepair || report.parts?.length > 1 ? ' selected' : ''}>Reinterpretar la última lectura si sigue vigente</option>` : ''}
           ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option>
           <option value="contrast">Ajustar contraste (${report.failed_pages?.length ? 'solo páginas con fallos' : 'páginas seleccionadas'})</option></select></label>` : ''}
         </div><button type="submit">Reintentar conversión</button></form>`}`;
     const q = (selector) => pane.querySelector(selector);
+    if (job.compare) {
+      let lastActivity = performance.now(), lastTick = lastActivity, seconds = 0, saving = false;
+      const activity = () => { lastActivity = performance.now(); };
+      const flush = async () => {
+        if (saving || seconds < 1) return;
+        const delta = Math.min(15, Math.floor(seconds));
+        seconds -= delta;
+        saving = true;
+        try {
+          await api(`jobs/${job.id}/review-time`, 'POST', { attempt: job.folder, seconds: delta });
+        } catch (error) {
+          if (dialog.open) message(`No se registró el intervalo de revisión: ${error.message}`);
+        } finally { saving = false; }
+      };
+      function tick() {
+        const now = performance.now();
+        if (!document.hidden && document.hasFocus() && dialog.open) {
+          seconds += Math.max(0, Math.min(now, lastActivity + 60000) - Math.max(lastTick, now - 1500)) / 1000;
+        }
+        lastTick = now;
+      }
+      const clock = setInterval(() => { tick(); if (seconds >= 10) void flush(); }, 1000);
+      pane.addEventListener('pointerdown', activity);
+      pane.addEventListener('keydown', activity);
+      pane.addEventListener('wheel', activity);
+      stopReviewClock = () => {
+        clearInterval(clock);
+        tick();
+        void flush();
+        pane.removeEventListener('pointerdown', activity);
+        pane.removeEventListener('keydown', activity);
+        pane.removeEventListener('wheel', activity);
+        stopReviewClock = null;
+      };
+    }
     q('[data-review-back]').onclick = () => { setup(); message(''); $('start').focus(); };
     q('[data-review-back]').focus();
     const original = q('[data-review-page]');
@@ -375,6 +426,22 @@ export function bindScoreImport({ sound, midi, installed }) {
       };
       header.onclick = () => focus(0, 0, 1, .35);
       full.onclick = () => { update(); crop.focus(); };
+      const showRegion = q('[data-review-region-open]');
+      if (showRegion) showRegion.onclick = () => {
+        const value = q('[data-review-region]').value;
+        const region = value !== '' && report.source_regions[Number(value)];
+        if (!region || !pages.includes(region.page)) {
+          status.textContent = 'Elige una zona detectada.';
+          return;
+        }
+        if (Number(original.value) !== region.page) {
+          original.value = region.page;
+          update();
+        }
+        const img = pageImage;
+        if (img.naturalWidth) focus(...region.box);
+        else img.addEventListener('load', () => { if (pageImage === img) focus(...region.box); }, { once: true });
+      };
       function normalized(event) {
         const { left, top, width, height } = pageImage.getBoundingClientRect();
         const bound = (value) => Math.max(0, Math.min(1, value));
@@ -515,7 +582,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
           key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,
           tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null,
-          contrast: values.get('dpi') === 'contrast', reuse: values.get('dpi') === 'reuse' });
+          contrast: values.get('dpi') === 'contrast', reuse: values.get('dpi') === 'reuse', homrHeader: values.has('homrHeader') });
         setup();
         await refreshJobs();
       });
@@ -943,6 +1010,14 @@ export function bindScoreImport({ sound, midi, installed }) {
     const { job: id, action } = button.dataset;
     message('');
     if (action === 'review') await openReview(jobs.find((j) => j.id === id));
+    else if (action === 'compare') {
+      const engines = await api('engines');
+      const missing = Object.keys(engineNames).filter((engine) => !engines[engine]).map((engine) => engineNames[engine]);
+      if (missing.length) throw new Error(`No se inició la comparación: faltan motores locales (${missing.join(', ')}).`);
+      await api(`jobs/${id}/compare`, 'POST', {});
+      await refreshJobs();
+      message('Comparación en cola: Audiveris, Copisteria y HOMR se guardarán por separado.');
+    }
     else { await api(`jobs/${id}/${action}`, 'POST', {}); await refreshJobs(); }
   });
 }

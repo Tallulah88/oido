@@ -152,3 +152,28 @@ $oido = "$env:LOCALAPPDATA\Programs\Oido"
 ```
 
 En otro equipo, crea el entorno de laboratorio como se indica arriba y configura el JSON con un nombre de motor y una lista de argumentos: Python absoluto, adaptador absoluto, `"{pdf}"`, `"{out}"`, `"--checkout"` y la carpeta de Copisteria con sus pesos. Sin referencias de la misma edición no se calculan precisión ni exhaustividad. Con `--references`, coloca `<nombre-del-manifiesto>.musicxml` por pieza en un directorio local. Para comparar esfuerzo, abre cada MusicXML en Oído, mide desde que empieza el cotejo hasta que lo terminas y anota acciones y errores silenciosos por pieza. No confundas el número de avisos ni el tiempo del reconocedor con dicho esfuerzo.
+
+#### Comparación experimental en Oído
+
+En **Importar partituras**, selecciona un PDF del lote y pulsa **Comparar motores** en su ficha. Audiveris, Copisteria y HOMR reciben las mismas páginas rasterizadas a 300 ppp y se ejecutan localmente, por turno. Se necesitan los tres motores y sus pesos locales: Copisteria usa `omr-lab/env` y `omr-lab/copisteria`; HOMR 0.7.1 usa `omr-lab/homr-env`. Instala e inicializa los pesos antes de abrir documentos privados; la comparación no los descarga. Abre cada ficha con **Revisar** o **Ver error**: comparte el PDF de origen, no las correcciones ni el borrador. No se mezclan motores ni se reemplaza el PDF del lote. El flujo habitual sigue usando Audiveris. Los reintentos masivos no reinician las comparaciones.
+
+Cada ficha muestra el tiempo de reconocimiento (sin rasterización), el número de avisos, los guardados con cambios y una estimación del tiempo de revisión con la ventana enfocada. El reloj se pausa aproximadamente tras 60 s sin interacción; no mide atención ni cuenta correcciones por nota. Los datos se guardan en `data/imports/gui/jobs`. Un resultado sin avisos no acredita fidelidad musical. Para comparar esfuerzo, coteja las mismas páginas hasta un mismo criterio de fidelidad e incluye los errores que encuentres aunque Oído no los haya señalado.
+
+Copisteria permite saltar a las zonas que reinterpretó respecto de su detector, sin atribuirlas a un compás concreto ni presentarlas como errores confirmados. Si dos notas en una misma voz se solapan, el detalle conserva las figuras reconocidas; cuando el compás es editable, el usuario reconstruye la voz solapada cotejando el original. No se descarta ni se mueve ninguna nota automáticamente. Si HOMR exporta una cabecera sin figuras como si fuese un compás, la ficha permite trasladar sus atributos al siguiente compás tras confirmar en el PDF que no falta música. Las coordenadas de pentagramas de HOMR se conservan en el espacio de su imagen preprocesada, no se superponen al PDF original.
+
+Para reproducir una prueba pública, ejecuta `test/omr_compare.py PDF MUSICXML SALIDA` en el entorno de pruebas con los tres motores locales. Usa el PDF y MusicXML de la misma edición. El informe guarda huellas de las imágenes, coincidencias de notas (altura escrita, ataque, duración y pentagrama), silencios, voces, compases y recuentos de indicaciones. Un compás exacto en esta tabla coincide en notas, silencios y voces normalizadas; los cambios de armadura, expresión y otras indicaciones se cuentan aparte. Los tiempos incluyen los arranques de cada motor. Las coincidencias de indicaciones son recuentos de XML, no una verificación de su colocación.
+
+| Control (CPU, mismas imágenes) | Audiveris | Copisteria | HOMR |
+|---|---:|---:|---:|
+| Sintéticos reservados, 16 páginas: F1 exacta | 62,88 % en 2/4 exportaciones | 88,73 % | 84,87 % |
+| Compases exactos, sintéticos | 14/128 (64 no exportados como obra completa) | 62/128 | 62/128 |
+| Tiempo, sintéticos, incluidos fallos | 84,00 s | 75,16 s | 63,19 s |
+| Mozart K.545 + Bach BWV 846, regrabados desde music21: notas exactas | 598/792 | 790/792 | 603/792 |
+| [Beethoven, *Danse Villageoise*, PDF y MusicXML publicados juntos](https://musicnotesdir.com/piece/beethoven-danse-villageoise-beethoven/): notas exactas | 664/666 | 664/666 | 665/666 |
+| Beethoven: compases exactamente coincidentes | 60/61 | 58/61 | 60/61 (5 compases adicionales) |
+| Beethoven: tiempo / borrador instalable tras cotejo | 23,27 s / no | 12,22 s / sí | 18,84 s / no |
+| [Chopin, *Nocturno op. 9 n.º 2*, PDF publicado y MusicXML de la misma edición](https://musicnotesdir.com/piece/chopin-chopin-nocturne-op-9-no-2-e-flat-major/): F1 exacta | 83,20 % | 86,93 % | 83,70 % |
+| Chopin: compases exactamente coincidentes | 18/38 | 10/38 | 23/38 |
+| Chopin: tiempo / borrador instalable tras cotejo | 41,09 s / no | 21,45 s / no | 29,47 s / no |
+
+Los controles de Beethoven y Chopin son ediciones digitales publicadas, no facsímiles históricos. En Chopin se exportaron las cuatro páginas en los tres motores; Audiveris bloqueó por cabecera sin métrica, Copisteria por notas solapadas y HOMR por duración inicial no confirmada. Los resultados reservados usan dos grabados digitales y no las simulaciones JPEG de la tanda anterior. En ese control sintético ningún motor conservó los cuatro eventos de tempo de la referencia; no todos se imprimen en el PDF. En Bach, Copisteria acertó 599/601 notas pero bloqueó el primer compás por un solapamiento real. En HOMR, la cabecera vacía fue el primer bloqueo de las cuatro pruebas sintéticas: su traslado confirmado habilitó un borrador, mientras los otros tres conservaron errores de duración o de adorno. LEGATO sigue fuera de la clasificación: sus exportaciones ABC → MusicXML multiparte no establecen una correspondencia inequívoca entre voces del piano. Estas pruebas no miden tiempo humano de cotejo y no bastan para elegir un motor principal.

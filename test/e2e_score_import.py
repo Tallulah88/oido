@@ -567,23 +567,80 @@ def test_simple_repeat(page, data):
         page.wait_for_function('i => oido.trainer.take?.follower?.i === i', arg=i + 1)
 
 
+def run_comparison(url, pdf, data, headed):
+    failures = []
+    manifest = [{'name': 'control', 'title': 'Control OMR', 'input': str(pdf.resolve()), 'pages': '1-2'}]
+    (data / 'lote-pendientes-oido.json').write_text(json.dumps(manifest), encoding='utf-8')
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page.on('pageerror', lambda error: failures.append(str(error)))
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.get_by_role('button', name='Comparar motores').click()
+        rows = page.locator('[data-import-jobs] li')
+        expect(rows).to_have_count(4, timeout=20_000)
+        for engine in ('Audiveris', 'Copisteria', 'HOMR'):
+            row = rows.filter(has_text=f'Comparación · {engine}')
+            expect(row).to_contain_text('s de reconocimiento', timeout=180_000)
+            row.get_by_role('button', name=re.compile('Revisar|Ver error')).click()
+            expect(page.locator('[data-import-review]')).to_contain_text(engine)
+            page.locator('[data-review-image] img').evaluate('(img) => img.decode()')
+            region = page.locator('[data-review-region]')
+            if region.count():
+                page.get_by_text('Zonas que Copisteria reinterpretó').click()
+                region.select_option(index=1)
+                page.get_by_role('button', name='Ampliar zona detectada').click()
+                expect(page.locator('[data-review-crop-status]')).not_to_be_empty()
+            if engine == 'Copisteria':
+                expect(page.locator('[data-import-review]')).to_contain_text('se solapan')
+                page.get_by_text('Corregir compás 1', exact=True).click()
+                expect(page.locator('[data-review-repair]')).to_contain_text('voces con figuras solapadas')
+                page.get_by_text('Editar voces como texto', exact=True).click()
+                page.locator('textarea[name="1:2"]').fill('rw')  # The reference has no sounding notes in this extra voice.
+                page.locator('textarea[name="2:5"]').fill('rs E4e. E4q rs E4e. E4q')
+                page.locator('textarea[name="2:6"]').fill('C4h C4h')
+                page.locator('[data-repair-confirm]').check()
+                page.get_by_role('button', name='Guardar corrección del compás').click()
+                expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
+                page.wait_for_timeout(11_000)
+            page.locator('[data-review-back]').click()
+        jobs = data / 'imports/gui/jobs'
+        states = [json.loads(p.read_text(encoding='utf-8')) for p in jobs.glob('*/state.json')]
+        candidates = [s for s in states if s.get('compare')]
+        assert len(candidates) == 3 and len({s['compare']['group'] for s in candidates}) == 1
+        assert len({s['source'] for s in states}) == 1
+        copisteria = next(s for s in candidates if s['compare']['engine'] == 'copisteria')
+        assert copisteria['compare']['activeSeconds'] >= 1
+        assert copisteria['compare']['corrections'] == 1 and copisteria['options']['repairs']['0']['voices']['2:6'] == 'C4h C4h'
+        assert all(not s['options'].get('repairs') for s in states if s['id'] != copisteria['id'])
+        reports = [json.loads((jobs / s['id'] / s['folder'] / 'revision.json').read_text(encoding='utf-8'))
+                   for s in candidates]
+        assert all(r.get('musicxml') for r in reports), [r.get('error') for r in reports]
+        assert len({tuple(r['image_sha256']) for r in reports}) == 1
+        assert not failures, failures
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('pdf', type=Path, help='One-page public-domain Petzold minuet (Mutopia A4)')
     parser.add_argument('--headed', action='store_true')
     parser.add_argument('--install-root', type=Path, default=ROOT)
+    parser.add_argument('--compare', action='store_true', help='Exercise all engines on the two-page Bach BWV 846 benchmark PDF')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
         work = Path(tmp)
         env = os.environ.copy()
         python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
         pdf = work / 'minueto.pdf'
-        subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
-            'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
-            str(args.pdf), str(pdf)], check=True)
-        subprocess.run([python, '-c', 'import sys; from pathlib import Path; '
-            'from omr_contrast_probe import prepare; prepare(Path(sys.argv[1]), Path(sys.argv[2]))',
-            str(args.pdf.resolve()), str(work)], cwd=ROOT / 'test', check=True)
+        if not args.compare:
+            subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
+                'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
+                str(args.pdf), str(pdf)], check=True)
+            subprocess.run([python, '-c', 'import sys; from pathlib import Path; '
+                'from omr_contrast_probe import prepare; prepare(Path(sys.argv[1]), Path(sys.argv[2]))',
+                str(args.pdf.resolve()), str(work)], cwd=ROOT / 'test', check=True)
         assets = work / 'assets'
         fixtures.make_assets(assets)
         server = subprocess.Popen(['node', str(args.install_root / 'server.mjs'), '--port', '0', '--no-pianoteq',
@@ -596,8 +653,12 @@ if __name__ == '__main__':
                     url = line.strip().split('Oído at ')[1]
                     break
             assert url, 'Oído no inició'
-            run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
-            print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
+            if args.compare:
+                run_comparison(url, args.pdf, work / 'data', args.headed)
+                print('COMPARISON E2E OK: Edge, tres motores, PDF original y esfuerzo local')
+            else:
+                run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
+                print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
         finally:
             if url and server.poll() is None:
                 with urlopen(Request(f'{url}/api/shutdown', method='POST'), timeout=5):

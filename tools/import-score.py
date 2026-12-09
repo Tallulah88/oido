@@ -329,6 +329,33 @@ def measure_pages(measures, pages):
             for i in range(start, stop)}
 
 
+def homr_header_measures(root, report, confirmed):
+    parts = root.findall('part')
+    if len(parts) != 1:
+        return
+    part = parts[0]
+    measures = part.findall('measure')
+    for i, (header, following) in enumerate(zip(measures, measures[1:])):
+        if (i and header.find("print[@new-page='yes']") is None) or not len(header):
+            continue
+        if (not _attributes_only_header(header) or following.find('note') is None or
+                following.find("print[@new-page='yes']") is not None):
+            continue
+        if not confirmed:
+            report['homr_header_candidates'] = report.get('homr_header_candidates', 0) + 1
+            continue
+        for offset, element in enumerate(header):
+            following.insert(offset, element)
+        part.remove(header)
+        report['warnings'].append({'message': 'Cabecera de HOMR trasladada al compás siguiente tras el cotejo. '
+                                             'No se añadieron ni eliminaron notas o silencios.'})
+
+
+def _attributes_only_header(measure):
+    return (set(measure.attrib) <= {'number'} and measure.find('attributes') is not None and
+            all(element.tag in ('print', 'attributes') for element in measure))
+
+
 def simple_repeats(measures, tied_entries, report, first):
     """Translate only an unambiguous, non-nested written repeat sequence."""
     start, cursor = None, 0
@@ -731,8 +758,11 @@ def convert(root, args, report):
                 elif getattr(args, 'review_source', False):
                     report['partial_candidate'] = partial
             corrected = None
-            if end != length or length <= 0:
-                reason = f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.'
+            overlapping = {voice for voice, events in streams.items()
+                           if any(a['start'] + a['duration'] > b['start'] for a, b in zip(events, events[1:]))}
+            if overlapping or end != length or length <= 0:
+                reason = ('Dos notas se solapan dentro de la misma voz.' if overlapping else
+                          f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.')
                 tied_notes = any(n.find('tie') is not None or n.find('notations/tied') is not None
                                  for n in measure.findall('note'))
                 can_repair = (getattr(args, 'review_source', False) and streams and length > 0 and
@@ -743,14 +773,16 @@ def convert(root, args, report):
                 if not can_repair:
                     raise ImportError(reason)
                 try:
-                    recognized = {f'{s}:{v}': render_voice(events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
+                    recognized = {f'{s}:{v}': '' if (s, v) in overlapping else
+                                  render_voice(events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
                                   for (s, v), events in sorted(streams.items())}
                 except ImportError:
                     raise ImportError(reason) from None
                 part_id = parts[0].get('id', '')
                 repair = repairs.pop(str(i), None)
                 if not repair:
-                    report['repair'] = {'index': i, 'part': part_id, 'label': label, 'beats': float(length), 'voices': recognized}
+                    report['repair'] = {'index': i, 'part': part_id, 'label': label, 'beats': float(length),
+                                        'voices': recognized, **({'overlap': True} if overlapping else {})}
                     raise ImportError(reason)
                 if (repair['part'], repair['label'], repair['beats'], set(repair['voices'])) != (
                         part_id, label, float(length), set(recognized)):
@@ -1184,7 +1216,10 @@ def make_draft(source, args, workspace):
         if cached and getattr(args, 'explicit_reanalysis', False):
             report.update(pages=args.cached_pages, reused_musicxml=True, explicit_reanalysis=True,
                           fingerprint=getattr(args, 'cached_fingerprint', None), profile=getattr(args, 'cached_profile', None))
+            report.update(getattr(args, 'comparison_metadata', {}))
             source = Path(cached)
+        elif getattr(args, 'compare_engine', None):
+            source = args.compare_recognize(source, args, workspace, report)
         elif source.suffix.lower() == '.pdf':
             report['stage'] = 'preparation'
             executable = shutil.which(args.audiveris)
@@ -1217,7 +1252,10 @@ def make_draft(source, args, workspace):
             report['musicxml'] = 'original' + source.suffix
             shutil.copyfile(source, workspace / report['musicxml'])
         report['stage'] = 'musicxml'
-        song = convert(read_score(source), args, report)
+        root = read_score(source)
+        if getattr(args, 'compare_engine', None) == 'homr':
+            homr_header_measures(root, report, getattr(args, 'homr_header_confirmed', False))
+        song = convert(root, args, report)
         candidate = workspace / 'borrador.json'
         candidate.write_text(json.dumps(song, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         report['stage'] = 'model'
