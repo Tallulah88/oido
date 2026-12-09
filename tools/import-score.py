@@ -284,6 +284,7 @@ def convert(root, args, report):
 
     mapped_pages = measure_pages(measures, report.get('pages'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
+    confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     for i, measure in enumerate(measures):
         label = measure.get('number', str(i + 1))
         info = {'source': label, 'oido': None}
@@ -561,6 +562,20 @@ def convert(root, args, report):
             if not i and end < length and (measure.get('implicit') == 'yes' or args.pickup is not None):
                 pick = end
                 length = pick
+            if i and 0 < end < length and streams and all(
+                    events and events[-1]['start'] + events[-1]['duration'] == end for events in streams.values()):
+                partial = {'index': i, 'part': parts[0].get('id', ''), 'label': label,
+                           'beats': float(end), 'nominal': float(length)}
+                confirmation = confirmed_partials.pop(str(i), None)
+                if confirmation and confirmation != partial:
+                    raise ImportError('La confirmación del compás parcial no coincide con el reconocimiento guardado.')
+                if confirmation or measure.get('implicit') == 'yes':
+                    length = end
+                    song.setdefault('partialBars', []).append({'bar': i + (0 if pick else 1), 'beats': float(length)})
+                    warn('Compás parcial confirmado: se conserva su duración sin añadir figuras.' if confirmation else
+                         'MusicXML identifica un compás parcial: coteja su duración y la barra con el original.')
+                elif getattr(args, 'review_source', False):
+                    report['partial_candidate'] = partial
             corrected = None
             if end != length or length <= 0:
                 reason = f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.'
@@ -627,7 +642,7 @@ def convert(root, args, report):
             report['blocked_measure'] = i
             raise ImportError(f'Compás MusicXML {label}: {exc}') from exc
 
-    if repairs:
+    if repairs or confirmed_partials:
         raise ImportError('Una corrección guardada no coincide con un compás incompleto. No se aplicó.')
     if any(ties.values()):
         raise ImportError('El final de la partitura contiene una ligadura de prolongación sin destino.')

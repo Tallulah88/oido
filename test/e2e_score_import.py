@@ -136,6 +136,7 @@ def run(url, pdf, weak_pdf, data, headed):
         test_manifests(page, data, pdf)
         test_contrast_retry(page, weak_pdf)
         test_compound_meter_retry(page, data)
+        test_confirm_partial_bar(page, data)
         browser.close()
     assert not errors, errors
 
@@ -309,6 +310,34 @@ def test_compound_meter_retry(page, data):
     page.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click()
     expect(page.locator('[data-review-score] svg')).to_have_attribute('aria-label', re.compile(r'compás 12/8, 1 compás'))
+
+
+def test_confirm_partial_bar(page, data):
+    source = data / 'division-metrica.musicxml'
+    header = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
+    source.write_text(f'<score-partwise><part id="P1"><measure number="1">{header}{note("C4", 16, "whole")}</measure>'
+                      f'<measure number="2">{note("D4", 12, "half", other="<dot/>")}</measure></part></score-partwise>',
+                      encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(str(source))
+    page.locator('[data-import-source]').select_option(label=source.name)
+    page.get_by_label('Título', exact=True).fill('Compás parcial por cotejar')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Compás parcial por cotejar')
+    page.get_by_role('button', name='Convertir lote').click()
+    row.get_by_role('button', name='Ver error').click()
+    page.get_by_text('Confirmar compás parcial 2', exact=True).click()
+    expect(page.locator('[data-review-partial-form]')).to_contain_text('3 negras en vez de 4')
+    page.locator('[data-partial-confirm]').check()
+    page.get_by_role('button', name='Guardar compás parcial').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Compás parcial confirmado')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score] svg')).to_have_attribute('aria-label', re.compile(r'Compás parcial 2'))
+    page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    selected = page.locator('[data-review-bar]').select_option(label='2')
+    assert selected == ['1'], selected
+    expect(page.locator('[data-voice="rh"]')).to_have_value('D4h.')
 
 
 if __name__ == '__main__':

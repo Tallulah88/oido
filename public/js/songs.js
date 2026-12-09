@@ -116,6 +116,7 @@ export function songPiece(song) {
     ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.dynamics?.length ? { dynamics: song.dynamics.map((m) => ({ bar: m.bar - first, inBar: m.beat - 1, kind: m.kind, hand: m.hand })) } : {}),
+    ...(song.partialBars?.length ? { partialBars: song.partialBars.map((m) => ({ ...m, bar: m.bar - first })) } : {}),
     ...Object.fromEntries(['slurs', 'wedges'].filter((key) => song[key]?.length).map((key) => [key,
       song[key].map(({ start, end, ...m }) => ({ ...m, start: { bar: start.bar - first, inBar: start.beat - 1 },
         end: { bar: end.bar - first, inBar: end.beat - 1 } }))])),
@@ -168,6 +169,13 @@ export function validateSong(raw) {
         throw new Error('Cada cambio de tempo necesita «bar», «bpm» entero entre 30 y 260 y, opcionalmente, «beat»');
       }
       return { bar: m.bar, beat: m.beat ?? 1, bpm: m.bpm };
+    });
+  }
+  if (raw.partialBars !== undefined) {
+    if (!Array.isArray(raw.partialBars) || raw.partialBars.length > 100) throw new Error('Se admiten hasta 100 compases parciales.');
+    song.partialBars = raw.partialBars.map((m) => {
+      if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beats)) throw new Error('Compás parcial no válido.');
+      return { bar: m.bar, beats: m.beats };
     });
   }
   if (raw.dynamics !== undefined) {

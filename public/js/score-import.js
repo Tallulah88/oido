@@ -158,7 +158,7 @@ export function bindScoreImport({ sound, installed }) {
     try { await renderReview(job); } finally { openingReview = false; }
   }
   async function renderReview(job) {
-    const { report, draft, pages, canReuse, savedRepair } = await api(`jobs/${job.id}/review`);
+    const { report, draft, pages, canReuse, savedRepair, savedPartial } = await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
     const count = draft ? validateSong(draft).bars : 0;
@@ -236,7 +236,13 @@ export function bindScoreImport({ sound, installed }) {
           <label><input type="checkbox" data-repair-confirm required> He cotejado todas las voces de este compás con el original.</label>
           <button type="submit">Guardar corrección del compás</button>
         </details></form>` : ''}
-        ${Object.keys(job.options.repairs ?? {}).length ? '<p class="small">Hay correcciones guardadas para el reconocimiento actual. <button type="button" data-review-discard>Descartar correcciones de compás</button></p>' : ''}
+        ${report.partial_candidate ? `<form data-review-partial-form>
+          <details><summary>Confirmar compás parcial ${escape(report.partial_candidate.label)}</summary>
+            <p>Todas las voces reconocidas terminan a las ${escape(report.partial_candidate.beats)} negras en vez de ${escape(report.partial_candidate.nominal)}. Confirma solo si el original también tiene un compás parcial; si falta alguna figura, corrige las notas.</p>
+            <label><input type="checkbox" data-partial-confirm required> He comprobado que esa es la duración escrita en el original.</label>
+            <button type="submit">Guardar compás parcial</button>${savedPartial ? ' · Confirmación guardada' : ''}
+          </details></form>` : ''}
+        ${Object.keys(job.options.repairs ?? {}).length || Object.keys(job.options.partials ?? {}).length ? '<p class="small">Hay correcciones guardadas para el reconocimiento actual. <button type="button" data-review-discard>Descartar correcciones de compás</button></p>' : ''}
         <form data-review-retry><div class="import-fields">
         <label>Parte de piano <input name="part" value="${escape(job.options.part)}" placeholder="P1"></label>
         <label>Compás inicial <select name="meter">${$('add').elements.meter.innerHTML}</select></label>
@@ -291,6 +297,19 @@ export function bindScoreImport({ sound, installed }) {
       q('[data-review-retry]').elements.key.value = job.options.key ?? '';
       const correction = q('[data-review-repair]');
       let unsavedRepair = false;
+      const partialForm = q('[data-review-partial-form]');
+      if (partialForm) partialForm.onsubmit = (e) => {
+        e.preventDefault();
+        return act(async () => {
+          if (unsavedRepair) throw new Error('Hay una edición de figuras sin guardar. Vuelve a abrir la revisión si quieres descartarla.');
+          await api(`jobs/${job.id}/save-partial`, 'POST', {
+            attempt: job.folder, index: report.partial_candidate.index, confirmed: q('[data-partial-confirm]').checked,
+          });
+          await refreshJobs();
+          await renderReview(jobs.find((row) => row.id === job.id));
+          message('Compás parcial confirmado. Reintenta para comprobar toda la partitura.');
+        })();
+      };
       if (correction) {
         correction.addEventListener('input', (event) => {
           if (event.target.tagName !== 'TEXTAREA') return;

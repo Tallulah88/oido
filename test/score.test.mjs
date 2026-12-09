@@ -24,6 +24,20 @@ test('6/8 keeps its signature and dotted-quarter pulse even next to an equally l
   assert.equal(model.demonstration.barTimes[0], 1.5);
 });
 
+test('explicit partial bars shorten the clock without changing the printed meter or padding a voice', () => {
+  const song = validateSong({ title: 'Barra parcial', time: [4, 4], bpm: 60, rh: 'C4w | D4h. | E4w',
+    partialBars: [{ bar: 2, beats: 3 }] });
+  const c = compilePiece(songPiece(song));
+  assert.deepEqual(c.barStarts, [0, 4, 7]);
+  assert.deepEqual(c.timeBars, [[4, 4], [4, 4], [4, 4]]);
+  assert.deepEqual(pieceScript(c, 60).map((e) => e.t), [0, 4, 7]);
+  const excerpt = barExtract(c, 1);
+  assert.equal(excerpt.totalBeats, 3);
+  assert.equal(pieceClicks(excerpt, 60).length, 3);
+  assert.match(pieceSVG(excerpt), /Compás parcial 2/);
+  assert.throws(() => validateSong({ ...song, lh: 'C3w | C3h | C3w' }), /dura 2 pulsos, no 3/);
+});
+
 test('compound and cut-time passages count their own pulses and engrave a two-digit meter', () => {
   const twelve = 'C4e D4e E4e '.repeat(4).trim();
   const compiled = compilePiece({ key: 'C', time: [2, 2], bpm: 120,

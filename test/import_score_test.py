@@ -49,6 +49,23 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_short_internal_bar_requires_a_marker_or_explicit_confirmation(self):
+        header = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{header}{note("C4", 16, "whole")}</measure>'
+               f'<measure number="2">{note("D4", 12, "half", other="<dot/>")}</measure>'
+               f'<measure number="3">{note("E4", 16, "whole")}</measure></part></score-partwise>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        with self.assertRaisesRegex(importer.ImportError, 'Reconocidas 3 negras de 4'):
+            importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertEqual(report['partial_candidate'], {'index': 1, 'part': 'P1', 'label': '2', 'beats': 3, 'nominal': 4})
+        marked = xml.replace('<measure number="2">', '<measure number="2" implicit="yes">')
+        partial = importer.convert(importer.xml_root(marked.encode()), args, {'measures': [], 'warnings': []})
+        self.assertEqual(partial['partialBars'], [{'bar': 2, 'beats': 3}])
+        self.assertEqual(partial['rh'], 'C4w | D4h. | E4w')
+        args.partials = {'1': report['partial_candidate']}
+        self.assertEqual(importer.convert(importer.xml_root(xml.encode()), args, {'measures': [], 'warnings': []}), partial)
+
     def test_wedge_stop_is_matched_by_staff_and_number(self):
         xml = FIXTURE.replace('<wedge type="stop" number="2"/></direction-type><staff>1</staff>',
                               '<wedge type="stop" number="2"/></direction-type><staff>2</staff>')

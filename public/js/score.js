@@ -175,8 +175,17 @@ export function compilePiece(piece) {
     for (let b = ch.bar; b < bars; b++) { if (ch.key !== undefined) keyBars[b] = ch.key; if (ch.time) timeBars[b] = ch.time; }
   }
   const barLens = timeBars.map(([n, d]) => n * 4 / d);
+  const partialBars = new Set();
+  for (const { bar, beats } of piece.partialBars ?? []) {
+    if (!Number.isInteger(bar) || bar < 1 || bar >= bars || !Number.isFinite(beats) ||
+        beats <= EPS || beats >= barLens[bar] - EPS || partialBars.has(bar)) {
+      throw new Error(`Compás parcial no válido: compás ${bar + (pickup ? 0 : 1)}.`);
+    }
+    partialBars.add(bar);
+    barLens[bar] = beats;
+  }
   const barStarts = [];
-  for (let b = 0, s = -shift; b < bars; b++) { barStarts.push(s); s += barLens[b]; }
+  for (let b = 0, s = 0 - shift; b < bars; b++) { barStarts.push(s); s += barLens[b]; }
   let drawn = -1;
   const staves = piece.staves.map((st, si) => {
     const layer = st.layer === 2 ? 2 : 1;
@@ -1051,7 +1060,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const regulators = (c.wedges ?? []).filter((m) => !m.hand || drawn.some((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === m.hand))
     .map((m) => `${m.kind}, compases ${barNo(c, m.start.bar)} a ${barNo(c, m.end.bar)}`);
   const description = [describePiece(c, title), ...directions, ...(c.dynamics ?? []).map((m) => `${m.kind}, compás ${barNo(c, m.bar)}`),
-    ...regulators,
+    ...regulators, ...(c.partialBars ?? []).map((m) => `Compás parcial ${barNo(c, m.bar)}`),
     ...(c.perf.at(-1)?.freeEnding ? ['Compás final: acorde de disposición libre'] : [])].join('. ');
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }
