@@ -142,7 +142,9 @@ class ImportScoreTests(unittest.TestCase):
             cache.write_text(FIXTURE.replace('<beats>2</beats>', '<beats>3</beats>'), encoding='utf-8')
             args = SimpleNamespace(title='Revisión', part=None, level=2, meter=None, key=None, pickup=None,
                                    tempo=None, review_source=True, override_header=True,
-                                   cached_xml=cache, cached_pages=[4])
+                                   cached_xml=cache, cached_pages=[4], audiveris=sys.executable, pages='4',
+                                   cached_profile={'adaptive': True})
+            args.cached_fingerprint = importer.recognition_fingerprint(source, args.pages, args.audiveris, args.cached_profile)
             blocked = folder / 'blocked'
             blocked.mkdir()
             with self.assertRaisesRegex(importer.ImportError, 'Reconocidas 2 negras de 3'):
@@ -160,6 +162,45 @@ class ImportScoreTests(unittest.TestCase):
             self.assertEqual((corrected / 'original.musicxml').read_bytes(), cache.read_bytes())
             draft = json.loads((corrected / 'borrador.json').read_text(encoding='utf-8'))
             self.assertEqual((draft['bpm'], draft['time']), (100, [2, 4]))
+            source.write_bytes(b'New source')
+            stale = folder / 'stale'
+            stale.mkdir()
+            with self.assertRaisesRegex(importer.ImportError, 'No se pudo leer el PDF'):
+                importer.make_draft(source, args, stale)
+            stale_report = json.loads((stale / 'revision.json').read_text(encoding='utf-8'))
+            self.assertNotIn('reused_musicxml', stale_report)
+            self.assertNotEqual(stale_report['fingerprint'], args.cached_fingerprint)
+
+    def test_fingerprint_tracks_requested_pages_and_recognition_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source, executable = folder / 'score.pdf', folder / 'audiveris.exe'
+            source.write_bytes(b'input')
+            executable.write_bytes(b'engine A')
+            profile = {'dpi': 300}
+            before = importer.recognition_fingerprint(source, '1', executable, profile)
+            self.assertNotEqual(before, importer.recognition_fingerprint(source, '2', executable, profile))
+            self.assertNotEqual(before, importer.recognition_fingerprint(source, '1', executable, {'dpi': 400}))
+            stat = executable.stat()
+            executable.write_bytes(b'engine B')
+            importer.os.utime(executable, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertNotEqual(before, importer.recognition_fingerprint(source, '1', executable, profile))
+
+    def test_recognition_does_not_prefer_a_shorter_or_thinner_export_with_fewer_errors(self):
+        def trial(bars, notes, broken, valid=False):
+            return {'structure': {'bars': bars, 'notes': notes, 'broken': broken, 'missing': 0}, 'valid': valid}
+        baseline = trial(30, 280, 3)
+        repaired = trial(30, 282, 0, True)
+        thinner = trial(30, 210, 0, True)
+        shorter = trial(28, 280, 0, True)
+        self.assertIs(importer.choose_recognition([baseline, thinner, shorter]), baseline)
+        self.assertIs(importer.choose_recognition([baseline, shorter, repaired]), repaired)
+        sound = {**trial(1, 1, 0, True), 'signature': [('c',)]}
+        added = {**trial(1, 2, 0, True), 'signature': [('c', 'e')]}
+        changed = {**trial(1, 2, 0, True), 'signature': [('d', 'e')]}
+        self.assertIs(importer.choose_recognition([sound, added]), sound)
+        self.assertIs(importer.choose_recognition([sound, changed, dict(changed)]), sound)
+        self.assertIs(importer.choose_recognition([sound, added, dict(added)]), added)
 
     def test_six_eight_retains_written_meter_and_dotted_tempo(self):
         attributes = ATTR.replace('<beats>2</beats><beat-type>4</beat-type>', '<beats>6</beats><beat-type>8</beat-type>')

@@ -111,6 +111,8 @@ export function bindScoreImport({ sound, installed }) {
       $('progress-text').textContent = jobs.length ? `${finished} de ${jobs.length} procesadas` : 'Todavía no hay piezas.';
       syncStart();
       $('retry-failed').hidden = !jobs.some((j) => j.status === 'error');
+      $('recognize').hidden = !jobs.some((j) => j.pdf && !active(j) && j.status !== 'instalada');
+      $('recognize').disabled = $('confirm-restart').disabled = jobs.some(active);
       $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
           <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
           <div class="import-actions"><span class="small">${status[j.status]}</span>
@@ -174,6 +176,13 @@ export function bindScoreImport({ sound, installed }) {
       ${report.contrast_pages?.length ? `<p>Contraste ajustado en las páginas ${report.contrast_pages.map(escape).join(', ')}. La vista del PDF sigue mostrando el original.</p>` : ''}
       ${report.preview_error ? `<p>${escape(report.preview_error)}</p>` : ''}
       ${report.reused_musicxml ? '<p class="small muted">Se reutilizó el MusicXML del intento anterior.</p>' : ''}
+      ${report.strategies?.length > 1 ? `<details><summary>Comparar ${report.strategies.length} estrategias de reconocimiento</summary>
+        <p class="small">La selección favorece lecturas completas, con menos carencias de métrica y cabecera. No certifica alturas ni sustituye el cotejo musical.</p>
+        <ul>${report.strategies.map((s) => `<li><strong>${escape(({ vector: 'PDF original', contrast: 'Contraste',
+          gray: 'Escala de grises', binary: 'Binarización', grouping: 'Agrupación de pentagramas', vector250: 'PDF original' })[s.mode] ?? s.mode)} · ${escape(s.dpi)} ppp${s.mode === report.selected_strategy ? ' · Seleccionada' : ''}</strong>:
+          ${s.musicxml ? `${escape(s.structure.bars)} compases, ${escape(s.structure.notes)} notas, ${escape(s.structure.rests)} silencios, ${escape(s.structure.broken)} compases con anomalías estructurales` : 'No produjo un MusicXML completo'}.
+          ${s.failed_pages.length ? ` Páginas sin sistemas: ${s.failed_pages.map(escape).join(', ')}.` : ''}
+          ${s.musicxml && s.valid ? ' Borrador válido, falta cotejo.' : s.musicxml ? ' No supera la validación de Oído.' : ''}</li>`).join('')}</ul></details>` : ''}
       ${report.warnings?.length ? `<details ${draft ? '' : 'open'}><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${pages.length ?
@@ -249,7 +258,8 @@ export function bindScoreImport({ sound, installed }) {
         <label>Armadura inicial <select name="key">${keyOptions}</select></label>
         <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
         <label>Tempo original (negras/min) <input name="tempo" type="number" min="30" max="260" value="${escape(job.options.tempo)}"></label>
-        ${pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">${canReuse ? 'Reutilizar MusicXML' : 'Normal (300 ppp)'}</option>
+        ${pages.length ? `<label>Reconocimiento de PDF <select name="dpi"><option value="">Automático (volver a leer el PDF)</option>
+          ${canReuse ? `<option value="reuse"${savedPartial || savedRepair ? ' selected' : ''}>Reinterpretar la última lectura si sigue vigente</option>` : ''}
           ${canReuse ? '<option value="300">Reconocer de nuevo (300 ppp)</option>' : ''}<option value="250">Reconocer de nuevo (250 ppp)</option><option value="400">Reconocer de nuevo (400 ppp)</option>
           <option value="contrast">Ajustar contraste (${report.failed_pages?.length ? 'solo páginas con fallos' : 'páginas seleccionadas'})</option></select></label>` : ''}
         </div><button type="submit">Reintentar conversión</button></form>`}`;
@@ -340,7 +350,8 @@ export function bindScoreImport({ sound, installed }) {
         const form = event.target, values = new FormData(form);
         await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
           key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,
-          tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null, contrast: values.get('dpi') === 'contrast' });
+          tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null,
+          contrast: values.get('dpi') === 'contrast', reuse: values.get('dpi') === 'reuse' });
         setup();
         await refreshJobs();
       });
@@ -593,6 +604,20 @@ export function bindScoreImport({ sound, installed }) {
   };
   $('start').onclick = act(async () => { await api('jobs/batch/start', 'POST', {}); await refreshJobs(); });
   $('retry-failed').onclick = act(async () => { await api('jobs/batch/retry-failed', 'POST', {}); await refreshJobs(); });
+  $('recognize').onclick = () => {
+    $('restart').hidden = false;
+    $('restart').open = true;
+    $('confirm-restart').focus();
+  };
+  $('confirm-restart').onclick = act(async () => {
+    $('confirm-restart').disabled = true;
+    try {
+      await api('jobs/batch/recognize', 'POST', {});
+      $('restart').hidden = true;
+      message('Reconocimiento desde cero en cola.');
+      await refreshJobs();
+    } finally { $('confirm-restart').disabled = jobs.some(active); }
+  });
   $('jobs').onclick = act(async (event) => {
     const button = event.target.closest('[data-job]');
     if (!button) return;

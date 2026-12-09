@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -12,8 +13,9 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction as F
+from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -55,7 +57,7 @@ def parse_pages(text, count):
     return selected
 
 
-def contrast_pdf(subset, output, chosen, adjusted, dpi, workspace):
+def contrast_pdf(subset, output, chosen, adjusted, dpi, workspace, mode='contrast'):
     import pypdfium2 as pdfium
     from PIL import ImageOps
     from pypdf import PdfReader, PdfWriter
@@ -76,13 +78,20 @@ def contrast_pdf(subset, output, chosen, adjusted, dpi, workspace):
                     raise ImportError(f'Página {physical} demasiado grande para ajustar el contraste a {dpi} ppp.')
                 with contextlib.closing(page.render(scale=scale, grayscale=True)) as bitmap:
                     with io.BytesIO() as stream:
-                        ImageOps.autocontrast(bitmap.to_pil()).save(stream, format='PDF', resolution=dpi, quality=98)
+                        image = bitmap.to_pil()
+                        if mode != 'gray':
+                            image = ImageOps.autocontrast(image)
+                        if mode == 'binary':
+                            image = image.point(lambda shade: 0 if shade < 160 else 255, mode='1')
+                        image.save(stream, format='PDF', resolution=dpi, **({} if image.mode == '1' else {'quality': 98}))
                         stream.seek(0)
                         writer.add_page(PdfReader(stream).pages[0])
     writer.write(output)
 
 
-def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, contrast=None):
+def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, contrast=None,
+                  raster='contrast', cancel=None, deadline=None, grouping=False):
+    cancel = cancel or workspace / 'cancel'
     try:
         from pypdf import PdfReader, PdfWriter
         from pypdf.errors import PyPdfError
@@ -100,9 +109,17 @@ def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, cont
         if report is not None:
             report['pages'] = chosen
         writer = PdfWriter()
+        geometry = []
         for page in chosen:
-            writer.add_page(reader.pages[page - 1], excluded_keys=('/Annots', '/B'))
+            if cancel.exists():
+                raise ImportError('Conversión cancelada.')
+            original = reader.pages[page - 1]
+            geometry.append({'page': page, 'width_pt': round(float(original.cropbox.width), 2),
+                             'height_pt': round(float(original.cropbox.height), 2), 'rotation': original.rotation})
+            writer.add_page(original, excluded_keys=('/Annots', '/B'))
         writer.write(subset)
+        if report is not None:
+            report['page_geometry'] = geometry
     except PyPdfError as exc:
         raise ImportError(f'No se pudo leer el PDF: {exc}') from exc
     entry = subset
@@ -110,25 +127,30 @@ def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, cont
         adjusted = [p for p in chosen if not contrast or p in contrast]
         if not adjusted:
             raise ImportError('Ninguna de las páginas seleccionadas coincide con las que necesitan ajuste.')
-        entry = workspace / 'contraste.pdf'
-        contrast_pdf(subset, entry, chosen, adjusted, dpi or 300, workspace)
+        entry = workspace / f'{raster}.pdf'
+        contrast_pdf(subset, entry, chosen, adjusted, dpi or 300, cancel.parent, raster)
         if report is not None:
-            report['contrast_pages'] = adjusted
-            report['warnings'].append({'message': 'Se ajustó el contraste de las páginas indicadas. Coteja los símbolos pequeños con el PDF original.'})
+            report['processed_pages'] = adjusted
+            if raster == 'contrast':
+                report['contrast_pages'] = adjusted
+            report['warnings'].append({'message': 'Se prepararon imágenes de las páginas indicadas. Coteja los símbolos pequeños con el PDF original.'})
     if report is not None:
         report.update(stage='recognition', recognition_dpi=dpi or 300)
     command = [executable, '-batch', '-export', '-output', str(workspace)]
     if dpi:
         command += ['-constant', f'org.audiveris.omr.image.ImageLoading.pdfResolution={dpi}']
+    if grouping:
+        command += ['-constant', 'org.audiveris.omr.sheet.grid.PeakGraph.maxConnectionWhiteRatio=0.35']
     command += ['--', str(entry)]
     with (workspace / 'audiveris.log').open('wb') as log:
         with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
-            deadline = time.monotonic() + 900
+            deadline = min(deadline or float('inf'), time.monotonic() + 360)
             while process.poll() is None:
-                if (workspace / 'cancel').exists() or time.monotonic() >= deadline:
+                stopped = cancel.exists()
+                if stopped or time.monotonic() >= deadline:
                     process.kill()
                     process.wait()
-                    raise ImportError('Conversión cancelada o tiempo máximo agotado.')
+                    raise ImportError('Conversión cancelada.' if stopped else 'Este intento de reconocimiento agotó su tiempo máximo.')
                 time.sleep(0.25)
             status = process.returncode
     exports = sorted(p for p in workspace.iterdir() if p.suffix.lower() in ('.xml', '.musicxml', '.mxl'))
@@ -142,9 +164,27 @@ def run_audiveris(pdf, pages, executable, workspace, dpi=None, report=None, cont
                 'Instálalos en Audiveris → Tools → Languages y reintenta el reconocimiento del PDF, no solo el MusicXML. '
                 'Coteja el tempo y las indicaciones impresas con el original.'})
     detection = r'No system found|No regularly spaced lines found'
+    if report is not None:
+        clusters = {}
+        systems = {}
+        for line in log_text.splitlines():
+            if 'Retrieved raw line clusters:' not in line and '| Systems:' not in line:
+                continue
+            sheet = re.search(rf'\[{re.escape(entry.stem)}#(\d+)\]', line)
+            index = int(sheet[1]) - 1 if sheet else 0 if len(chosen) == 1 else -1
+            if not 0 <= index < len(chosen):
+                continue
+            page = str(chosen[index])
+            match = re.search(r'Retrieved raw line clusters: (\d+)', line)
+            if match:
+                clusters[page] = max(clusters.get(page, 0), int(match[1]))
+            else:
+                systems[page] = [len(staves.split(',')) for staves in re.findall(r'#\d+\[([^]]+)\]', line)]
+        report['staff_clusters'] = clusters
+        report['systems_per_page'] = systems
     if re.search(detection, log_text):
         failed = sorted({int(sheet) for sheet in re.findall(
-            rf'\[{entry.stem}#(\d+)\].*(?:{detection})', log_text) if 1 <= int(sheet) <= len(chosen)})
+            rf'\[{re.escape(entry.stem)}#(\d+)\].*(?:{detection})', log_text) if 1 <= int(sheet) <= len(chosen)})
         if report is not None:
             report['failed_pages'] = [chosen[sheet - 1] for sheet in failed] or (chosen if len(chosen) == 1 else [])
         raise ImportError('Audiveris no detectó sistemas de pentagramas en una o más páginas. '
@@ -835,22 +875,236 @@ def validate(file):
         raise ImportError('Oído rechazó el JSON: ' + result.stderr.strip())
 
 
+def recognition_fingerprint(source, pages, executable, profile):
+    """Bind a reusable export to the actual input and local recognition environment."""
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(json.dumps([pages, str(Path(executable).resolve()), profile], sort_keys=True).encode())
+    def include(file):
+        with file.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+
+    include(source)
+    app = Path(executable).parent
+    leaf = Path('AudiverisLtd') / 'audiveris'
+    if os.name == 'nt':
+        config = Path(os.environ.get('APPDATA', Path.home() / 'AppData' / 'Roaming')) / leaf / 'config'
+    elif sys.platform == 'darwin':
+        config = Path.home() / 'Library' / 'Application Support' / leaf / 'config'
+    else:
+        config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / leaf
+    tess = Path(os.environ['TESSDATA_PREFIX']) if os.environ.get('TESSDATA_PREFIX') else config / 'tessdata'
+    if not tess.is_dir():
+        tess = config / 'tessdata'
+    files = [Path(executable), *app.glob('app/*.jar'), *app.glob('*.jar'), app / 'runtime' / 'release',
+             config / 'run.properties', *tess.glob('*.traineddata'), *config.glob('train/*.zip')]
+    for file in sorted(files):
+        if file.is_file():
+            stat = file.stat()
+            digest.update(f'{file}:{stat.st_size}:{stat.st_mtime_ns}\n'.encode())
+            if file.name in ('audiveris.jar', 'run.properties', 'release') or file == Path(executable):
+                include(file)
+    for package in ('pypdf', 'pypdfium2', 'Pillow'):
+        try:
+            digest.update(f'{package}:{version(package)}'.encode())
+        except PackageNotFoundError:
+            digest.update(f'{package}:missing'.encode())
+    return digest.hexdigest()
+
+
+def musical_structure(root, part=None):
+    parts = root.findall('part')
+    if part:
+        parts = [p for p in parts if p.get('id') == part]
+    if len(parts) != 1:
+        return {'parts': len(parts), 'bars': 0, 'notes': 0, 'rests': 0, 'broken': 0, 'missing': 3}, []
+    divisions, meter = 1, None
+    notes = rests = broken = missing = 0
+    bars = []
+    for i, measure in enumerate(parts[0].findall('measure')):
+        if not i:
+            missing = sum(measure.find(f'attributes/{tag}') is None for tag in ('time', 'key', 'clef'))
+        cursor = end = onset = F(0)
+        bad = False
+        events = []
+        for el in measure:
+            if el.tag == 'attributes':
+                divisions = int(el.findtext('divisions', str(divisions)))
+                time = el.find('time')
+                if time is not None:
+                    meter = sum((F(n) * 4 / F(d) for n, d in zip(
+                        (b.text for b in time.findall('beats')), (d.text for d in time.findall('beat-type')))), F(0))
+            elif el.tag in ('backup', 'forward', 'note') and el.find('grace') is None:
+                dur = F(el.findtext('duration', '0')) / divisions
+                if el.tag == 'backup':
+                    cursor -= dur
+                    bad |= cursor < 0 or dur <= 0
+                elif el.tag == 'forward':
+                    cursor += dur
+                    end = max(end, cursor)
+                else:
+                    if el.find('chord') is None:
+                        onset = cursor
+                        cursor += dur
+                    end = max(end, onset + dur)
+                    rest = el.find('rest') is not None
+                    notes += not rest
+                    rests += rest
+                    bad |= dur <= 0 or (not rest and el.find('pitch') is None)
+                    events.append((onset, dur, el.findtext('staff', '1'), el.findtext('voice', '1'),
+                                   el.findtext('pitch/step', 'rest'), el.findtext('pitch/alter', '0'), el.findtext('pitch/octave', '')))
+        broken += bad or not events or bool(meter and (end > meter or (end < meter and i and measure.get('implicit') != 'yes')))
+        bars.append(tuple(sorted(events)))
+    return {'parts': 1, 'bars': len(bars), 'notes': notes, 'rests': rests, 'broken': broken, 'missing': missing}, bars
+
+
+def choose_recognition(candidates):
+    """Prefer a demonstrably more complete reading; keep the least processed one on ambiguity."""
+    winner = candidates[0]
+    for candidate in candidates[1:]:
+        old, new = winner['structure'], candidate['structure']
+        if not new['bars'] or not new['notes']:
+            continue
+        if not old['bars']:
+            winner = candidate
+            continue
+        # A shorter export can superficially fix a bar by dropping it or omitting a voice.
+        if (winner['valid'] and not candidate['valid']) or (
+                new['bars'] < old['bars'] or new['notes'] * 100 < old['notes'] * 95 or
+                new['missing'] > old['missing'] or new['broken'] > old['broken']):
+            continue
+        if new['missing'] < old['missing'] or new['broken'] < old['broken'] or (
+                not winner['valid'] and candidate['valid'] and new['notes'] >= old['notes']):
+            winner = candidate
+        elif better_staff_coverage(winner, candidate):
+            winner = candidate
+        elif winner['valid'] and candidate['valid'] and new['bars'] == old['bars'] and new['notes'] > old['notes']:
+            before, after = winner.get('signature', []), candidate.get('signature', [])
+            corroborated = sum(c.get('signature') == after for c in candidates) >= 2
+            if before and corroborated and all(not (Counter(a) - Counter(b)) for a, b in zip(before, after)):
+                winner = candidate
+    return winner
+
+
+def better_staff_coverage(old, new):
+    before = old.get('report', {}).get('systems_per_page', {})
+    after = new.get('report', {}).get('systems_per_page', {})
+    if not before or before.keys() != after.keys() or not any(2 in s for s in before.values()):
+        return False
+    # A page of separate one-staff systems beside pages of piano pairs can reflect a lost staff
+    # connection. Prefer an intact pair reading only with no loss of pairs anywhere else.
+    return (any(s and all(n == 1 for n in s) and after[p].count(2) >= 2 for p, s in before.items()) and
+            all(after[p].count(2) >= s.count(2) for p, s in before.items()))
+
+
+def adaptive_recognition(source, args, executable, workspace, report):
+    deadline = time.monotonic() + 1150
+    cancel = workspace / 'cancel'
+    candidates = []
+    failed_pages = []
+    strategies = [('vector', 300, None, False), ('contrast', 300, 'failed', False),
+                  ('gray', 400, [], False), ('binary', 400, [], False),
+                  ('vector250', 250, None, False), ('grouping', 300, None, True)]
+    for mode, dpi, adjusted, grouping in strategies:
+        if cancel.exists():
+            raise ImportError('Conversión cancelada.')
+        if time.monotonic() >= deadline:
+            break
+        if grouping and not any(candidates[0]['report'].get('staff_clusters', {}).get(str(p), 0) for p in failed_pages):
+            continue
+        folder = workspace / f'omr-{mode}'
+        folder.mkdir()
+        trial = {'warnings': [], 'measures': [], 'stage': 'preparation'}
+        recognition_warnings = []
+        entry, error, valid, signature = None, None, False, []
+        structure = {'bars': 0, 'notes': 0, 'rests': 0, 'broken': 0, 'missing': 3}
+        try:
+            entry, _ = run_audiveris(source, args.pages, executable, folder, dpi, trial,
+                                     failed_pages if adjusted == 'failed' else adjusted,
+                                     mode if mode in ('gray', 'binary') else 'contrast', cancel, deadline, grouping)
+            recognition_warnings = list(trial['warnings'])
+            trial['musicxml'] = entry.name
+            root = read_score(entry)
+            trial['stage'] = 'musicxml'
+            structure, signature = musical_structure(root, args.part)
+            song = convert(root, args, trial)
+            draft = folder / 'borrador.json'
+            write_json(draft, song)
+            trial['stage'] = 'model'
+            validate(draft)
+            valid = True
+        except IMPORT_ERRORS as exc:
+            if cancel.exists():
+                raise ImportError('Conversión cancelada.') from exc
+            error = str(exc)
+        if trial.get('failed_pages') and not failed_pages:
+            failed_pages = trial['failed_pages']
+        write_json(folder / 'revision.json', {**trial, 'structure': structure, 'error': error, 'draft_valid': valid})
+        candidates.append({'folder': folder, 'mode': mode, 'dpi': dpi, 'entry': entry, 'report': trial,
+                           'structure': structure, 'valid': valid, 'error': error, 'signature': signature,
+                           'recognition_warnings': recognition_warnings})
+        systems = trial.get('systems_per_page', {}).values()
+        split_staves = any(2 in s for s in systems) and any(s and all(n == 1 for n in s) for s in systems)
+        if mode == 'vector' and valid and not (
+                structure['broken'] or structure['missing'] or split_staves or getattr(args, 'compare', False)):
+            break
+    if not candidates:
+        raise ImportError('No quedó tiempo para reconocer el PDF.')
+    winner = choose_recognition(candidates)
+    report.update({k: v for k, v in winner['report'].items() if k not in ('measures', 'warnings', 'musicxml')})
+    report['warnings'].extend(winner['report']['warnings'] if not winner['entry'] else winner['recognition_warnings'])
+    report['strategies'] = [{'mode': c['mode'], 'dpi': c['dpi'], 'musicxml': bool(c['entry']), 'valid': c['valid'],
+                             'structure': c['structure'], 'failed_pages': c['report'].get('failed_pages', []),
+                             'systems': c['report'].get('systems_per_page', {}),
+                             'staff_clusters': c['report'].get('staff_clusters', {}), 'error': c['error']}
+                            for c in candidates]
+    report['selected_strategy'] = winner['mode']
+    for filename in ('audiveris.log', 'seleccion.pdf'):
+        if (winner['folder'] / filename).is_file():
+            shutil.copyfile(winner['folder'] / filename, workspace / filename)
+    if winner['entry'] is None:
+        raise ImportError(winner['error'] or 'Ninguna estrategia generó MusicXML.')
+    if any(c['signature'] and c['signature'] != winner['signature'] for c in candidates):
+        report['warnings'].append({'message': 'Las estrategias discrepan en notas, silencios o duraciones. Coteja la lectura seleccionada con el original.'})
+    return winner['entry']
+
+
 def make_draft(source, args, workspace):
     report = {'input': source.name, 'pages': [], 'measures': [], 'warnings': []}
     try:
         report['stage'] = 'input'
         if not source.is_file():
             raise ImportError(f'No se encontró el archivo: {source}')
-        if cached := getattr(args, 'cached_xml', None):
-            report.update(pages=args.cached_pages, reused_musicxml=True)
+        cached = getattr(args, 'cached_xml', None)
+        if cached and getattr(args, 'explicit_reanalysis', False):
+            report.update(pages=args.cached_pages, reused_musicxml=True, explicit_reanalysis=True,
+                          fingerprint=getattr(args, 'cached_fingerprint', None), profile=getattr(args, 'cached_profile', None))
             source = Path(cached)
         elif source.suffix.lower() == '.pdf':
             report['stage'] = 'preparation'
             executable = shutil.which(args.audiveris)
             if not executable:
                 raise ImportError('No se encontró Audiveris. Instálalo o indica su ejecutable con --audiveris.')
-            source, report['pages'] = run_audiveris(source, args.pages, executable, workspace,
-                                                    getattr(args, 'dpi', None), report, getattr(args, 'contrast', None))
+            profile = {'adaptive': bool(getattr(args, 'adaptive', False)), 'compare': bool(getattr(args, 'compare', False)),
+                       'dpi': getattr(args, 'dpi', None), 'contrast': getattr(args, 'contrast', None)}
+            original_profile = getattr(args, 'cached_profile', None)
+            if (cached and original_profile and getattr(args, 'cached_fingerprint', None) ==
+                    recognition_fingerprint(source, args.pages, executable, original_profile)):
+                report.update(pages=args.cached_pages, reused_musicxml=True, profile=original_profile,
+                              fingerprint=args.cached_fingerprint)
+                source = Path(cached)
+            else:
+                if cached and (getattr(args, 'repairs', None) or getattr(args, 'partials', None)):
+                    raise ImportError('Cambió el reconocimiento. No se aplicaron las correcciones guardadas a otra lectura. '
+                                      'Usa «Volver a reconocer todos los PDF» para conservar el intento anterior y empezar de cero.')
+                if cached:
+                    report['warnings'].append({'message': 'Se descartó el MusicXML anterior porque el reconocimiento ya no está vigente.'})
+                report.update(profile=profile, fingerprint=recognition_fingerprint(source, args.pages, executable, profile))
+                if profile['adaptive']:
+                    source = adaptive_recognition(source, args, executable, workspace, report)
+                else:
+                    source, report['pages'] = run_audiveris(source, args.pages, executable, workspace,
+                                                            profile['dpi'], report, profile['contrast'])
         elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
             raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
         report['musicxml'] = source.name
