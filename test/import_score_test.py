@@ -139,6 +139,20 @@ class ImportScoreTests(unittest.TestCase):
                 self.assertEqual(any(w.get('index') == 2 and 'otra barra de vuelta' in w['message']
                                      for w in report['warnings']), bool(extra))
 
+    def test_navigation_warning_identifies_written_measure_even_without_repeats(self):
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
+        for mark in ('<sound dacapo="yes"/>',
+                     '<direction><direction-type><segno/></direction-type><sound segno="A"/></direction>',
+                     '<direction><direction-type><coda/></direction-type></direction>'):
+            with self.subTest(mark=mark):
+                xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure>'
+                       f'<measure number="8">{mark}{note("D4", 8, "half")}</measure></part></score-partwise>')
+                report = {'measures': [], 'warnings': []}
+                song = importer.convert(importer.xml_root(xml.encode()), args, report)
+                self.assertNotIn('repeats', song)
+                warnings = [warning for warning in report['warnings'] if 'recorrido no reproducida' in warning['message']]
+                self.assertEqual([(warning['index'], warning['measure']) for warning in warnings], [(1, '8')])
+
     def test_empty_measure_requires_a_confirmed_reconstruction(self):
         xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}</measure>'
                '<measure number="2"/></part></score-partwise>').encode()

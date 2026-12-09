@@ -398,6 +398,11 @@ def _attributes_only_header(measure):
             all(element.tag in ('print', 'attributes') for element in measure))
 
 
+NAVIGATION_SOUND = {'dacapo', 'dalsegno', 'segno', 'fine', 'tocoda', 'coda', 'forward-repeat', 'time-only'}
+NAVIGATION_MARKS = {'segno', 'coda'}
+NAVIGATION_WARNING = 'Indicación de recorrido no reproducida; coteja los saltos y el final con el original.'
+
+
 def simple_repeats(measures, tied_entries, report, first):
     """Translate only an unambiguous, non-nested written repeat sequence."""
     start, cursor = None, 0
@@ -413,8 +418,8 @@ def simple_repeats(measures, tied_entries, report, first):
 
     for i, measure in enumerate(measures):
         controls.extend((i, mark) for mark in measure.findall('sound') + measure.findall('direction/sound')
-                        if set(mark.attrib) & {'dacapo', 'dalsegno', 'segno', 'fine', 'tocoda', 'coda', 'forward-repeat', 'time-only'})
-        controls.extend((i, mark) for tag in ('segno', 'coda') for mark in measure.findall(f'direction/direction-type/{tag}'))
+                        if NAVIGATION_SOUND.intersection(mark.attrib))
+        controls.extend((i, mark) for mark in measure.findall('direction/direction-type/*') if mark.tag in NAVIGATION_MARKS)
         for side in ('left', 'middle', 'right'):
             for line in (b for b in measure.findall('barline') if b.get('location', 'right') == side):
                 for repeat in line.findall('repeat'):
@@ -668,6 +673,10 @@ def convert(root, args, report):
                                 warn('Tempo redondeado a una negra por minuto entera.', el)
                     imported_dynamic = False
                     for direction in el.findall('direction-type/*'):
+                        if direction.tag in NAVIGATION_MARKS:
+                            if sound is None or direction.tag not in sound.attrib:
+                                warn(NAVIGATION_WARNING, direction)
+                            continue
                         word = (direction.text or '').strip().lower().rstrip('.')
                         if direction.tag == 'wedge':
                             staff = el.findtext('staff')
@@ -717,8 +726,12 @@ def convert(root, args, report):
                             content = ', '.join(x.tag for x in direction) if direction.tag in ('dynamics', 'articulations') else word
                             detail = f' ({content[:80]})' if content else ''
                             warn(f'Indicación no trasladada a Oído: {direction.tag}{detail}.', direction)
-                    if sound is not None and set(sound.attrib) - ({'tempo', 'dynamics'} if imported_dynamic else {'tempo'}):
-                        warn('Control de reproducción MusicXML no trasladado.', sound)
+                    if sound is not None:
+                        if NAVIGATION_SOUND.intersection(sound.attrib):
+                            warn(NAVIGATION_WARNING, sound)
+                        transferred = {'tempo', 'dynamics'} if imported_dynamic else {'tempo'}
+                        if set(sound.attrib) - transferred - NAVIGATION_SOUND:
+                            warn('Control de reproducción MusicXML no trasladado.', sound)
                 elif el.tag == 'note':
                     staff = int(el.findtext('staff', '1'))
                     if staff not in (1, 2):
@@ -834,6 +847,10 @@ def convert(root, args, report):
                     for item in el.findall('notations/technical/*'):
                         if item.tag != 'fingering':
                             warn(f'Notación técnica no trasladada: {item.tag}.', item)
+                elif el.tag == 'sound' and NAVIGATION_SOUND.intersection(el.attrib):
+                    warn(NAVIGATION_WARNING, el)
+                    if set(el.attrib) - NAVIGATION_SOUND:
+                        warn('Otros controles de reproducción MusicXML no trasladados.', el)
                 elif el.tag in ('harmony', 'sound', 'figured-bass'):
                     warn(f'Elemento no trasladado: {el.tag}.', el)
             if pending_notes := [n for notes in grace.values() for n in notes]:

@@ -598,7 +598,7 @@ def test_simple_repeat(page, data):
         page.wait_for_function('i => oido.trainer.take?.follower?.i === i', arg=i + 1)
 
 
-def run_comparison(url, pdf, data, headed):
+def run_comparison(url, pdf, data, headed, screenshots=None):
     failures = []
     manifest = [{'name': 'control', 'title': 'Control OMR', 'input': str(pdf.resolve()), 'pages': '1-2'}]
     (data / 'lote-pendientes-oido.json').write_text(json.dumps(manifest), encoding='utf-8')
@@ -638,6 +638,10 @@ def run_comparison(url, pdf, data, headed):
                     expect(page.locator('[data-review-page]')).to_have_value(str(page_number))
                     expect(page.locator('.import-region-highlight')).to_be_visible()
                     expect(page.locator('[data-review-crop-status]')).to_contain_text('Símbolo detectado')
+                    if screenshots and page_number == 2:
+                        screenshots.mkdir(parents=True, exist_ok=True)
+                        page.locator('.import-region-highlight').scroll_into_view_if_needed()
+                        page.screenshot(path=screenshots / 'oido-localizacion-copisteria.png', animations='disabled')
                 page.locator('[data-review-partial]').select_option('0')
                 toggle = page.get_by_role('button', name='Corregir compás 1', exact=True)
                 if toggle.get_attribute('aria-expanded') == 'false':
@@ -682,7 +686,7 @@ def run_comparison(url, pdf, data, headed):
 def run_pitch_workflow(url, pdf, screenshots, headed):
     wrong = note('C8', 8, 'half').replace('<note>', '<note><chord/>').replace('<octave>', '<alter>1</alter><octave>')
     xml = (f'<score-partwise><part id="P1"><measure number="8">{ATTR}{note("C4", 8, "half")}</measure>'
-           f'<measure number="8">{note("A3", 8, "half")}{wrong}</measure></part></score-partwise>')
+           f'<measure number="8"><sound dacapo="yes"/>{note("A3", 8, "half")}{wrong}</measure></part></score-partwise>')
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
         page = browser.new_page(viewport={'width': 1366, 'height': 868}, permissions=['midi', 'midi-sysex'])
@@ -703,6 +707,7 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         page.get_by_role('button', name='Convertir lote').click()
         page.get_by_role('button', name='Ver error').click()
         expect(page.locator('[data-review-partial]')).to_have_value('1')
+        expect(page.locator('[data-import-review]')).to_contain_text('Indicación de recorrido no reproducida')
         page.locator('[data-review-image] img').evaluate('(img) => img.decode()')
         expect(page.locator('svg .draft-issue')).to_have_count(1)
         page.get_by_role('button', name='Escuchar compás reconocido').click()
@@ -728,6 +733,7 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         panel.get_by_label('Octava').fill('4')
         panel.get_by_role('button', name='Guardar altura').click()
         expect(page.locator('[data-review-score] svg')).to_be_visible(timeout=30_000)
+        expect(page.locator('[data-import-review]')).to_contain_text('Indicación de recorrido no reproducida')
         print(f'Pitch correction: 4 control actions, {time.perf_counter() - start_at:.2f} s including revalidation (automated)')
         page.get_by_role('button', name='Deshacer altura').click()
         expect(page.locator('svg .draft-issue')).to_be_visible()
@@ -798,7 +804,7 @@ if __name__ == '__main__':
                     break
             assert url, 'Oído no inició'
             if args.compare:
-                run_comparison(url, args.pdf, work / 'data', args.headed)
+                run_comparison(url, args.pdf, work / 'data', args.headed, args.screenshots)
                 print('COMPARISON E2E OK: Edge, tres motores, PDF original y esfuerzo local')
             elif args.repair_pitch:
                 run_pitch_workflow(url, args.pdf, args.screenshots, args.headed)
