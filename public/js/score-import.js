@@ -112,7 +112,7 @@ export function bindScoreImport({ sound, installed }) {
       syncStart();
       $('retry-failed').hidden = !jobs.some((j) => j.status === 'error');
       $('jobs').innerHTML = jobs.map((j) => `<li><div><strong>${escape(j.title)}</strong>
-          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}</span></div>
+          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
           <div class="import-actions"><span class="small">${status[j.status]}</span>
           ${j.status === 'convirtiendo' ? '<progress aria-label="Conversión en curso"></progress>' : ''}
           ${reviewable(j) ? `<button data-job="${j.id}" data-action="review">${j.status === 'error' ? 'Ver error' : 'Revisar'}</button>` : ''}
@@ -197,7 +197,6 @@ export function bindScoreImport({ sound, installed }) {
             <label>Armadura inicial <select name="key">${keyOptions}</select></label></div>
           <div class="import-fields">${voiceFields.filter(([key]) => draft[key]).map(([key, label]) =>
             `<label>${label}<textarea data-voice="${key}" rows="2"></textarea></label>`).join('')}</div>
-          <button type="button" data-review-update>Comprobar cambios</button>
         </details>
         <details>
           <summary>Corregir dinámicas</summary>
@@ -205,10 +204,21 @@ export function bindScoreImport({ sound, installed }) {
           <div data-dynamic-list></div>
           <button type="button" data-dynamic-add>Añadir dinámica</button>
         </details>
-        <button type="button" data-review-save>Guardar borrador</button>
+        <details>
+          <summary>Corregir ligaduras de fraseo</summary>
+          <p class="small muted">Elige dos notas de la misma mano y voz. La posición se cuenta en negras desde 1, como en las dinámicas. Estas ligaduras se dibujan, pero no unen la duración de las notas.</p>
+          <div data-slur-list></div>
+          <button type="button" data-slur-add>Añadir ligadura</button>
+        </details>
+        <div class="import-actions"><button type="button" data-review-update>Comprobar cambios</button>
+          <button type="button" data-review-save>Guardar borrador</button></div>
         <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
         <button type="submit" class="primary">Añadir a la biblioteca</button>
-      </form>` : `${repair ? `<form data-review-repair>
+      </form>${canReuse ? `<details>
+        <summary>Volver a interpretar el MusicXML</summary>
+        <p class="small muted">Crea otro borrador con el importador actual, sin volver a ejecutar Audiveris. Este borrador y sus correcciones no cambian. Guarda primero cualquier edición abierta que quieras conservar.</p>
+        <button type="button" data-review-reanalyze>Crear otra revisión</button>
+      </details>` : ''}` : `${repair ? `<form data-review-repair>
         <details><summary>Corregir compás ${escape(repair.label)}</summary>
           <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
           <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>
@@ -314,6 +324,18 @@ export function bindScoreImport({ sound, installed }) {
       return;
     }
     const form = q('[data-review-form]');
+    const reanalyze = q('[data-review-reanalyze]');
+    if (reanalyze) reanalyze.onclick = act(async () => {
+      if (reanalyze.disabled) return;
+      if (JSON.stringify(changes()) !== savedChanges) throw new Error('Guarda los cambios del borrador antes de crear otra revisión.');
+      reanalyze.disabled = true;
+      try {
+        await api(`jobs/${job.id}/reanalyze`, 'POST', { attempt: job.folder });
+        setup();
+        await refreshJobs();
+        message('Nueva revisión en cola. El borrador anterior no ha cambiado.');
+      } finally { reanalyze.disabled = false; }
+    });
     form.elements.key.value = draft.key;
     const fields = [...form.querySelectorAll('[data-voice]')];
     const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
@@ -322,7 +344,7 @@ export function bindScoreImport({ sound, installed }) {
     const dynamicList = q('[data-dynamic-list]');
     function addDynamic(mark) {
       const row = document.createElement('div');
-      row.className = 'import-actions import-dynamic';
+      row.className = 'import-actions import-mark';
       row.innerHTML = `<label>Compás <input data-dynamic-bar type="number" min="${firstBar}" max="${firstBar + count - 1}" value="${escape(mark.bar)}"></label>
         <label>Posición <input data-dynamic-beat type="number" min="1" step="any" value="${escape(mark.beat)}"></label>
         <label>Dinámica <select data-dynamic-kind>${Object.keys(DYNAMICS).map((kind) => `<option>${kind}</option>`).join('')}</select></label>
@@ -341,6 +363,36 @@ export function bindScoreImport({ sound, installed }) {
       form.elements.approved.checked = false;
       addDynamic({ bar: current + firstBar, beat, kind: 'mf' }).querySelector('input').focus();
     });
+    const slurList = q('[data-slur-list]');
+    function addSlur(mark) {
+      const row = document.createElement('fieldset');
+      row.className = 'import-actions import-mark';
+      const point = (key, label) => `<label>Compás ${label} <input type="number" min="${firstBar}" max="${firstBar + count - 1}" data-slur-${key}-bar value="${escape(mark[key].bar)}"></label>
+        <label>Posición ${label} <input type="number" min="1" step="any" data-slur-${key}-beat value="${escape(mark[key].beat)}"></label>`;
+      row.innerHTML = `<legend>Ligadura de fraseo</legend>${point('start', 'inicial')}${point('end', 'final')}
+        <label>Mano <select data-slur-hand><option value="right">Derecha</option><option value="left">Izquierda</option></select></label>
+        <label>Voz <select data-slur-voice><option>1</option><option>2</option></select></label>
+        <label>Arco <select data-slur-side><option value="">Automático</option><option value="above">Arriba</option><option value="below">Abajo</option></select></label>
+        <button type="button">Quitar ligadura</button>`;
+      for (const field of ['hand', 'voice', 'side']) row.querySelector(`[data-slur-${field}]`).value = mark[field] ?? '';
+      row.querySelector('button').onclick = () => { row.remove(); form.elements.approved.checked = false; q('[data-slur-add]').focus(); };
+      slurList.append(row);
+      return row;
+    }
+    for (const mark of draft.slurs ?? []) addSlur(mark);
+    q('[data-slur-add]').onclick = act(() => {
+      if (slurList.children.length >= 1000) throw new Error('Se admiten hasta 1000 ligaduras de fraseo.');
+      const compiled = compilePiece(songPiece(validateSong({ ...draft, ...changes(), slurs: [] })));
+      for (const staff of compiled.staves) {
+        const anchors = staff.events.filter((e) => !e.rest && e.bar >= current).slice(0, 2);
+        if (anchors.length !== 2 || anchors[0].bar !== current) continue;
+        const point = (e) => ({ bar: e.bar + firstBar, beat: e.inBar + 1 });
+        addSlur({ hand: staff.hand, voice: staff.layer ?? 1, start: point(anchors[0]), end: point(anchors[1]) }).querySelector('input').focus();
+        form.elements.approved.checked = false;
+        return;
+      }
+      throw new Error('Elige un compás desde el que se puedan enlazar al menos dos notas de la misma voz.');
+    });
     const readBar = () => {
       for (const f of fields) {
         if (f.value.includes('|')) throw new Error('Edita solo el compás seleccionado, sin barras verticales.');
@@ -357,9 +409,16 @@ export function bindScoreImport({ sound, installed }) {
         return { bar: field('bar') === '' ? null : Number(field('bar')), beat: field('beat') === '' ? 0 : Number(field('beat')),
           kind: field('kind'), ...(field('hand') && { hand: field('hand') }) };
       });
-      return { ...values, bpm: Number(values.bpm), dynamics,
+      const slurs = [...slurList.children].map((row) => {
+        const field = (name) => row.querySelector(`[data-slur-${name}]`).value;
+        const point = (key) => ({ bar: field(`${key}-bar`) === '' ? null : Number(field(`${key}-bar`)), beat: Number(field(`${key}-beat`)) });
+        return { start: point('start'), end: point('end'), hand: field('hand'), voice: Number(field('voice')),
+          ...(field('side') && { side: field('side') }) };
+      });
+      return { ...values, bpm: Number(values.bpm), dynamics, slurs,
         ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
+    let savedChanges = JSON.stringify(changes());
     function updateScore() {
       showOriginal(current);
       followPage(report.measures?.find((m) => m.oido === firstBar + current));
@@ -381,7 +440,9 @@ export function bindScoreImport({ sound, installed }) {
     q('[data-review-update]').onclick = act(() => { updateScore(); message('Cambios válidos. Falta el cotejo musical.'); });
     q('[data-review-save]').onclick = act(async () => {
       updateScore();
-      await api(`jobs/${job.id}/save`, 'POST', { edits: changes() });
+      const edits = changes();
+      await api(`jobs/${job.id}/save`, 'POST', { edits });
+      savedChanges = JSON.stringify(edits);
       message('Borrador guardado. No se ha añadido a la biblioteca.');
     });
     q('[data-review-play]').onclick = act(async () => {

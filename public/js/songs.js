@@ -116,6 +116,9 @@ export function songPiece(song) {
     ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
     ...(song.dynamics?.length ? { dynamics: song.dynamics.map((m) => ({ bar: m.bar - first, inBar: m.beat - 1, kind: m.kind, hand: m.hand })) } : {}),
+    ...(song.slurs?.length ? { slurs: song.slurs.map(({ start, end, ...m }) => ({ ...m,
+      start: { bar: start.bar - first, inBar: start.beat - 1 },
+      end: { bar: end.bar - first, inBar: end.beat - 1 } })) } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
 export const songHands = (song) => ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
@@ -177,6 +180,18 @@ export function validateSong(raw) {
       if (seen.has(key)) throw new Error(`Hay dos dinámicas para la misma mano y posición en el compás ${m.bar}.`);
       seen.add(key);
       return { bar: m.bar, beat: m.beat ?? 1, kind: m.kind, ...(m.hand && { hand: m.hand }) };
+    });
+  }
+  if (raw.slurs !== undefined) {
+    if (!Array.isArray(raw.slurs) || raw.slurs.length > 1000) throw new Error('Se admiten hasta 1000 ligaduras de fraseo.');
+    const point = (m) => {
+      if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beat) || m.beat < 1) throw new Error('Extremo de ligadura de fraseo no válido.');
+      return { bar: m.bar, beat: m.beat };
+    };
+    song.slurs = raw.slurs.map((m) => {
+      if (!m || !['left', 'right'].includes(m.hand) || ![1, 2].includes(m.voice) ||
+          (m.side !== undefined && !['above', 'below'].includes(m.side))) throw new Error('Ligadura de fraseo no válida.');
+      return { hand: m.hand, voice: m.voice, start: point(m.start), end: point(m.end), ...(m.side && { side: m.side }) };
     });
   }
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up

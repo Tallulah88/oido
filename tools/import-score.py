@@ -274,6 +274,7 @@ def convert(root, args, report):
     max_voices = defaultdict(int)
     changes = []
     ties = {}
+    open_slurs, slurs, voice_layers, repaired_bars = {}, [], {}, set()
 
     mapped_pages = measure_pages(measures, report.get('pages'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
@@ -402,6 +403,8 @@ def convert(root, args, report):
                     chord, rest = el.find('chord') is not None, el.find('rest') is not None
                     if el.find('grace') is not None:
                         grace.setdefault(track, []).append(el)
+                        for slur in el.findall('notations/slur'):
+                            warn('Ligadura de fraseo en una nota de adorno no trasladada.', slur)
                         continue
                     duration = F(el.findtext('duration')) / divisions
                     if duration <= 0:
@@ -469,6 +472,29 @@ def convert(root, args, report):
                         else:
                             warn(f'Adorno no trasladado: {orn.tag}.', orn)
                     for item in el.findall('notations/*'):
+                        if item.tag == 'slur':
+                            ident = (*track, item.get('number', '1'))
+                            kind, side = item.get('type'), item.get('placement')
+                            anchor = (i, event['start'])
+                            if rest or kind not in ('start', 'stop') or side not in (None, 'above', 'below') or item.get('line-type', 'solid') != 'solid':
+                                if kind != 'stop':
+                                    open_slurs[ident] = None
+                                else:
+                                    open_slurs.pop(ident, None)
+                                warn('Variante de ligadura de fraseo no trasladada.', item)
+                            elif kind == 'start':
+                                if ident in open_slurs:
+                                    open_slurs[ident] = None
+                                    warn('Inicio de ligadura de fraseo duplicado; revisa sus extremos.', item)
+                                else:
+                                    open_slurs[ident] = (anchor, side, item)
+                            else:
+                                start = open_slurs.pop(ident, None)
+                                if not start or start[0] >= anchor or (start[1] and side and start[1] != side):
+                                    warn('Ligadura de fraseo sin pareja inequívoca en la misma voz y pentagrama.', item)
+                                else:
+                                    slurs.append((track, start[0], anchor, start[1] or side, item))
+                            continue
                         if item.tag == 'tuplet' and token and '3' in token:
                             warn('Tresillo conservado en duración; su agrupación gráfica se reconstruye en Oído.', item)
                             continue
@@ -530,6 +556,7 @@ def convert(root, args, report):
                         part_id, label, float(length), set(recognized)):
                     raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')
                 corrected = repair['voices']
+                repaired_bars.add(i)
                 warn('Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
             number = i + (0 if pick else 1)
             for dynamic_key in [k for k in dynamics if k[0] == i and not 0 <= k[1] < length]:
@@ -557,6 +584,7 @@ def convert(root, args, report):
                     voices = [0]
                     max_voices[staff] = max(max_voices[staff], 1)
                 for j, voice in enumerate(voices):
+                    voice_layers[i, staff, voice] = j
                     directives = clef_marks[staff] if j == 0 else {}
                     replacement = corrected and corrected.get(f'{staff}:{voice}')
                     bars[staff, j] = (' '.join([*directives.values(), replacement]) if replacement
@@ -595,6 +623,26 @@ def convert(root, args, report):
              'kind': kind, **({'hand': hand} if hand else {})}
             for (i, offset, hand), (kind, _) in dynamics.items()
         ]
+    def point(anchor):
+        bar, offset = anchor
+        shift = F(song['time'][0] * 4, song['time'][1]) - pick if not bar and pick else 0
+        return {'bar': bar + first, 'beat': float(offset + shift + 1)}
+
+    def slur_warning(anchor, message, element):
+        report['warnings'].append({'measure': report['measures'][anchor[0]]['source'],
+                                   'message': message, 'musicxml': ET.tostring(element, encoding='unicode').strip()})
+
+    for start in open_slurs.values():
+        if start:
+            slur_warning(start[0], 'Ligadura de fraseo sin un final reconocido.', start[2])
+    for (staff, voice), start, stop, side, element in slurs:
+        layer = voice_layers.get((start[0], staff, voice))
+        if (start[0] in repaired_bars or stop[0] in repaired_bars or
+                layer != voice_layers.get((stop[0], staff, voice))):
+            slur_warning(stop, 'Ligadura de fraseo no trasladada: cambió la voz o se corrigió uno de sus compases.', element)
+            continue
+        song.setdefault('slurs', []).append({'hand': 'right' if staff == 1 else 'left', 'voice': layer + 1,
+                                              'start': point(start), 'end': point(stop), **({'side': side} if side else {})})
     song['notes'] = 'Importación local. Comprueba las notas y los compases con la partitura original antes de practicar.'
     return song
 

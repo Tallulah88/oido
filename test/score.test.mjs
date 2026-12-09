@@ -39,6 +39,22 @@ test('a section inherits written dynamics without inventing a printed mark or ch
   assert.throws(() => validateSong({ ...song, dynamics: [{ bar: 2, beat: 3, kind: 'p' }] }), /Dinámica no válida/);
 });
 
+test('a phrase slur survives system and exercise cuts without changing ties, notes or timing', () => {
+  const song = validateSong({ title: 'Frase', time: [2, 4], rh: 'C4q D4q~ | D4q E4q', lh: 'C3h | G3h',
+    slurs: [{ hand: 'right', voice: 1, side: 'above', start: { bar: 1, beat: 1 }, end: { bar: 2, beat: 1 } }] });
+  const piece = songPiece(song);
+  const played = compilePiece(piece);
+  const bare = compilePiece({ ...piece, slurs: [] });
+  assert.deepEqual(pieceScript(played, 80), pieceScript(bare, 80));
+  assert.deepEqual(played.perf.map((e) => e.notes), bare.perf.map((e) => e.notes));
+  assert.equal((pieceSVG(played, { maxBars: 1 }).match(/class="phrase-slur"/g) ?? []).length, 2);
+  const second = barExtract(played, 1, 1, { restartTies: true });
+  assert.equal(second.slurs[0].start.open, true);
+  assert.match(pieceSVG(second), /class="phrase-slur"/);
+  assert.throws(() => validateSong({ ...song, slurs: [{ ...song.slurs[0], end: { bar: 2, beat: 1.5 } }] }),
+    /dos notas de la misma voz/);
+});
+
 test('articulations engrave and shape the model without moving practice attacks', () => {
   const c = compilePiece({ key: 'C#', time: [4, 4], staves: [{ clef: 'treble', voice: 'C#4q%staccato D#4q%tenuto E#4q%accent F#4q' }] });
   const svg = pieceSVG(c);

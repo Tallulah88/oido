@@ -31,14 +31,14 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0"><work><work-title>Estudio sintético</work-title></work><part id="P1">
 <measure number="10">{ATTR}
 <direction><direction-type><words>Rubato</words></direction-type><sound tempo="96"/></direction>
-{note('C5', 4, 'quarter', other='<notations><ornaments><mordent placement="above"/></ornaments></notations>')}
+{note('C5', 4, 'quarter', other='<notations><ornaments><mordent placement="above"/></ornaments><slur type="start" placement="above"/></notations>')}
 <direction><direction-type><dynamics><pp/></dynamics></direction-type><sound tempo="100" dynamics="32"/></direction>
 {note('D5', 4, 'quarter', other='<tie type="start"/>')}
 {BACK}{note('G4', 8, 'half', voice=2, other='<notations><articulations><tenuto/></articulations></notations>')}
 {BACK}{note('C3', 8, 'half', staff=2, voice=3)}
 </measure>
 <measure number="11">
-{note('D5', 4, 'quarter', other='<tie type="stop"/>')}
+{note('D5', 4, 'quarter', other='<tie type="stop"/><notations><slur type="stop"/></notations>')}
 <note><rest/><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
 {BACK}{note('E3', 8, 'half', staff=2, voice=3)}
 <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>
@@ -47,6 +47,16 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_unmatched_slurs_do_not_invent_endpoints(self):
+        xml = FIXTURE.replace('<slur type="stop"/>', '<slur type="stop" number="3"/>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertNotIn('slurs', song)
+        warnings = {w['measure']: w['message'] for w in report['warnings'] if '<slur' in w.get('musicxml', '')}
+        self.assertIn('sin un final reconocido', warnings['10'])
+        self.assertIn('sin pareja inequívoca', warnings['11'])
+
     def test_short_measure_with_an_outgoing_tie_is_not_replaceable(self):
         tied = note('C4', 4, 'quarter', other='<tie type="start"/>')
         xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
@@ -136,10 +146,13 @@ class ImportScoreTests(unittest.TestCase):
             self.assertEqual(song['tempoChanges'], [{'bar': 1, 'beat': 2, 'bpm': 100}])
             self.assertEqual(song['tempoDirections'], [{'bar': 1, 'kind': 'rubato'}])
             self.assertEqual(song['dynamics'], [{'bar': 1, 'beat': 2, 'kind': 'pp'}])
+            self.assertEqual(song['slurs'], [{'hand': 'right', 'voice': 1, 'side': 'above',
+                                              'start': {'bar': 1, 'beat': 1}, 'end': {'bar': 2, 'beat': 1}}])
             review = json.loads((folder / 'revision.json').read_text(encoding='utf-8'))
             self.assertTrue(review['draft_valid'])
             self.assertEqual(review['measures'], [{'source': '10', 'oido': 1}, {'source': '11', 'oido': 2}])
             self.assertFalse(any('<pp' in w.get('musicxml', '') for w in review['warnings']))
+            self.assertFalse(any('<slur' in w.get('musicxml', '') for w in review['warnings']))
             self.assertTrue(any('<repeat' in w.get('musicxml', '') for w in review['warnings']))
             self.assertFalse((data / 'songs').exists())
             result = cli('install', draft, '--name', 'estudio')

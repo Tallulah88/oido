@@ -246,6 +246,15 @@ export function compilePiece(piece) {
     }
     return { ...m, beat: Math.max(0, barStarts[m.bar] + m.inBar) };
   }).sort((a, b) => a.beat - b.beat || Number(!!a.hand) - Number(!!b.hand));
+  const slurPoints = piece.slurs?.length && new Map(staves.map((st) => [voiceKey(st), new Set(st.events
+    .filter((e) => !e.rest).map(notePosition))]));
+  for (const m of piece.slurs ?? []) {
+    const points = slurPoints.get(`${m.hand}:${m.voice}`);
+    if (!points?.has(notePosition(m.start)) || !points.has(notePosition(m.end)) ||
+        m.end.bar < m.start.bar || (m.end.bar === m.start.bar && m.end.inBar <= m.start.inBar + EPS)) {
+      throw new Error(`La ligadura de fraseo del compás ${m.start.bar + (pickup ? 0 : 1)} debe enlazar dos notas de la misma voz.`);
+    }
+  }
   return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
     barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics };
 }
@@ -326,10 +335,13 @@ export function heldBeat(compiled, beat) {
 export const inHold = (compiled, beat) => (compiled.holds ?? []).some((h) => beat > h.beat + 1e-9 && beat < h.end - 1e-9);
 
 /** Keep only one hand (practising hands separately) while preserving bars, key and spelling. */
+const voiceKey = (st) => `${st.hand ?? (st.clef === 'bass' ? 'left' : 'right')}:${st.layer ?? 1}`;
+const notePosition = (e) => `${e.bar}:${Math.round(e.inBar * 1e6)}`;
+
 export function handPiece(piece, hand) {
   const staves = piece.staves.filter((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === hand);
   if (!staves.length) throw new Error('La pieza no tiene esa mano');
-  return { ...piece, staves };
+  return { ...piece, staves, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
 }
 
 export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false, trackScore = false } = {}) {
@@ -596,7 +608,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const guide = labels === 'guide';
   const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two, guide ? sys : null);
   const nDraw = lists.length, grand = nDraw === 2;
-  const staffGap = (labels ? 92 : 76) + (c.dynamics?.length ? 16 : 0);
+  const staffGap = (labels ? 92 : 76) + (c.dynamics?.length ? 16 : 0) + (c.slurs?.length ? 20 : 0);
   const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0)
     + (c.expression?.length ? 24 : 0) + (c.tempoDirections?.length ? 24 : 0);
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
@@ -905,6 +917,36 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     }
     flush();
   });
+  for (const mark of c.slurs ?? []) {
+    const si = c.staves.findIndex((st) => voiceKey(st) === `${mark.hand}:${mark.voice}`);
+    if (si < 0) continue;
+    const st = c.staves[si], d = drawOf(st, si);
+    const from = bars[mark.start.bar].system, to = bars[mark.end.bar].system;
+    const startNote = mark.start.open ? null : st.events.find((e) => notePosition(e) === notePosition(mark.start) && !e.rest);
+    const endNote = mark.end.open ? null : st.events.find((e) => notePosition(e) === notePosition(mark.end) && !e.rest);
+    const sign = mark.side ? (mark.side === 'above' ? -1 : 1) : (mark.voice === 2 ? 1 : -1);
+    const outer = sign < 0 ? Math.min : Math.max;
+    for (let k = from; k <= to; k++) {
+      const first = systems[k].bars[0], last = systems[k].bars.at(-1), t = staffTop(k, d);
+      const a = k === from ? mark.start : { bar: first, inBar: 0, open: true };
+      const b = k === to ? mark.end : { bar: last, inBar: barLen(c, last), open: true };
+      const e0 = k === from ? startNote : null, e1 = k === to ? endNote : null;
+      const x0 = e0 ? xOf(e0) + HEAD_W / 2 : bars[a.bar].x + bars[a.bar].lead + 3;
+      const x1 = e1 ? xOf(e1) + HEAD_W / 2 : bars[b.bar].end - 4;
+      if (x1 <= x0) continue;
+      const edge = (e) => outer(...e.notes.map((n) => yOf(e, n, t)), tipY.get(e) ?? (sign < 0 ? Infinity : -Infinity));
+      const notes = st.events.filter((e) => !e.rest && e.bar >= a.bar && e.bar <= b.bar &&
+        (e.bar !== a.bar || a.open || e.inBar >= a.inBar - EPS) && (e.bar !== b.bar || b.open || e.inBar <= b.inBar + EPS));
+      const defaultY = t + (sign < 0 ? -5 : 69), peak = outer(defaultY, ...notes.map(edge)) + sign * 16;
+      const y0 = e0 ? edge(e0) + sign * 8 : peak - sign * 5;
+      const y1 = e1 ? edge(e1) + sign * 8 : peak - sign * 5;
+      const control = peak + sign * Math.min(22, 8 + (x1 - x0) / 22);
+      if (d === 0 && sign < 0) highest[k] = Math.min(highest[k], control - 2);
+      if (sign > 0) bottomY = Math.max(bottomY, control + 4);
+      const path = [x0, y0, x0 + (x1 - x0) / 4, control, x1 - (x1 - x0) / 4, control, x1, y1].map((v) => v.toFixed(1));
+      out += `<path class="phrase-slur" d="M${path.slice(0, 2).join(' ')}C${path.slice(2).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.8"><title>Ligadura de fraseo</title></path>`;
+    }
+  }
   let topY = highest[0] - 2; // the first system has no gap above it: grow the view upwards when something sticks out
   for (const ch of c.chords ?? []) {
     if (!bars[ch.bar]) continue;
