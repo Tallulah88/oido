@@ -268,7 +268,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   async function renderReview(job) {
     await repairSave;
     const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars,
-      pitchSuspicions = [], canPatchPitch, verifiedBars = [] } =
+      pitchSuspicions = [], consistencySuspicions = [], canPatchPitch, verifiedBars = [] } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -288,6 +288,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       && (report.error || job.error) ? [{ index: report.blocked_measure, message: report.error || job.error, kind: 'Bloqueo' }] : [];
     const navigableIssues = [...block, ...notesToReview.map((issue) => ({ ...issue, kind: 'Error confirmado' })),
       ...pitchSuspicions.map((issue) => ({ ...issue, kind: 'Sospecha' })),
+      ...consistencySuspicions.map((issue) => ({ ...issue, kind: 'Sospecha' })),
       ...(report.warnings ?? []).map((issue) => ({ ...issue, kind: 'Aviso' }))]
       .filter(({ index }) => positionOf(index) !== null);
     const seen = new Set();

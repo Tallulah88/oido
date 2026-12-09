@@ -821,6 +821,20 @@ def run_valid_source_workflow(url, work, headed):
     xml.write_text(f'<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
                    f'</score-part></part-list><part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
     assert render(xml, pdf) == 1
+
+    motif_xml, motif_pdf = work / 'motif.musicxml', work / 'motif.pdf'
+    header_xml = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
+    bass = ''.join(note(pitch, 4, 'quarter', staff=2, voice=2) for pitch in ('A3', 'D3', 'G3', 'F3'))
+    normal = ''.join(note(pitch, 4, 'quarter') for pitch in ('E4', 'G4', 'B4', 'D5'))
+    dotted = note('E4', 6, 'quarter').replace('</type>', '</type><dot/>')
+    variant = dotted + note('G4', 2, 'eighth') + note('B4', 4, 'quarter') + note('D5', 4, 'quarter')
+    motif_bars = ''.join(f'<measure number="{i}">{header_xml if i == 1 else ""}'
+                         f'{normal if i < 4 else variant}<backup><duration>16</duration></backup>'
+                         f'{bass}</measure>' for i in range(1, 5))
+    motif_xml.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                         f'</score-part></part-list><part id="P1">{motif_bars}</part></score-partwise>', encoding='utf-8')
+    assert render(motif_xml, motif_pdf) == 1
+
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
         page = browser.new_page(permissions=['midi', 'midi-sysex'])
@@ -962,6 +976,31 @@ def run_valid_source_workflow(url, work, headed):
         page.get_by_role('button', name='Volver al lote').click()
         row.get_by_role('button', name='Revisar').click()
         expect(tempo).to_have_value('94')
+
+        page.get_by_role('button', name='Volver al lote').click()
+        page.locator('[data-import-files]').set_input_files(motif_pdf)
+        source_list = page.locator('[data-import-source]')
+        motif_option = source_list.locator('option').filter(has_text='motif.pdf')
+        source_list.select_option(value=motif_option.get_attribute('value'))
+        page.get_by_label('Título', exact=True).fill('Control de pasaje repetido')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control de pasaje repetido')
+        row.get_by_role('button', name='Revisar').click(timeout=45_000)
+        job_id = row.locator('[data-action="review"]').get_attribute('data-job')
+        motif = review()
+        assert motif['draft'], motif['report'].get('error')
+        findings = motif['consistencySuspicions']
+        assert [(f['index'], f['event']) for f in findings] == [(3, 0)], findings
+        status = page.locator('[data-review-issue-status]')
+        for _ in range(1 + len(motif['report']['warnings']) + len(motif['pitchSuspicions'])):
+            if 'variante escrita' in status.inner_text():
+                break
+            page.get_by_role('button', name='Siguiente incidencia').click()
+        expect(status).to_contain_text('variante escrita')
+        expect(page.locator('[data-review-bar]')).to_have_value('3')
+        page.get_by_role('button', name='Ver esta figura').click()
+        expect(highlight).to_be_visible()
 
 
 def run_rhythm_workflow(url, data, headed, screenshots=None):
