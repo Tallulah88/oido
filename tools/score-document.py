@@ -73,8 +73,26 @@ def exact_time(value):
     return [value.numerator, value.denominator]
 
 
+def measure_id(measure):
+    return f'm{measure + 1}'
+
+
 def event_id(measure, note):
-    return f'm{measure + 1}:n{note + 1}'
+    return f'{measure_id(measure)}:n{note + 1}'
+
+
+def validate_measure_edits(measures, records, current_source):
+    for address, record in records.items():
+        if (target := record.get('target')) is None:
+            continue
+        try:
+            index = int(address)
+            if str(index) != address or not 0 <= index < len(measures) or not current_source.get('sha256'):
+                raise ValueError
+            if target != {**current_source, 'id': measure_id(index)}:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError('La corrección de compás pertenece a otro MusicXML, parte o compás. No se aplicó.') from None
 
 
 def tie_links(measures):

@@ -352,6 +352,14 @@ class ImportScoreTests(unittest.TestCase):
         args.repairs = {'1': {**report['repair'], 'voices': {'1:1': 'D4h', '2:1': 'rh'}}}
         song = importer.convert(importer.xml_root(xml), args, {'measures': [], 'warnings': []})
         self.assertEqual(song['rh'], 'C4h | D4h')
+        args.repairs['1']['target'] = {'sha256': 'reading', 'part': 'P1', 'id': 'm2'}
+        report = {'measures': [], 'warnings': [], 'musicxml_sha256': 'reading'}
+        self.assertEqual(importer.convert(importer.xml_root(xml), args, report)['rh'], 'C4h | D4h')
+        self.assertEqual(report['measures'][1]['id'], 'm2')
+        stale = {'measures': [], 'warnings': [], 'musicxml_sha256': 'new-reading'}
+        with self.assertRaisesRegex(importer.ImportError, 'otro MusicXML'):
+            importer.convert(importer.xml_root(xml), args, stale)
+        self.assertEqual(len(stale['measures']), 2)
 
     def test_homr_header_is_only_moved_after_confirmation(self):
         root = importer.xml_root((f'<score-partwise><part id="P1"><measure number="1">{ATTR}</measure>'
@@ -417,6 +425,12 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual(partial['rh'], 'C4w | D4h. | E4w')
         args.partials = {'1': report['partial_candidate']}
         self.assertEqual(importer.convert(importer.xml_root(xml.encode()), args, {'measures': [], 'warnings': []}), partial)
+        args.partials['1']['target'] = {'sha256': 'reading', 'part': 'P1', 'id': 'm2'}
+        bound = {'measures': [], 'warnings': [], 'musicxml_sha256': 'reading'}
+        self.assertEqual(importer.convert(importer.xml_root(xml.encode()), args, bound), partial)
+        args.partials['1']['target']['id'] = 'm1'
+        with self.assertRaisesRegex(importer.ImportError, 'otro MusicXML, parte o compás'):
+            importer.convert(importer.xml_root(xml.encode()), args, {**bound, 'measures': [], 'warnings': []})
 
     def test_wedge_stop_is_matched_by_staff_and_number(self):
         xml = FIXTURE.replace('<wedge type="stop" number="2"/></direction-type><staff>1</staff>',

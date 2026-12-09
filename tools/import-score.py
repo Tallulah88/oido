@@ -559,9 +559,9 @@ def convert(root, args, report):
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     review_source = getattr(args, 'review_source', False)
     note_edits = getattr(args, 'note_edits', {}) or {}
+    identity = {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')}
     try:
-        edited_notes = document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None),
-                                                   {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')})
+        edited_notes = document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None), identity)
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
     tie_links = document.tie_links(measures)
@@ -589,6 +589,7 @@ def convert(root, args, report):
                 info['system'] = system
         report['measures'].append(info)
         if review_source:
+            info['id'] = document.measure_id(i)
             preview, preview_divisions = measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed)
             info.update(preview)
             for note in info['notes']:
@@ -602,6 +603,11 @@ def convert(root, args, report):
         if source_hash := report.get('musicxml_sha256'):
             report['review_document'] = {'version': 1, 'sha256': source_hash, 'part': report['preview_part']}
         report['issues'] = issues
+    try:
+        document.validate_measure_edits(measures, repairs, identity)
+        document.validate_measure_edits(measures, confirmed_partials, identity)
+    except ValueError as exc:
+        raise ImportError(str(exc)) from exc
     source_boxes = (report.get('source_note_boxes') or {}).get(parts[0].get('id'), [])
     if source_boxes and review_source:
         spec = spec_from_file_location('score_verification', Path(__file__).with_name('score-verification.py'))
@@ -912,7 +918,7 @@ def convert(root, args, report):
                 partial = {'index': i, 'part': parts[0].get('id', ''), 'label': label,
                            'beats': float(end), 'nominal': float(length)}
                 confirmation = confirmed_partials.pop(str(i), None)
-                if confirmation and confirmation != partial:
+                if confirmation and {k: v for k, v in confirmation.items() if k != 'target'} != partial:
                     raise ImportError('La confirmación del compás parcial no coincide con el reconocimiento guardado.')
                 if confirmation or measure.get('implicit') == 'yes':
                     length = end

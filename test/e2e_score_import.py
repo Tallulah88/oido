@@ -1,5 +1,6 @@
 """Real Edge and Audiveris import test with a public-domain PDF and synthetic MusicXML."""
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -271,7 +272,9 @@ def test_duration_repair(page, data):
     row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Reparación polifónica')
     expect(row).to_contain_text('Guardada')
     page.get_by_role('button', name='Convertir lote').click()
-    row.get_by_role('button', name='Ver error').click()
+    open_error = row.get_by_role('button', name='Ver error')
+    job_id = open_error.get_attribute('data-job')
+    open_error.click()
     expect(page.locator('[data-review-bar-actions] [data-review-repair]')).to_be_visible()
     page.locator('svg [data-fragment-note="0"] .draft-hit').click()
     expect(page.locator('[data-repair-toggle]')).to_have_attribute('aria-expanded', 'true')
@@ -309,6 +312,10 @@ def test_duration_repair(page, data):
     page.locator('[data-repair-confirm]').check()
     save.click()
     expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
+    state = json.loads((data / 'imports' / 'gui' / 'jobs' / job_id / 'state.json').read_bytes())
+    assert state['options']['repairs']['0']['target'] == {
+        'sha256': sha256(source.read_bytes()).hexdigest(), 'part': 'P1', 'id': 'm1',
+    }
     right.fill('C4q')
     expect(page.locator('[data-repair-draft-status]')).to_have_text('Borrador guardado. Aún no está aplicado.')
     page.get_by_role('button', name='Descartar borrador del compás').click()
