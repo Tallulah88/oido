@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter, barOfBeat, barLen } from '../public/js/score.js';
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
 import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
+import { songPiece, validateSong } from '../public/js/songs.js';
 
 // Expected values below are written by hand from the notation, not produced by the compiler or the scorer.
 const ODE = { key: 'C', time: [4, 4], staves: [{ clef: 'treble', voice: 'E4q E4q F4q G4q | G4q F4q E4q D4q | C4q C4q D4q E4q | E4q. D4e D4h' }] };
@@ -21,6 +22,21 @@ test('6/8 keeps its signature and dotted-quarter pulse even next to an equally l
   const model = pieceQuestionScript({ compiled: excerpt, bpm: 120, song: true }, { model: true });
   assert.deepEqual(model.events.slice(0, 2).map((event) => event.t), [0, 0.75]);
   assert.equal(model.demonstration.barTimes[0], 1.5);
+});
+
+test('a section inherits written dynamics without inventing a printed mark or changing practice timing', () => {
+  const song = validateSong({ title: 'Dinámicas', time: [2, 4], rh: 'C4h | D4q E4q', lh: 'C3h | C3h',
+    dynamics: [{ bar: 1, kind: 'p' }, { bar: 2, beat: 2, kind: 'f', hand: 'right' }] });
+  const full = compilePiece(songPiece(song));
+  const section = barExtract(full, 1);
+  const notes = pieceScript(section, 60);
+  assert.deepEqual(notes.map((note) => note.t), [0, 0, 1]);
+  assert.equal(notes[0].vel, notes[1].vel);
+  assert.ok(notes[2].vel > notes[0].vel);
+  assert.deepEqual(section.perf.map((event) => event.beat), [0, 1]);
+  assert.match(pieceSVG(section), /data-dynamic="f"/);
+  assert.doesNotMatch(pieceSVG(section), /data-dynamic="p"/);
+  assert.throws(() => validateSong({ ...song, dynamics: [{ bar: 2, beat: 3, kind: 'p' }] }), /Dinámica no válida/);
 });
 
 test('articulations engrave and shape the model without moving practice attacks', () => {

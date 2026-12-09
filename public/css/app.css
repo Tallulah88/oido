@@ -359,6 +359,9 @@ button.link:focus-visible { outline: 3px solid currentColor; outline-offset: 2px
 .import-score { overflow: auto; }
 .import-score svg { min-width: 29rem; }
 .import-original-notes { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; font-size: .88rem; }
+.import-dynamic { align-items: end; padding-bottom: .4rem; }
+#score-import .import-dynamic label { margin: 0; }
+.import-dynamic input { width: 5rem; }
 @media (max-width: 680px) {
   .import-grid, .import-fields { grid-template-columns: minmax(0, 1fr); }
 }

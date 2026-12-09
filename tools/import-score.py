@@ -228,7 +228,7 @@ def convert(root, args, report):
     meter, key, divisions = None, None, 1
     clefs = {}
     pick = F(0)
-    marks, tempi = {}, {}
+    marks, tempi, dynamics, dynamic_conflicts = {}, {}, {}, set()
     max_voices = defaultdict(int)
     changes = []
     ties = {}
@@ -323,15 +323,33 @@ def convert(root, args, report):
                             tempi[i, offset] = rounded
                             if F(bpm) != rounded:
                                 warn('Tempo redondeado a una negra por minuto entera.', el)
+                    imported_dynamic = False
                     for direction in el.findall('direction-type/*'):
                         word = (direction.text or '').strip().lower().rstrip('.')
+                        if direction.tag == 'dynamics' and len(direction) == 1 and direction[0].tag in (
+                                'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff'):
+                            staff = el.findtext('staff')
+                            if staff in (None, '1', '2') and el.find('voice') is None:
+                                hand = {'1': 'right', '2': 'left'}.get(staff)
+                                k = (i, offset, hand)
+                                kind = direction[0].tag
+                                if k in dynamic_conflicts or (k in dynamics and dynamics[k][0] != kind):
+                                    if k in dynamics:
+                                        _, previous = dynamics.pop(k)
+                                        warn('Dinámicas contradictorias en el mismo punto; coteja la marca original.', previous)
+                                    dynamic_conflicts.add(k)
+                                    warn('Dinámicas contradictorias en el mismo punto; coteja la marca original.', direction)
+                                else:
+                                    dynamics[k] = (kind, direction)
+                                    imported_dynamic = True
+                                continue
                         if direction.tag == 'words' and word in TEMPO and not offset and i not in marks:
                             marks[i] = TEMPO[word]
                         elif direction.tag != 'metronome' or bpm is None:
                             content = ', '.join(x.tag for x in direction) if direction.tag in ('dynamics', 'articulations') else word
                             detail = f' ({content[:80]})' if content else ''
                             warn(f'Indicación no trasladada a Oído: {direction.tag}{detail}.', direction)
-                    if sound is not None and set(sound.attrib) - {'tempo'}:
+                    if sound is not None and set(sound.attrib) - ({'tempo', 'dynamics'} if imported_dynamic else {'tempo'}):
                         warn('Control de reproducción MusicXML no trasladado.', sound)
                 elif el.tag == 'note':
                     staff = int(el.findtext('staff', '1'))
@@ -472,6 +490,9 @@ def convert(root, args, report):
                 corrected = repair['voices']
                 warn('Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
             number = i + (0 if pick else 1)
+            for dynamic_key in [k for k in dynamics if k[0] == i and not 0 <= k[1] < length]:
+                _, element = dynamics.pop(dynamic_key)
+                warn('Dinámica reconocida fuera de la duración del compás; coteja su posición.', element)
             report['measures'][-1]['oido'] = number
             if not i:
                 song.update(time=meter, key=key, pickup=float(pick))
@@ -526,6 +547,12 @@ def convert(root, args, report):
                                 for (i, t), bpm in sorted(tempi.items())]
     if marks:
         song['tempoDirections'] = [{'bar': i + first, 'kind': kind} for i, kind in sorted(marks.items())]
+    if dynamics:
+        song['dynamics'] = [
+            {'bar': i + first, 'beat': float(offset + (F(song['time'][0] * 4, song['time'][1]) - pick if not i and pick else 0) + 1),
+             'kind': kind, **({'hand': hand} if hand else {})}
+            for (i, offset, hand), (kind, _) in dynamics.items()
+        ]
     song['notes'] = 'Importación local. Comprueba las notas y los compases con la partitura original antes de practicar.'
     return song
 

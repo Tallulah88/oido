@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows } from './score.js';
+import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows, dynamicAt } from './score.js';
 import { noteName } from './theory.js';
 import { TEMPO_RANGE } from './performance.js';
 
@@ -155,10 +155,12 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   const slice = (arr) => arr?.slice(from, to + 1);
   const tempoDirections = compiled.tempoDirections?.filter(inRange).map((m) => ({ ...m, bar: m.bar - from }));
   const preceding = compiled.tempoDirections?.findLast((m) => m.bar < from);
+  const dynamics = compiled.dynamics?.filter(inRange).map((m) => ({ ...m, bar: m.bar - from, beat: m.beat - base }));
+  const initialDynamics = Object.fromEntries(['left', 'right'].map((hand) => [hand, dynamicAt(compiled, hand, base - 1e-6)]));
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
-  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, uncertainTempoAtStart,
+  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, initialDynamics, uncertainTempoAtStart,
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from], time: barTime(compiled, from), timeBars: slice(compiled.timeBars),
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),

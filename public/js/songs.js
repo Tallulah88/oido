@@ -115,6 +115,7 @@ export function songPiece(song) {
     ...(song.tempoDirections?.length ? { tempoDirections: song.tempoDirections.map((m) => ({ ...m, bar: m.bar - first })) } : {}),
     ...(song.expression?.length ? { expression: song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first })) } : {}),
     ...(song.tempoChanges?.length ? { tempoChanges: song.tempoChanges.map((m) => ({ bar: m.bar - first, inBar: (m.beat ?? 1) - 1, bpm: m.bpm })) } : {}),
+    ...(song.dynamics?.length ? { dynamics: song.dynamics.map((m) => ({ bar: m.bar - first, inBar: m.beat - 1, kind: m.kind, hand: m.hand })) } : {}),
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
 export const songHands = (song) => ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
@@ -164,6 +165,18 @@ export function validateSong(raw) {
         throw new Error('Cada cambio de tempo necesita «bar», «bpm» entero entre 30 y 260 y, opcionalmente, «beat»');
       }
       return { bar: m.bar, beat: m.beat ?? 1, bpm: m.bpm };
+    });
+  }
+  if (raw.dynamics !== undefined) {
+    if (!Array.isArray(raw.dynamics) || raw.dynamics.length > 300) throw new Error('Se admiten hasta 300 dinámicas.');
+    const seen = new Set();
+    song.dynamics = raw.dynamics.map((m) => {
+      if (!m || !Number.isInteger(m.bar) || !Number.isFinite(m.beat ?? 1) || typeof m.kind !== 'string' ||
+          (m.hand !== undefined && !['left', 'right'].includes(m.hand))) throw new Error('Dinámica no válida.');
+      const key = `${m.bar}:${m.beat ?? 1}:${m.hand ?? ''}`;
+      if (seen.has(key)) throw new Error(`Hay dos dinámicas para la misma mano y posición en el compás ${m.bar}.`);
+      seen.add(key);
+      return { bar: m.bar, beat: m.beat ?? 1, kind: m.kind, ...(m.hand && { hand: m.hand }) };
     });
   }
   const compiled = compilePiece(songPiece(song)); // throws with the bar that does not add up

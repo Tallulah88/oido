@@ -1,4 +1,4 @@
-import { compilePiece, pieceSVG, KEYS, keyName } from './score.js';
+import { compilePiece, pieceSVG, KEYS, keyName, DYNAMICS } from './score.js';
 import { pieceQuestionScript, barExtract } from './piece-session.js';
 import { songPiece, validateSong } from './songs.js';
 
@@ -197,8 +197,14 @@ export function bindScoreImport({ sound, installed }) {
           <div class="import-fields">${voiceFields.filter(([key]) => draft[key]).map(([key, label]) =>
             `<label>${label}<textarea data-voice="${key}" rows="2"></textarea></label>`).join('')}</div>
           <button type="button" data-review-update>Comprobar cambios</button>
-          <button type="button" data-review-save>Guardar borrador</button>
         </details>
+        <details>
+          <summary>Corregir dinámicas</summary>
+          <p class="small muted">Las marcas afectan al volumen del modelo, no a la puntuación. La posición se cuenta en negras desde 1; en una anacrusa, usa su posición dentro del compás completo.</p>
+          <div data-dynamic-list></div>
+          <button type="button" data-dynamic-add>Añadir dinámica</button>
+        </details>
+        <button type="button" data-review-save>Guardar borrador</button>
         <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
         <button type="submit" class="primary">Añadir a la biblioteca</button>
       </form>` : `${repair ? `<form data-review-repair>
@@ -311,6 +317,28 @@ export function bindScoreImport({ sound, installed }) {
     const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
     const bar = q('[data-review-bar]');
     let current = 0;
+    const dynamicList = q('[data-dynamic-list]');
+    function addDynamic(mark) {
+      const row = document.createElement('div');
+      row.className = 'import-actions import-dynamic';
+      row.innerHTML = `<label>Compás <input data-dynamic-bar type="number" min="${firstBar}" max="${firstBar + count - 1}" value="${escape(mark.bar)}"></label>
+        <label>Posición <input data-dynamic-beat type="number" min="1" step="any" value="${escape(mark.beat)}"></label>
+        <label>Dinámica <select data-dynamic-kind>${Object.keys(DYNAMICS).map((kind) => `<option>${kind}</option>`).join('')}</select></label>
+        <label>Aplicar a <select data-dynamic-hand><option value="">Ambas manos</option><option value="right">Derecha</option><option value="left">Izquierda</option></select></label>
+        <button type="button">Quitar</button>`;
+      row.querySelector('[data-dynamic-kind]').value = mark.kind;
+      row.querySelector('[data-dynamic-hand]').value = mark.hand ?? '';
+      row.querySelector('button').onclick = () => { row.remove(); form.elements.approved.checked = false; q('[data-dynamic-add]').focus(); };
+      dynamicList.append(row);
+      return row;
+    }
+    for (const mark of draft.dynamics ?? []) addDynamic(mark);
+    q('[data-dynamic-add]').onclick = act(() => {
+      if (dynamicList.children.length >= 300) throw new Error('Se admiten hasta 300 dinámicas.');
+      const beat = !current && draft.pickup ? 1 + draft.time[0] * 4 / draft.time[1] - draft.pickup : 1;
+      form.elements.approved.checked = false;
+      addDynamic({ bar: current + firstBar, beat, kind: 'mf' }).querySelector('input').focus();
+    });
     const readBar = () => {
       for (const f of fields) {
         if (f.value.includes('|')) throw new Error('Edita solo el compás seleccionado, sin barras verticales.');
@@ -322,7 +350,13 @@ export function bindScoreImport({ sound, installed }) {
     const changes = () => {
       readBar();
       const { approved, ...values } = Object.fromEntries(new FormData(form));
-      return { ...values, bpm: Number(values.bpm), ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
+      const dynamics = [...dynamicList.children].map((row) => {
+        const field = (name) => row.querySelector(`[data-dynamic-${name}]`).value;
+        return { bar: field('bar') === '' ? null : Number(field('bar')), beat: field('beat') === '' ? 0 : Number(field('beat')),
+          kind: field('kind'), ...(field('hand') && { hand: field('hand') }) };
+      });
+      return { ...values, bpm: Number(values.bpm), dynamics,
+        ...Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, bars.join(' | ')])) };
     };
     function updateScore() {
       showOriginal(current);

@@ -38,6 +38,15 @@ export function parsePitch(text) {
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
 const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent))?$/;
 const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
+export const DYNAMICS = { ppp: .38, pp: .49, p: .62, mp: .8, mf: 1, f: 1.17, ff: 1.31, fff: 1.39 };
+export function dynamicAt(c, hand, beat) {
+  let level = c.initialDynamics?.[hand] ?? 1;
+  for (const mark of c.dynamics ?? []) {
+    if (mark.beat > beat + EPS) break;
+    if (!mark.hand || mark.hand === hand) level = DYNAMICS[mark.kind];
+  }
+  return level;
+}
 const ORNAMENTS = { m: [0xe56d, 'Mordente inferior'], p: [0xe56c, 'Mordente superior'], g: [0xe562, 'Apoyatura'] };
 export function parseToken(token) {
   const m = TOKEN.exec(token);
@@ -228,8 +237,17 @@ export function compilePiece(piece) {
     }
     return { ...m, beat: Math.max(0, barStarts[m.bar] + m.inBar) };
   }));
+  const dynamics = (piece.dynamics ?? []).map((m) => {
+    const first = pickup && m.bar === 0 ? shift : 0;
+    if (!Number.isInteger(m.bar) || m.bar < 0 || m.bar >= bars || !Number.isFinite(m.inBar) ||
+        m.inBar < first - EPS || m.inBar >= barLens[m.bar] - EPS || !Object.hasOwn(DYNAMICS, m.kind) ||
+        (m.hand != null && !['left', 'right'].includes(m.hand))) {
+      throw new Error(`Dinámica no válida en el compás ${m.bar + (pickup ? 0 : 1)}`);
+    }
+    return { ...m, beat: Math.max(0, barStarts[m.bar] + m.inBar) };
+  }).sort((a, b) => a.beat - b.beat || Number(!!a.hand) - Number(!!b.hand));
   return { ...piece, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
-    barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo };
+    barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics };
 }
 
 export function indexAttacks(staves, holds) {
@@ -331,12 +349,13 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
     const ordered = rolled && e.arpeggio === 'down' ? [...notes].reverse() : notes;
     const t = at(e.beat), step = rolled
       ? Math.min(0.025, beat * 0.20 / Math.max(1, ordered.length - 1), (at(e.beat + e.dur) - t) * 0.45 / Math.max(1, ordered.length - 1)) : 0;
+    const level = velocity * dynamicAt(compiled, st.hand ?? (st.clef === 'bass' ? 'left' : 'right'), e.beat);
     for (const [i, n] of ordered.entries()) {
       let delay = i * step;
       const length = !n.tieOut && !e.fermata && !e.ornament && !rolled
         ? (e.articulation === 'staccato' ? 0.55 : e.articulation === 'tenuto' ? 0.99 : 0.92) : 0.92;
       const duration = (at(e.beat + durFor(n)) - t) * length;
-      const noteEvent = (midi, start, end) => ({ t: t + start, notes: [midi], dur: end - start, vel: e.articulation === 'accent' ? Math.min(1, velocity * 1.17) : velocity,
+      const noteEvent = (midi, start, end) => ({ t: t + start, notes: [midi], dur: end - start, vel: Math.min(1, level * (e.articulation === 'accent' ? 1.17 : 1)),
         ...(trackScore ? { attack: e.perf } : {}) });
       if (trackScore && e.ornament) {
         const { kind, note } = e.ornament;
@@ -577,7 +596,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const guide = labels === 'guide';
   const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two, guide ? sys : null);
   const nDraw = lists.length, grand = nDraw === 2;
-  const staffGap = labels ? 92 : 76;
+  const staffGap = (labels ? 92 : 76) + (c.dynamics?.length ? 16 : 0);
   const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0)
     + (c.expression?.length ? 24 : 0) + (c.tempoDirections?.length ? 24 : 0);
   const sysH = (rhythm ? 140 : grand ? 64 + staffGap + 64 + 100 : 64 + 108) + chordSpace;
@@ -919,10 +938,16 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
     if (k === 0) topY = Math.min(topY, y - 16);
     out += `<text class="tempo-direction" data-direction-bar="${barNo(c, m.bar)}" x="${b.x + b.lead + 8}" y="${y.toFixed(1)}" font-size="16" font-style="italic">${TEMPO_DIRECTIONS[m.kind]}</text>`;
   }
+  for (const mark of c.dynamics ?? []) {
+    const d = mark.hand ? drawn.findIndex((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === mark.hand) : 0;
+    if (d < 0) continue;
+    const k = bars[mark.bar].system, y = staffTop(k, d) + (labels ? 107 : 94);
+    out += `<text class="dynamic-mark" data-dynamic="${mark.kind}" x="${xAt(mark.bar, mark.inBar).toFixed(1)}" y="${y.toFixed(1)}" font-size="20" font-weight="700" font-style="italic">${mark.kind}</text>`;
+  }
   const lift = topY < 0 ? Math.ceil(-topY) : 0;
   const height = Math.ceil(bottomY) + lift;
   const directions = (c.tempoDirections ?? []).map((m) => `${TEMPO_DIRECTIONS[m.kind]}, compás ${barNo(c, m.bar)}`);
-  const description = [describePiece(c, title), ...directions,
+  const description = [describePiece(c, title), ...directions, ...(c.dynamics ?? []).map((m) => `${m.kind}, compás ${barNo(c, m.bar)}`),
     ...(c.perf.at(-1)?.freeEnding ? ['Compás final: acorde de disposición libre'] : [])].join('. ');
   return `<svg class="score piece" role="img" aria-label="${escape(description)}" viewBox="0 ${-lift} ${width} ${height}"><title>${escape(description)}</title>${out}</svg>`;
 }
