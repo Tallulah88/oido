@@ -382,7 +382,8 @@ def test_duration_repair(page, data):
 
 def test_overlap_repair(page, screenshots=None):
     chord = note('E4', 8, 'half').replace('<note>', '<note><chord/>')
-    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 4, "quarter")}'
+    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
+           f'<sound dacapo="yes"/></measure><measure number="2">{note("C4", 4, "quarter")}'
            f'<backup><duration>4</duration></backup>{note("D4", 8, "half")}{chord}</measure></part></score-partwise>')
     page.get_by_role('button', name='Volver al lote').click()
     page.locator('[data-import-files]').set_input_files(
@@ -393,6 +394,14 @@ def test_overlap_repair(page, screenshots=None):
     page.get_by_role('button', name='Convertir lote').click()
     row = page.locator('[data-import-jobs] li').filter(has_text='Control de voces solapadas')
     row.get_by_role('button', name='Ver error').click()
+    status = page.locator('[data-review-issue-status]')
+    expect(status).to_contain_text('Bloqueo · Compás 2')
+    page.get_by_role('button', name='Posponer esta').click()
+    expect(status).to_contain_text('Aviso · Compás 1')
+    expect(page.locator('[data-review-partial]')).to_have_value('0')
+    page.get_by_role('button', name='Recuperar pospuestas').click()
+    page.get_by_role('button', name='Siguiente incidencia').click()
+    expect(page.locator('[data-review-partial]')).to_have_value('1')
     fragment = page.locator('.import-fragment')
     fragment.locator('[data-fragment-note="2"]').click()
     restore = page.get_by_role('button', name='Recuperar el acorde en esta voz')
@@ -413,7 +422,7 @@ def test_overlap_repair(page, screenshots=None):
     expect(page.locator('[data-repair-draft-status]')).to_have_text('Borrador guardado. Aún no está aplicado.')
     page.get_by_role('button', name='Volver al lote').click()
     row.get_by_role('button', name='Ver error').click()
-    page.get_by_role('button', name='Corregir compás 1', exact=True).click()
+    page.get_by_role('button', name='Corregir compás 2', exact=True).click()
     expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
     page.locator('[data-repair-confirm]').check()
     page.get_by_role('button', name='Guardar corrección del compás').click()
@@ -421,6 +430,7 @@ def test_overlap_repair(page, screenshots=None):
     page.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click()
     expect(page.locator('[data-review-score] [data-notes="62 64"]')).to_have_count(1)
+    expect(page.locator('[data-review-issue-status]')).to_contain_text('Aviso · Compás 1')
     print('Overlap correction: 2 actions to recover the written chord, then confirmation and revalidation')
 
 

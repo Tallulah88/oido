@@ -275,6 +275,26 @@ export function bindScoreImport({ sound, midi, installed }) {
     const count = draft ? validateSong(draft).bars : 0;
     const firstBar = draft?.pickup ? 0 : 1;
     const barOptions = Array.from({ length: count }, (_, n) => `<option value="${n}">${firstBar + n}</option>`).join('');
+    const measures = report.measures ?? [];
+    const positionOf = (index) => {
+      const measure = measures[index];
+      if (!measure || (draft && !Number.isInteger(measure.oido))) return null;
+      const position = draft ? measure.oido - firstBar : index;
+      return Number.isInteger(position) && position >= 0 && position < (draft ? count : measures.length) ? position : null;
+    };
+    const notesToReview = draft ? [] : (report.issues ?? []);
+    const block = !draft && (repair || !notesToReview.some(({ index }) => index === report.blocked_measure))
+      && (report.error || job.error) ? [{ index: report.blocked_measure, message: report.error || job.error, kind: 'Bloqueo' }] : [];
+    const navigableIssues = [...block, ...notesToReview.map((issue) => ({ ...issue, kind: 'Nota' })),
+      ...(report.warnings ?? []).map((issue) => ({ ...issue, kind: 'Aviso' }))]
+      .filter(({ index }) => positionOf(index) !== null);
+    const seen = new Set();
+    const reviewIssues = navigableIssues.filter(({ index, event, message }) => {
+      const key = JSON.stringify([index, event, message]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const exportsList = (exports) => exports?.length > 1 ? `<ul>${exports.map((item) =>
       `<li>${escape(item.file)} · ${item.pages?.length ? `páginas ${item.pages.map(escape).join(', ')}` : 'páginas sin confirmar'}</li>`
     ).join('')}</ul>` : '';
@@ -305,6 +325,10 @@ export function bindScoreImport({ sound, midi, installed }) {
           ${s.musicxml && s.valid ? ' Borrador válido, falta cotejo.' : s.musicxml ? ' Lectura parcial, no instalable.' : ''}
           ${Number.isFinite(s.elapsed_seconds) ? ` ${escape(s.elapsed_seconds)} s.` : ''}${exportsList(s.exports)}</li>`).join('')}</ul></details>` : exportsList(report.strategies?.[0]?.exports)}
       ${report.warnings?.length ? `<details><summary>${report.warnings.length} avisos de reconocimiento o compatibilidad</summary><ul>${warningList(report.warnings)}</ul></details>` : ''}
+      ${reviewIssues.length ? `<div class="import-actions" role="group" aria-label="Navegación de incidencias">
+        <button type="button" data-review-prev-issue>Anterior</button><button type="button" data-review-next-issue>Siguiente incidencia</button>
+        <button type="button" data-review-defer-issue>Posponer esta</button><button type="button" data-review-restore-issues hidden>Recuperar pospuestas</button>
+        <p class="small" data-review-issue-status aria-live="polite"></p></div>` : ''}
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${referencePdf ? `<p class="small muted">${escape(referencePdf.name)} · PDF adjunto para cotejar</p>` : ''}${pages.length ?
           `<div class="import-actions"><label>Página del PDF <select data-review-page>${pages.map((n) => `<option>${n}</option>`).join('')}</select></label>
@@ -328,9 +352,6 @@ export function bindScoreImport({ sound, midi, installed }) {
           ${report.measures?.length ? `<label>Compás reconocido <select data-review-partial>${report.measures.map((m, i) =>
             `<option value="${i}">${m.oido ?? i + 1}${m.page ? ` · página ${escape(m.page)}, compás ${escape(m.source)} del archivo` : ''}${i === report.blocked_measure ? ' · error' :
               i > report.blocked_measure ? ' · no validado' : ''}</option>`).join('')}</select></label>` : ''}
-          ${report.issues?.length ? `<div class="import-actions"><label>Incidencia <select data-review-locate><option value="">Selecciona una nota marcada</option>${report.issues.map((issue, i) =>
-            `<option value="${i}">Compás ${issue.index + 1} · ${escape(issue.message)}</option>`).join('')}</select></label>
-            ${report.issues.length > 1 ? '<button type="button" data-review-next-issue>Siguiente incidencia</button>' : ''}</div>` : ''}
           <div class="import-actions"><button type="button" data-review-draft-play>Escuchar compás reconocido</button>
             <button type="button" data-review-draft-stop>Detener</button></div>
           <div data-review-fragment></div><div data-review-note-editor></div><div data-review-bar-actions></div>
@@ -650,6 +671,64 @@ export function bindScoreImport({ sound, midi, installed }) {
         original.onchange();
       }
     }
+    let syncIssueNavigation = () => {};
+    function setupIssueNavigation(jump, selectedPosition) {
+      if (!reviewIssues.length) return;
+      const previous = q('[data-review-prev-issue]'), next = q('[data-review-next-issue]');
+      const defer = q('[data-review-defer-issue]'), restore = q('[data-review-restore-issues]');
+      const status = q('[data-review-issue-status]');
+      const deferred = new Set();
+      let currentIssue = reviewIssues.findIndex(({ index }) => positionOf(index) === selectedPosition);
+      const active = () => reviewIssues.map((_, i) => i).filter((i) => !deferred.has(i));
+      function update() {
+        const pending = active(), issue = reviewIssues[currentIssue];
+        previous.disabled = next.disabled = pending.length === 0;
+        defer.disabled = !issue;
+        restore.hidden = !deferred.size;
+        if (!issue) {
+          status.textContent = pending.length ? `${pending.length} incidencias localizables. Pulsa Siguiente incidencia para empezar.`
+            : 'Todas las incidencias están pospuestas. Los avisos y validaciones siguen vigentes.';
+          return;
+        }
+        const measure = measures[issue.index], page = measure.page ? ` · página ${measure.page}` : '';
+        status.textContent = `${pending.indexOf(currentIssue) + 1} de ${pending.length} · ${issue.kind} · Compás ${measure.oido ?? issue.index + 1}${page}: ${issue.message}`;
+      }
+      function showIssue(i) {
+        jump(reviewIssues[i]);
+        currentIssue = i;
+        update();
+      }
+      function move(direction) {
+        const pending = active(), at = pending.indexOf(currentIssue);
+        if (!pending.length) return;
+        const i = at < 0 ? (direction > 0 ? 0 : pending.length - 1) : (at + direction + pending.length) % pending.length;
+        showIssue(pending[i]);
+      }
+      previous.onclick = act(() => move(-1));
+      next.onclick = act(() => move(1));
+      defer.onclick = act(() => {
+        if (currentIssue < 0) return;
+        const postponed = currentIssue;
+        deferred.add(postponed);
+        currentIssue = -1;
+        update();
+        const pending = active(), after = pending.find((i) => i > postponed) ?? pending[0];
+        if (after !== undefined) showIssue(after);
+        else restore.focus();
+      });
+      restore.onclick = () => {
+        deferred.clear();
+        update();
+        next.focus();
+      };
+      syncIssueNavigation = (position) => {
+        if (currentIssue >= 0 && positionOf(reviewIssues[currentIssue].index) !== position) {
+          currentIssue = -1;
+          update();
+        }
+      };
+      update();
+    }
     for (const button of pane.querySelectorAll('[data-review-issue]')) {
       const destination = draft ? q('[data-review-bar]') : q('[data-review-partial]');
       const index = Number(button.dataset.reviewIssue);
@@ -825,6 +904,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         selected.onchange = () => {
           stopAudio();
           const index = Number(selected.value);
+          syncIssueNavigation(index);
           followPage(report.measures[index]);
           showOriginal(index);
           showFragment(index);
@@ -834,22 +914,11 @@ export function bindScoreImport({ sound, midi, installed }) {
         };
         selected.onchange();
       } else play.disabled = true;
-      const locate = q('[data-review-locate]');
-      if (locate) {
-        locate.value = String(issues.findIndex((issue) => issue.index === Number(selected.value)));
-        locate.onchange = () => {
-          if (locate.value === '') return;
-          const issue = issues[Number(locate.value)];
-          selected.value = issue.index;
-          selected.onchange();
-          editNote(issue.index, issue.event);
-        };
-        const nextIssue = q('[data-review-next-issue]');
-        if (nextIssue) nextIssue.onclick = () => {
-          locate.value = String((locate.selectedIndex % issues.length));
-          locate.onchange();
-        };
-      }
+      if (selected) setupIssueNavigation(({ index, event }) => {
+        selected.value = index;
+        selected.onchange();
+        if (Number.isInteger(event)) selectFigure(index, event);
+      }, Number(selected.value));
       const meter = q('[data-review-retry]').elements.meter;
       meter.value = Number.isInteger(job.options.meter) ? `${job.options.meter}/4` : job.options.meter ?? '';
       q('[data-review-retry]').elements.key.value = job.options.key ?? '';
@@ -1206,6 +1275,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         readBar();
         current += figure.bar;
         bar.value = current;
+        syncIssueNavigation(current);
         showBar();
         editor.reset();
         updateScore();
@@ -1220,6 +1290,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       try { readBar(); } catch (error) { bar.value = current; throw error; }
       stopAudio();
       current = Number(bar.value);
+      syncIssueNavigation(current);
       locateSourceNote(current);
       showBar();
       editor.reset();
@@ -1273,6 +1344,17 @@ export function bindScoreImport({ sound, midi, installed }) {
       editableFragment = null;
       message('Figuras en curso recuperadas. La partitura muestra la última versión válida hasta que termines de corregirlas.');
     } else updateScore();
+    setupIssueNavigation(({ index }) => {
+      readBar();
+      stopAudio();
+      current = positionOf(index);
+      bar.value = current;
+      locateSourceNote(current);
+      showBar();
+      editor.reset();
+      message('');
+      updateScore();
+    }, current);
   }
 
   document.addEventListener('click', act(async (event) => {
