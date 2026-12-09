@@ -404,7 +404,7 @@ function songSetup(es) {
   const errors = songLibrary.errors.length ? `<details class="small song-errors"><summary>⚠ ${songLibrary.errors.length} ${songLibrary.errors.length === 1 ? 'archivo' : 'archivos'} de la biblioteca con errores</summary><ul>${songLibrary.errors.map((e) => `<li><b>${escapeHtml(e.file)}</b> ${escapeHtml(e.error)}</li>`).join('')}</ul></details>` : '';
   const credit = [song.composer, song.arranger && `arr. ${song.arranger}`, song.source].filter(Boolean).join(' · ');
   const modeHelp = s.songMode === 'study' ? (s.songGuide
-    ? 'Sin reloj. La partitura nombra las notas del siguiente ataque y el piano marca sus teclas.'
+    ? 'Sin reloj. La partitura muestra todos los nombres y el piano marca las teclas del siguiente ataque.'
     : 'Sin reloj. Mantén juntas las teclas de cada acorde para avanzar; los arpegios se pueden tocar nota a nota.')
     : compiled.expression?.length || compiled.holds?.length ? (click || accomp
       ? 'Con una guía sonora, la corrección y el cursor siguen su pulso, también en los calderones. Desactiva las guías para frasear sin seguir ese reloj.'
@@ -529,6 +529,7 @@ const trainer = {
   },
 
   clearTake() {
+    this.stopDemonstration();
     clearTimeout(this.rhythmTimer); this.rhythmTimer = null;
     clearTimeout(this.silenceTimer); this.silenceTimer = null;
     if (this.q) { this.q.responseTimes = []; this.q.takeDeadline = null; }
@@ -710,14 +711,18 @@ const trainer = {
   },
 
   /** Play events and resolve when they finish (or if the question was superseded). */
-  async play(events, tok = this.token, endAt = 0, targetAt = null) {
+  async play(events, tok = this.token, endAt = 0, targetAt = null, onScheduled) {
     if (tok !== this.token || !this.active) return false;
     if (!events.length) return true;
     const engine = sound.current;
-    const { endsIn, targetLead = 0, cancelled } = await sound.play(events);
+    const { endsIn, startAt, targetLead = 0, cancelled } = await sound.play(events);
     if (cancelled || tok !== this.token) return false;
+    const latency = engine.outputLatency ?? 0, start = performance.now() + (targetLead + latency) * 1000;
+    onScheduled?.(startAt !== undefined && engine.ctx
+      ? () => engine.ctx.currentTime - startAt - latency
+      : () => (performance.now() - start) / 1000);
     const wait = targetAt === null ? Math.max(endsIn, endAt + targetLead) : targetAt + targetLead;
-    await sleep((wait + (engine.outputLatency ?? 0)) * 1000);
+    await sleep((wait + latency) * 1000);
     return tok === this.token && this.active;
   },
   playbackFailed(tok, error, phase = this.resumePhase) {
@@ -1075,8 +1080,9 @@ const trainer = {
   // ───────────── Pieces: multi-bar reading, rhythm phrases and the musical-application path ─────────────
 
   endPiece() {
+    this.stopDemonstration();
     clearTimeout(this.silenceTimer); this.silenceTimer = null; clearInterval(this.followTimer);
-    if (this.take?.guide && (kb.low !== 36 || kb.high !== 96)) kb.setRange(36, 96);
+    if (this.take?.song && (kb.low !== 36 || kb.high !== 96)) kb.setRange(36, 96);
     this.take = null; this.reportNext = null;
     $('#p-report').classList.add('hidden'); $('#p-report').innerHTML = '';
     $('#p-choices').classList.add('hidden'); $('#p-choices').innerHTML = '';
@@ -1109,15 +1115,25 @@ const trainer = {
     const hidden = !!t?.hideScore && !t.done, box = $('#p-score');
     box.classList.toggle('hidden', hidden); box.classList.add('piece');
     box.classList.toggle('song', !!q.song);
-    const width = t?.guide ? Math.max(440, Math.min(920, box.clientWidth || 920)) : 920;
-    box.innerHTML = hidden ? '' : pieceSVG(t?.compiled ?? q.compiled, { width, maxBars: width < 700 ? 2 : 4,
-      labels: t?.guide ? 'cursor' : !!t?.labels, trackBars: !!t?.timing?.followClock && !t.done,
-      sys: S().notation, statuses: t?.statuses ?? {}, barMarks: t?.barMarks ?? {} });
+    box.innerHTML = hidden ? '' : this.scoreMarkup(t?.compiled ?? q.compiled, t, {
+      trackBars: !!t?.timing?.followClock && !t.done, statuses: t?.statuses, barMarks: t?.barMarks,
+    });
     if (q.song && t && !hidden) {
       t.eventNodes = Array.from({ length: t.compiled.perf.length }, () => []);
       for (const el of box.querySelectorAll('[data-ev]')) t.eventNodes[Number(el.dataset.ev)].push(el);
       this.scrollToBar(t.done ? Number(Object.keys(t.barMarks)[0] ?? 0) : t.compiled.perf[t.follower?.i ?? 0]?.bar ?? 0, true);
     }
+  },
+
+  scoreMarkup(compiled, take, options) {
+    const width = take?.guide ? Math.max(440, Math.min(920, $('#p-score').clientWidth || 920)) : 920;
+    return pieceSVG(compiled, { width, maxBars: width < 700 ? 2 : 4,
+      labels: take?.guide ? 'guide' : !!take?.labels, sys: S().notation, ...options });
+  },
+
+  fitSongKeyboard(notes) {
+    const low = Math.min(36, ...notes), high = Math.max(96, ...notes);
+    if (kb.low > low || kb.high < high) kb.setRange(Math.min(kb.low, low), Math.max(kb.high, high));
   },
 
   markAttack(t, i, status) {
@@ -1169,11 +1185,7 @@ const trainer = {
     $('#p-context').textContent = take.context ?? q.context;
     this.resumePhase = 'answering';
     this.renderPiece(); this.setControlLabels(); kb.clearMarks(); this.setFeedback('');
-    if (take.guide) {
-      const notes = take.compiled.perf.flatMap((e) => e.notes);
-      const low = Math.min(36, ...notes), high = Math.max(96, ...notes);
-      if (kb.low > low || kb.high < high) kb.setRange(low, high);
-    }
+    if (take.guide) this.fitSongKeyboard(take.compiled.perf.flatMap((e) => e.notes));
     this.phase = 'playing';
     const script = pieceQuestionScript(take, { subdivide: !!take.subdivide });
     if (script.events.length) {
@@ -1393,6 +1405,61 @@ const trainer = {
       prompt: main.mode === 'study' ? 'Mira el compás entero antes de tocar' : 'Cuenta la subdivisión en voz alta y toca el compás' }));
   },
 
+  stopDemonstration() {
+    const demo = this.demonstration;
+    if (!demo) return;
+    this.demonstration = null;
+    cancelAnimationFrame(demo.frame);
+    for (const midi of demo.sounding) kb.model(midi, false);
+    if (this.take === demo.take && this.q === demo.question) this.renderPiece();
+  },
+
+  demonstrate(compiled, script, elapsed, take, tok) {
+    const box = $('#p-score'), { notes, barTimes } = script;
+    kb.clearMarks();
+    this.fitSongKeyboard(notes.flatMap((e) => e.notes));
+    box.innerHTML = this.scoreMarkup(compiled, take, { trackBars: true });
+    box.scrollTop = 0;
+    const bars = [...box.querySelectorAll('[data-score-bar]')];
+    const attacks = Array.from({ length: compiled.perf.length }, () => []);
+    for (const node of box.querySelectorAll('[data-ev]')) attacks[+node.dataset.ev].push(node);
+    const demo = this.demonstration = { take: this.take, question: this.q, sounding: new Set(), frame: 0 };
+    const active = new Set();
+    let bar = -1, attack = -1, shown = -1, next = 0;
+    const tick = () => {
+      if (this.demonstration !== demo || this.token !== tok || this.phase !== 'playing') return;
+      const t = elapsed();
+      const previousBar = bar;
+      while (bar + 1 < barTimes.length && barTimes[bar + 1] <= t) bar++;
+      while (next < notes.length && notes[next].t <= t) {
+        const event = notes[next++];
+        if (event.attack !== undefined) attack = Math.max(attack, event.attack);
+        active.add(event);
+      }
+      const sounding = new Set();
+      for (const event of active) {
+        if (event.t + event.dur <= t) active.delete(event);
+        else for (const midi of event.notes) sounding.add(midi);
+      }
+      for (const midi of demo.sounding) if (!sounding.has(midi)) kb.model(midi, false);
+      for (const midi of sounding) if (!demo.sounding.has(midi)) kb.model(midi, true);
+      demo.sounding = sounding;
+      if (bar !== previousBar) {
+        bars[previousBar]?.classList.remove('bar-current');
+        bars[bar]?.classList.add('bar-current');
+        this.scrollToBar(bar);
+      }
+      const cursor = compiled.perf[attack]?.bar === bar ? attack : -1;
+      if (cursor !== shown) {
+        for (const node of attacks[shown] ?? []) node.classList.remove('ev-cursor');
+        for (const node of attacks[cursor] ?? []) node.classList.add('ev-cursor');
+        shown = cursor;
+      }
+      demo.frame = requestAnimationFrame(tick);
+    };
+    tick();
+  },
+
   /** Hear the written model (count-in + piece). Before the first scored result it marks the piece as assisted. */
   async listenModel() {
     const q = this.q; if (!this.active || !q?.mainSpec || !['answering', 'idle'].includes(this.phase)) return;
@@ -1406,8 +1473,10 @@ const trainer = {
     const songModel = q.song && (src.model ?? q.material.model);
     const script = pieceQuestionScript({ ...src, mode: 'tempo', ...(songModel ? { compiled: songModel, accomp: null } : {}) },
       { model: true, subdivide: !!src.subdivide });
-    try { if (!(await this.play(script.events, tok, script.endAt))) return; }
+    const show = script.demonstration ? (elapsed) => this.demonstrate(songModel, script.demonstration, elapsed, src, tok) : undefined;
+    try { if (!(await this.play(script.events, tok, script.endAt, null, show))) return; }
     catch (e) { this.playbackFailed(tok, e, fromIdle ? 'idle' : 'answering'); return; }
+    finally { if (tok === this.token) this.stopDemonstration(); }
     if (fromIdle) { this.phase = 'idle'; this.setPrompt('Enter o pedal central: siguiente paso'); return; }
     this.runTake(this.retake(src));
   },

@@ -31,8 +31,8 @@
 .score .ev-missed { color: var(--bad); opacity: .55; }
 .score .ev-timing, .score .ev-partial { color: var(--accent); }
 .score .ev-cursor { color: var(--target); }
-.score .guide-label { display: none; }
-.score .ev-cursor .guide-label { display: inline; font-weight: 700; paint-order: stroke; stroke: #f5eedf; stroke-width: 3px; }
+.score .guide-label { paint-order: stroke; stroke: #f5eedf; stroke-width: 3px; }
+.score .ev-cursor .guide-label { font-weight: 700; }
 .score .bar-mark { fill: none; stroke: none; }
 .score .bar-current { fill: color-mix(in srgb, var(--target) 6%, transparent); stroke: var(--target); stroke-width: 1.5; }
 .score .bar-focus { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
@@ -145,6 +145,7 @@ svg.kb { width: 100%; height: 100%; }
 .key:focus-visible { outline: none; }
 .key:focus-visible rect { stroke: var(--target); stroke-width: 3; }
 .key.white.down rect { fill: #ffd9a8; } .key.black.down rect { fill: #a86a2c; }
+.key.model rect { fill: var(--target); }
 .key.ok rect { fill: var(--ok) !important; } .key.bad rect { fill: var(--bad) !important; } .key.target rect { fill: var(--target) !important; }
 .key.ok .lbl, .key.bad .lbl, .key.target .lbl { fill: var(--on-strong); }
 .overlay { position: absolute; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; z-index: 10; backdrop-filter: blur(3px); }

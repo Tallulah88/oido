@@ -298,7 +298,7 @@ export function handPiece(piece, hand) {
   return { ...piece, staves };
 }
 
-export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false } = {}) {
+export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false, trackScore = false } = {}) {
   const beat = 60 / bpm, events = [], shared = new Map(), t0 = heldBeat(compiled, from);
   const at = (b) => (heldBeat(compiled, b) - t0) * beat;
   for (const st of compiled.staves) for (const e of st.events) {
@@ -318,7 +318,8 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
     for (const [i, n] of ordered.entries()) {
       const delay = i * step;
       const duration = (at(e.beat + durFor(n)) - t) * 0.92;
-      const event = { t: t + delay, notes: [n.midi], dur: duration - delay, vel: velocity };
+      const event = { t: t + delay, notes: [n.midi], dur: duration - delay, vel: velocity,
+        ...(trackScore ? { attack: e.perf } : {}) };
       if (!rollArpeggios) { events.push(event); continue; }
       // Two voices can share one physical key at the same beat.
       const key = `${e.beat}:${n.midi}`, prev = shared.get(key);
@@ -392,7 +393,9 @@ function markAccidentals(c, lists) {
   }
 }
 
-function layout(c, width, maxBars, lists, two) {
+const guideNames = (e, sys) => [...e.notes].reverse().map((n) => spelled(n, sys)).join('/');
+
+function layout(c, width, maxBars, lists, two, guideSys) {
   const rhythm = c.staves.every((st) => st.clef === 'rhythm');
   const slotMaps = Array.from({ length: c.bars }, () => new Map());
   const slotOf = (e) => {
@@ -405,6 +408,7 @@ function layout(c, width, maxBars, lists, two) {
     s.dur = Math.min(s.dur, e.dur);
     s.acc = Math.max(s.acc, e.notes.filter((n) => n.show !== null).length);
     if (e.arpeggio) s.arpeggioW = 14;
+    if (guideSys && !e.freeEnding && !e.rest) s.labelW = Math.max(s.labelW ?? 0, 8 + [...guideNames(e, guideSys)].length * 10);
   }
   for (const m of c.tempo?.changes ?? []) {
     const s = slotOf(m);
@@ -449,7 +453,7 @@ function layout(c, width, maxBars, lists, two) {
   const header = (b, first) => (rhythm ? 14 : 52) + keyW(fifthsAt(c, b)) + (first || timeChangeAt(c, b) ? 40 : 6);
   const bars = slotMaps.map((m, b) => {
     const list = [...m.values()].sort((x, y) => x.inBar - y.inBar);
-    for (const s of list) { s.accW = (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0) + (s.arpeggioW ?? 0); s.w = Math.max(s.tempoW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
+    for (const s of list) { s.accW = (s.acc ? 12 + 8 * Math.min(2, s.acc) : 0) + (s.arpeggioW ?? 0); s.w = Math.max(s.tempoW ?? 0, s.labelW ?? 0, slotWidth(s.dur)) + s.accW + s.clefW + s.shiftW; }
     // Room for a key or metre change written inside a system.
     const naturals = keyChangeAt(c, b) && !rhythm ? keySigChange(fifthsAt(c, b - 1), fifthsAt(c, b)).length : 0;
     let pre = (keyChangeAt(c, b) && !rhythm ? (naturals + Math.abs(fifthsAt(c, b))) * 15 + 14 : 0) + (timeChangeAt(c, b) ? 34 : 0);
@@ -536,7 +540,8 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
   const two = lists.map(() => new Set());
   c.staves.forEach((st, si) => { if (st.layer === 2) for (const e of st.events) if (!e.rest) two[drawOf(st, si)].add(e.bar); });
   markAccidentals(c, lists);
-  const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two);
+  const guide = labels === 'guide';
+  const { bars, systems, rhythm, barClef, clefChanges } = layout(c, width, maxBars, lists, two, guide ? sys : null);
   const nDraw = lists.length, grand = nDraw === 2;
   const staffGap = labels ? 92 : 76;
   const chordSpace = (c.chords?.length ? 30 : 0) + (tempoMarks.length ? 24 : 0)
@@ -768,9 +773,10 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
           out += `<path class="tie" d="M${(nx - 26).toFixed(1)} ${ny.toFixed(1)}Q${(nx - 13).toFixed(1)} ${(ny + side * 10).toFixed(1)} ${(nx - 2).toFixed(1)} ${ny.toFixed(1)}Q${(nx - 13).toFixed(1)} ${(ny + side * 7).toFixed(1)} ${(nx - 26).toFixed(1)} ${ny.toFixed(1)}Z" fill="currentColor"/>`;
         }
       }
-      if (labels && e.clef !== 'rhythm' && (labels !== 'cursor' || e.perf !== undefined)) {
+      if (labels && e.clef !== 'rhythm') {
         const ly = t + 64 + (grand && d === 0 ? 40 : 44) + (layer2 ? 15 : 0);
-        out += `<text class="note-label${labels === 'cursor' ? ' guide-label' : ''}" x="${(x + HEAD_W / 2).toFixed(1)}" y="${ly}" text-anchor="middle" font-size="14">${e.notes.filter((n) => !n.tieIn).map((n) => escape(spelled(n, sys))).reverse().join('/')}</text>`;
+        const name = guide ? guideNames(e, sys) : guideNames({ notes: e.notes.filter((n) => !n.tieIn) }, sys);
+        out += `<text class="note-label${guide ? ' guide-label' : ''}" x="${(guide ? x : x + HEAD_W / 2).toFixed(1)}" y="${ly}" text-anchor="${guide ? 'start' : 'middle'}" font-size="14">${escape(name)}</text>`;
       }
       if (labels && e.clef === 'rhythm') out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${t + 74}" text-anchor="middle" font-size="14">${countLabel(e.inBar)}</text>`;
       out += '</g>';

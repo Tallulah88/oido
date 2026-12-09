@@ -80,6 +80,7 @@ export class Keyboard {
 
   down(n) { this.keys.get(n)?.classList.add('down'); }
   up(n) { this.keys.get(n)?.classList.remove('down'); }
+  model(n, sounding) { this.keys.get(n)?.classList.toggle('model', sounding); }
 
   /** cls: 'ok' | 'bad' | 'target' | 'hint' */
   mark(n, cls, label = '') {

@@ -314,7 +314,27 @@ def run(url, headed=False):
             return sorted(page.locator('#kb .key.target').evaluate_all('els => els.map(e => +e.dataset.note)'))
         assert targets() == [41, 44, 48, 61]
         assert page.locator('#p-score .ev-cursor .guide-label:visible').count() == 2
+        assert page.locator('#p-score .score-event:not(.ev-cursor) .guide-label:visible').count() == 2
         assert page.locator('#p-score .arpeggio[data-direction=down]').count() == 1
+        page.keyboard.press('Space')
+        page.wait_for_function('() => oido.trainer.demonstration && !document.querySelector("#kb .key.model")')
+        page.wait_for_selector('#kb .key.model[data-note="61"]')
+        page.wait_for_selector('#p-score [data-score-bar="0"].bar-current')
+        assert page.locator('#p-score .ev-cursor').count() == 2
+        assert not page.locator('#kb .key.model[data-note="88"], #kb .key.model[data-note="84"]').count()
+        page.wait_for_selector('#kb .key.model[data-note="43"]')
+        assert page.locator('#kb .key.model[data-note="61"]').count() == 1, 'the tied key stays lit'
+        wait_phase(page, 'answering')
+        assert page.locator('#kb .key.model').count() == 0
+        assert targets() == [41, 44, 48, 61]
+        page.keyboard.press('Space')
+        page.wait_for_selector('#kb .key.model[data-note="61"]')
+        page.keyboard.press('p')
+        wait_phase(page, 'paused')
+        assert page.locator('#kb .key.model').count() == 0
+        page.keyboard.press('p')
+        wait_phase(page, 'answering')
+        assert targets() == [41, 44, 48, 61]
         press(page, [62])
         assert targets() == [41, 44, 48, 61]
         press(page, [48])

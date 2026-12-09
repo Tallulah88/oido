@@ -112,8 +112,13 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
     return { events: [...lead, ...shifted], endAt: along.length ? end : offset, responseAt, continues: along.length > 0,
       entryAt: offset, scoreEndAt: end };
   }
-  const notes = pieceScript(c, q.bpm, { rollArpeggios: model && q.song }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
-  return { events: [...lead, ...notes, ...shifted], endAt: end, responseAt: end };
+  const trackScore = model && q.song;
+  const notes = pieceScript(c, q.bpm, { rollArpeggios: trackScore, trackScore }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
+  const demonstration = trackScore ? {
+    notes,
+    barTimes: c.barStarts.map((beatAt) => offset + clock(heldBeat(c, Math.max(0, beatAt)) * beat)),
+  } : null;
+  return { events: [...lead, ...notes.map(({ attack, ...event }) => event), ...shifted], endAt: end, responseAt: end, demonstration };
 }
 
 /** One bar (or a few) as a stand-alone exercise, rebased to start at beat 0: the correction loop's material. */

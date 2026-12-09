@@ -440,6 +440,21 @@ test('written arpeggios keep their direction through excerpts and are optional i
   assert.throws(() => validateSong({ ...tiny, rh: 'C4w!down', lh: '' }), /arpegio necesita un acorde/);
 });
 
+test('song demonstration uses the audio timeline, not the unrolled notation or count-in keys', () => {
+  const c = songMaterial(validateSong({ ...tiny, bpm: 120,
+    rh: 'C4h.~ C4q~ | C4w | rw', lh: 'rw | [F3 A3]w!down | rw' }), settings()).compiled;
+  const { events, demonstration: demo } = pieceQuestionScript({ compiled: c, bpm: 120, mode: 'tempo', song: true }, { model: true });
+  assert.deepEqual(demo.barTimes, [2, 4, 6]);
+  assert.deepEqual(demo.notes.map(({ attack, ...note }) => note), events.slice(4));
+  assert.deepEqual(demo.notes.flatMap((e) => e.notes), [60, 57, 53]);
+  assert.equal(demo.notes[1].t, demo.barTimes[1]);
+  assert.ok(demo.notes[2].t > demo.notes[1].t);
+  assert.ok(demo.notes[0].t + demo.notes[0].dur > demo.notes[2].t);
+  const svg = pieceSVG(c, { labels: 'guide' });
+  assert.match(svg, /data-bar="2" data-notes="60"[\s\S]*?class="note-label guide-label"[^>]*>Do<\/text>/);
+  assert.equal((svg.match(/class="note-label guide-label"/g) ?? []).length, 4);
+});
+
 test('free ending displays diamonds but accepts different inversions and doublings, not an unrelated chord', () => {
   const song = validateSong({ ...tiny, bpm: 60, rh: 'C4q D4q E4q F4q | C5w^',
     lh: 'C3w | [C3 E3 G3]w^', freeEnding: true,
