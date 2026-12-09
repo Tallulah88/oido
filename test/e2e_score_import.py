@@ -873,6 +873,97 @@ def run_pitch_workflow(url, pdf, screenshots, headed):
         assert not errors, errors
 
 
+def omitted_source_fixture(work):
+    from omr_reference_probe import render
+
+    original, recognized, pdf = (work / name for name in ('original-chord.musicxml', 'omitted.musicxml', 'original-chord.pdf'))
+    start = ('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+             f'</score-part></part-list><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}')
+    end = '</measure></part></score-partwise>'
+    missing = note('G4', 8, 'half').replace('<note>', '<note><chord/>')
+    original.write_text(start + missing + end, encoding='utf-8')
+    recognized.write_text(start + end, encoding='utf-8')
+    heads = []
+    assert render(original, pdf, first_page_noteheads=heads) == 1
+    assert len(heads) == 2, heads
+    return recognized, pdf, min(heads, key=lambda point: point[1])
+
+
+def test_omitted_source_note(page, url, fixture, screenshots):
+    recognized, pdf, (x, y) = fixture
+    source_bytes = recognized.read_bytes()
+    page.locator('[data-import-files]').set_input_files([pdf, recognized])
+    page.locator('[data-import-source]').select_option(label=recognized.name)
+    page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+    page.get_by_label('PDF original', exact=True).select_option(label=pdf.name)
+    page.get_by_label('Páginas del original', exact=True).fill('1')
+    page.get_by_label('Título', exact=True).fill('Control de nota omitida')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de nota omitida')
+    page.get_by_role('button', name='Convertir lote').click()
+    review_button = row.get_by_role('button', name='Revisar')
+    job_id = review_button.get_attribute('data-job')
+    review_button.click()
+    review_url = url + f'/api/score-import/jobs/{job_id}/review'
+    svg = page.locator('[data-review-score]')
+    expect(svg.locator('[data-notes="60"]')).to_have_count(1)
+    attempt = next(job['folder'] for job in page.request.get(url + '/api/score-import/jobs').json()
+                   if job['id'] == job_id)
+    endpoint = review_url.removesuffix('/review') + '/mark-source'
+    assert page.request.post(endpoint, data={'attempt': attempt, 'index': 0, 'page': 2, 'point': [x, y]}).status == 400
+    image = page.locator('[data-review-image] img')
+    page.wait_for_function('() => document.querySelector("[data-review-image] img")?.naturalWidth > 0')
+    mark = page.get_by_role('button', name='Señalar figura omitida')
+    mark.click()
+    page.keyboard.press('Escape')
+    expect(mark).to_have_attribute('aria-pressed', 'false')
+    mark.click()
+    bounds = image.bounding_box()
+    page.mouse.click(bounds['x'] + bounds['width'] * x, bounds['y'] + bounds['height'] * y)
+    expect(page.locator('.import-source-mark')).to_be_visible()
+    expect(page.locator('[data-review-crop-status]')).to_contain_text('La marca no añade música')
+    result = page.request.get(review_url).json()
+    assert result['draft']['rh'] == 'C4h'
+    exported_sha = result['report']['musicxml_sha256']
+    assert result['sourceMarks'][0]['target']['id'] == 'm1'
+    assert all(abs(actual - expected) < .003 for actual, expected in zip(result['sourceMarks'][0]['point'], (x, y)))
+    page.get_by_role('button', name='Volver al lote').click()
+    review_button.click()
+    expect(page.locator('.import-source-mark')).to_be_visible()
+    page.get_by_role('button', name='Corregir en el compás').click()
+    editor = page.locator('[data-correction]')
+    expect(editor.get_by_label('Voz', exact=True)).to_be_focused()
+    editor.get_by_role('button', name='Añadir nota al acorde').click()
+    editor.get_by_label('Nota', exact=True).last.select_option('G')
+    editor.get_by_role('button', name='Aplicar figura').click()
+    expect(svg.locator('[data-notes="60 67"]')).to_have_count(1)
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=screenshots / 'oido-figura-omitida.png', animations='disabled')
+    page.set_viewport_size({'width': 400, 'height': 850})
+    assert page.locator('#score-import').evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
+    expect(page.locator('.import-source-mark')).to_be_visible()
+    if screenshots:
+        page.locator('[data-review-image]').scroll_into_view_if_needed()
+        page.screenshot(path=screenshots / 'oido-figura-omitida-estrecha.png', animations='disabled')
+    page.get_by_role('button', name='Mover marca').click()
+    page.keyboard.press('ArrowRight')
+    page.keyboard.press('Enter')
+    expect(page.locator('[data-review-crop-status]')).to_contain_text('La marca no añade música')
+    keyboard_point = page.request.get(review_url).json()['sourceMarks'][0]['point']
+    assert abs(keyboard_point[0] - (max(0, min(.58, x - .21)) + .52 * .42)) < .003
+    page.set_viewport_size({'width': 1280, 'height': 720})
+    page.get_by_role('button', name='Quitar marca').click()
+    expect(page.locator('.import-source-mark')).to_have_count(0)
+    result = page.request.get(review_url).json()
+    assert not result['sourceMarks']
+    assert result['draft']['rh'] == '[C4 G4]h'
+    assert result['report']['musicxml_sha256'] == exported_sha
+    assert recognized.read_bytes() == source_bytes
+    print('Omitted chord note: marked in PDF, recovered in the editor, original export unchanged')
+
+
 def run_valid_source_workflow(url, work, headed, screenshots=None):
     from omr_reference_probe import render
 
@@ -898,6 +989,7 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
     motif_xml.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
                          f'</score-part></part-list><part id="P1">{motif_bars}</part></score-partwise>', encoding='utf-8')
     assert render(motif_xml, motif_pdf) == 1
+    omitted = omitted_source_fixture(work)
 
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
@@ -905,8 +997,10 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         page.goto(url)
         page.wait_for_function('() => window.oido?.sound.samples?.ready')
         page.get_by_role('button', name='Importar partituras').click()
+        test_omitted_source_note(page, url, omitted, screenshots)
+        page.get_by_role('button', name='Volver al lote').click()
         page.locator('[data-import-files]').set_input_files(pdf)
-        page.locator('[data-import-source]').select_option(index=1)
+        page.locator('[data-import-source]').select_option(label=f'{pdf.name} · 1 páginas')
         page.get_by_label('Título', exact=True).fill('Control de trazabilidad')
         page.get_by_role('button', name='Guardar pieza en el lote').click()
         page.get_by_role('button', name='Convertir lote').click()
@@ -1072,7 +1166,8 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
             {'name': 'metronomo.musicxml', 'mimeType': 'application/xml', 'buffer': xml.read_bytes()},
         ])
         page.locator('[data-import-source]').select_option(label='metronomo.musicxml')
-        page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+        if not page.locator('[data-import-reference-source]').is_visible():
+            page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
         page.locator('[data-import-reference-source]').select_option(label='cabecera.pdf')
         page.locator('[data-import-reference-pages]').fill('1')
         page.get_by_label('Título', exact=True).fill('Control de tempo de cabecera')

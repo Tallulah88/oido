@@ -268,7 +268,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   async function renderReview(job) {
     await repairSave;
     const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars,
-      incidents = [], deferredIncidents = [], canPatchPitch, verifiedBars = [] } =
+      incidents = [], deferredIncidents = [], canPatchPitch, verifiedBars = [], sourceMarks = [] } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -339,6 +339,10 @@ export function bindScoreImport({ sound, midi, installed }) {
             ${job.status === 'instalada' ? '' : '<button type="button" data-review-find-tempo>Buscar tempo inicial</button>'}
             <button type="button" data-review-system hidden>Ver sistema</button>
             <button type="button" data-review-full hidden>Ver página completa</button></div>
+            ${job.status === 'instalada' ? '' : `<div class="import-actions" role="group" aria-label="Figura omitida">
+              <button type="button" data-mark-source aria-pressed="false">Señalar figura omitida</button>
+              <button type="button" data-edit-source-mark hidden>Corregir en el compás</button>
+              <button type="button" data-clear-source-mark hidden>Quitar marca</button></div>`}
             <p class="small muted" data-review-crop-status aria-live="polite"></p>
             <p class="small muted" data-review-tempo-status aria-live="polite"></p>
             <button type="button" data-review-use-tempo hidden></button>
@@ -355,7 +359,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             <button type="button" data-review-verify-bar>Confirmar cotejo del compás</button>
             <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
             <p class="small muted" data-review-coverage aria-live="polite"></p>
-            <div class="notation import-score" data-review-score></div>` :
+            <div class="notation import-score" data-review-score></div><div data-correction></div>` :
           `<p>La conversión no se puede instalar. ${canReuse ? 'Puedes ajustar la cabecera sin repetir el reconocimiento.' : 'Comprueba el archivo original y las páginas elegidas.'}</p>
           ${report.measures?.length ? `<label>Compás reconocido <select data-review-partial>${report.measures.map((m, i) =>
             `<option value="${i}">${m.oido ?? i + 1}${m.page ? ` · página ${escape(m.page)}, compás ${escape(m.source)} del archivo` : ''}${i === report.blocked_measure ? ' · error' :
@@ -366,7 +370,6 @@ export function bindScoreImport({ sound, midi, installed }) {
           <div data-review-partial-notes></div>`}</section>
       </div>
       ${draft ? `<form data-review-form>
-        <div data-correction></div>
         <details><summary>Corregir título, tempo, notas o silencios</summary>
           <p class="small muted">Corrige el compás seleccionado sin tocar los demás. C4 es do central: C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Deja un espacio entre figuras.</p>
           <div class="import-fields">${[['title','Título'], ['composer','Compositor'], ['arranger','Arreglista'], ['bpm','Tempo (BPM)']].map(([key, label]) => `<label>${label}<input name="${key}" value="${escape(draft[key])}" ${key === 'bpm' ? 'type="number" min="30" max="260"' : ''}></label>`).join('')}
@@ -546,8 +549,17 @@ export function bindScoreImport({ sound, midi, installed }) {
       const crop = q('[data-review-crop]'), header = q('[data-review-header]'), full = q('[data-review-full]');
       const system = q('[data-review-system]');
       const status = q('[data-review-crop-status]');
+      const markButton = q('[data-mark-source]'), editMark = q('[data-edit-source-mark]'), clearMark = q('[data-clear-source-mark]');
+      const marks = new Map(sourceMarks.map((mark) => [mark.index, mark]));
+      const measureChoice = q(draft ? '[data-review-bar]' : '[data-review-partial]');
+      const sourceIndex = (index) => draft ? measures.findIndex((measure) => measure.oido === firstBar + index) : index;
+      const selectedIndex = () => {
+        const n = Number(measureChoice?.value);
+        return sourceIndex(n);
+      };
+      const canEdit = (index) => !!draft || repair?.index === index;
       let pageImage, selection, drag, zoomRequest = 0, noteCrop = false, unlinked = false;
-      let context;
+      let context, cursor, cursorMark, savingMark = false, viewBox = [0, 0, 1, 1];
       const systemBounds = new Map();
       const sourceBoxes = report.source_note_boxes?.[report.preview_part] ?? [];
       for (const row of sourceBoxes) {
@@ -566,12 +578,32 @@ export function bindScoreImport({ sound, midi, installed }) {
           selection?.remove();
         }
       }
+      function stopMarking() {
+        cursor = null;
+        cursorMark?.remove();
+        image.removeAttribute('tabindex');
+        image.removeAttribute('aria-label');
+        image.removeAttribute('role');
+        image.classList.remove('import-marking');
+        markButton?.setAttribute('aria-pressed', 'false');
+      }
+      function showMarkControls(index) {
+        if (!markButton) return;
+        const mark = marks.get(index);
+        markButton.textContent = mark ? 'Mover marca' : 'Señalar figura omitida';
+        markButton.disabled = savingMark || !measures[index]?.id;
+        editMark.hidden = !mark || !canEdit(index);
+        clearMark.hidden = !mark;
+        clearMark.disabled = savingMark;
+      }
       function update() {
         zoomRequest++;
         noteCrop = false;
         unlinked = false;
         context = null;
         arm(false);
+        stopMarking();
+        viewBox = [0, 0, 1, 1];
         system.hidden = true;
         full.hidden = true;
         crop.hidden = false;
@@ -580,6 +612,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         pageImage = setImage(image, referencePdf?.id ?? job.source, original.value);
         pageImage.draggable = false;
         image.scrollTo(0, 0);
+        showMarkControls(selectedIndex());
       }
       function focus(left, top, width, height, highlight, kind) {
         if (!pageImage.naturalWidth || !image.contains(pageImage)) {
@@ -593,6 +626,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         system.textContent = kind === 'system' ? 'Volver al detalle' : 'Ver sistema';
         unlinked = false;
         arm(false);
+        stopMarking();
+        viewBox = [left, top, width, height];
         const view = document.createElement('div');
         view.className = 'import-pdf-crop';
         view.style.aspectRatio = `${pageImage.naturalWidth * width} / ${pageImage.naturalHeight * height}`;
@@ -603,8 +638,9 @@ export function bindScoreImport({ sound, midi, installed }) {
         view.append(pageImage);
         if (highlight?.length === 4) {
           const mark = document.createElement('div');
-          mark.className = 'import-region-highlight';
-          ['left', 'top', 'width', 'height'].forEach((name, i) => { mark.style[name] = `${highlight[i] * 100}%`; });
+          mark.className = kind === 'mark' ? 'import-source-mark' : 'import-region-highlight';
+          const dimensions = kind === 'mark' ? ['left', 'top'] : ['left', 'top', 'width', 'height'];
+          dimensions.forEach((name, i) => { mark.style[name] = `${highlight[i] * 100}%`; });
           view.append(mark);
         }
         image.scrollTo(0, 0);
@@ -612,11 +648,13 @@ export function bindScoreImport({ sound, midi, installed }) {
         full.hidden = false;
         zoom.disabled = true;
         status.textContent = kind === 'note' ? 'Símbolo detectado en el PDF original.'
-          : kind === 'measure' ? 'Zona de las figuras vinculadas a este compás.'
+          : kind === 'mark' ? 'Figura señalada por ti. La marca no añade música ni confirma la omisión.'
+            : kind === 'measure' ? 'Zona de las figuras vinculadas a este compás.'
             : kind === 'system' ? 'Sistema del PDF original, desde el margen izquierdo.'
               : 'Zona ampliada del PDF original. Usa Ver página completa para salir.';
       }
       crop.onclick = () => {
+        stopMarking();
         const active = crop.getAttribute('aria-pressed') !== 'true';
         if (active) zoomRequest++;
         arm(active);
@@ -695,6 +733,16 @@ export function bindScoreImport({ sound, midi, installed }) {
         else img.addEventListener('load', zoomRegion, { once: true });
       }
       locateMeasure = (index) => {
+        index = sourceIndex(index);
+        showMarkControls(index);
+        const mark = marks.get(index);
+        if (mark) {
+          const [x, y] = mark.point;
+          const left = Math.max(0, Math.min(.58, x - .21)), top = Math.max(0, Math.min(.84, y - .08));
+          showRegionOnPage({ page: mark.page, box: [left, top, .42, .16],
+            highlight: [(x - left) / .42, (y - top) / .16, 0, 0] }, 'mark');
+          return;
+        }
         const page = measures[index]?.page;
         const regions = Object.values(sourceBoxes[index] ?? {})
           .filter((region) => region.page === page);
@@ -712,6 +760,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         showRegionOnPage({ page, system: regions[0].system, box: [left, top, right - left, bottom - top] }, 'measure');
       };
       locateSourceNote = (index, event, selected = event != null) => {
+        if (!selected && marks.has(sourceIndex(index))) { locateMeasure(index); return true; }
         const measure = report.measures?.[index];
         const region = sourceBoxes[index]?.[event];
         if (referencePdf || !region || measure?.page !== region.page || !pages.includes(region.page)) {
@@ -739,6 +788,92 @@ export function bindScoreImport({ sound, midi, installed }) {
         const { left, top, width, height } = pageImage.getBoundingClientRect();
         const bound = (value) => Math.max(0, Math.min(1, value));
         return [bound((event.clientX - left) / width), bound((event.clientY - top) / height)];
+      }
+      if (markButton) {
+        function moveCursor(x, y) {
+          cursor = [x, y].map((value) => Math.min(1, Math.max(0, value)));
+          const bounds = cursorMark.parentElement;
+          const cropped = bounds !== image;
+          cursorMark.style.left = `${(cropped ? 0 : pageImage.offsetLeft) + cursor[0] * (cropped ? bounds.clientWidth : pageImage.offsetWidth)}px`;
+          cursorMark.style.top = `${(cropped ? 0 : pageImage.offsetTop) + cursor[1] * (cropped ? bounds.clientHeight : pageImage.offsetHeight)}px`;
+        }
+        const saveMark = act(async (point) => {
+          if (savingMark) return;
+          const index = selectedIndex(), page = Number(original.value);
+          savingMark = true;
+          stopMarking();
+          showMarkControls(index);
+          try {
+            await api(`jobs/${job.id}/mark-source`, 'POST', { attempt: job.folder, index, page, point });
+            if (point) marks.set(index, { page, point });
+            else marks.delete(index);
+            if (selectedIndex() === index) {
+              if (!point) update();
+              locateMeasure(Number(measureChoice.value));
+              (point && canEdit(index) ? editMark : markButton).focus();
+            }
+          } finally {
+            savingMark = false;
+            showMarkControls(selectedIndex());
+            if (selectedIndex() === index && (!point || !canEdit(index))) markButton.focus();
+          }
+        });
+        markButton.onclick = () => {
+          if (cursor) { stopMarking(); status.textContent = ''; return; }
+          const index = selectedIndex();
+          if (!referencePdf && measures[index]?.page !== Number(original.value)) {
+            status.textContent = 'Abre la página original del compás seleccionado antes de señalar la figura.';
+            return;
+          }
+          if (!pageImage.naturalWidth) { status.textContent = 'Espera a que cargue la página.'; return; }
+          zoomRequest++;
+          arm(false);
+          markButton.setAttribute('aria-pressed', 'true');
+          image.classList.add('import-marking');
+          image.tabIndex = 0;
+          image.setAttribute('role', 'group');
+          image.setAttribute('aria-label', 'Posición de la figura en el PDF original');
+          cursorMark = document.createElement('span');
+          cursorMark.className = 'import-source-mark';
+          cursorMark.setAttribute('aria-hidden', 'true');
+          const layer = pageImage.closest('.import-pdf-crop');
+          (layer ?? image).append(cursorMark);
+          const viewport = image.getBoundingClientRect(), photo = pageImage.getBoundingClientRect();
+          const center = (start, end, limitStart, limitEnd) =>
+            (Math.max(start, limitStart) + Math.min(end, limitEnd)) / 2;
+          moveCursor(layer ? .5 : (center(photo.left, photo.right, viewport.left, viewport.right) - photo.left) / photo.width,
+            layer ? .5 : (center(photo.top, photo.bottom, viewport.top, viewport.bottom) - photo.top) / photo.height);
+          image.focus();
+          status.textContent = `Compás ${measures[index].oido ?? index + 1}: pulsa la figura, o usa las flechas y Entrar.`;
+        };
+        image.onclick = (event) => {
+          if (cursor && event.target === pageImage) void saveMark(normalized(event));
+        };
+        image.onkeydown = (event) => {
+          if (!cursor) return;
+          const [left, top, width, height] = viewBox;
+          const vectors = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+          if (event.key === 'Escape') {
+            stopMarking();
+            markButton.focus();
+            status.textContent = '';
+          } else if (event.key === 'Enter') void saveMark([left + cursor[0] * width, top + cursor[1] * height]);
+          else if (Object.hasOwn(vectors, event.key)) {
+            const [dx, dy] = vectors[event.key], step = event.shiftKey ? .002 : .02;
+            moveCursor(cursor[0] + dx * step, cursor[1] + dy * step);
+            cursorMark.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          } else return;
+          event.preventDefault();
+        };
+        clearMark.onclick = () => saveMark(null);
+        editMark.onclick = () => {
+          locateMeasure(Number(measureChoice.value));
+          const toggle = q('[data-repair-toggle]');
+          if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+          const voice = q('[data-correction] [data-voice-choice]');
+          voice?.focus();
+          status.textContent = 'Coteja la voz y la posición. Si falta una nota de acorde, añádela al acorde; si falta una figura, ajusta el ritmo antes de guardar.';
+        };
       }
       image.onpointerdown = (event) => {
         if (!image.classList.contains('import-crop-selecting') || event.target !== pageImage || !event.isPrimary || event.button !== 0) return;
