@@ -669,8 +669,14 @@ def convert(root, args, report):
         octave_shifts = None
         report['warnings'].append({'message': 'No se pudo determinar el alcance de las octavas escritas a partir del MusicXML.'})
     system_marked = any(m.find("print[@new-system='yes']") is not None for m in measures)
+    nominal = None
     for i, measure in enumerate(measures):
         info = {'source': measure.get('number', str(i + 1)), 'oido': None, 'index': i}
+        if (time := measure.find('attributes/time')) is not None:
+            try:
+                nominal = sum((F(n.text) * 4 / F(d.text) for n, d in zip(time.findall('beats'), time.findall('beat-type'))), F(0)) or None
+            except (TypeError, ValueError, ZeroDivisionError):
+                nominal = None
         if i in mapped_pages:
             page = mapped_pages[i]
             if not page_ordinals[page] or measure.find("print[@new-system='yes']") is not None:
@@ -684,6 +690,9 @@ def convert(root, args, report):
             info['id'] = document.measure_id(i)
             preview, preview_divisions = measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed, rhythm)
             info.update(preview)
+            if nominal:
+                info['nominal_exact'] = document.exact_time(nominal)
+            info['implicit'] = measure.get('implicit') == 'yes'
             for note, element in zip(info['notes'], measure.findall('note')):
                 note.update(tie_links.get((i, note['index']), {}))
                 if target := delayed_ties.get((i, note['index'])):

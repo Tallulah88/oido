@@ -79,3 +79,29 @@ test('written rests, other voices, cross-staff writing, edited bars and truncate
   assert.deepEqual(unwrittenTimeSuspicions([{ ...gap, notes_truncated: true }]), []);
   assert.deepEqual(unwrittenTimeSuspicions([{ notes: [{ ...gap.notes[0], onset: NaN }, ...gap.notes.slice(1)] }]), []);
 });
+
+test('a final figure lost in every voice is reported against the metre, but legitimate short bars are not', () => {
+  const full = { nominal_exact: [4, 1], notes: [figure('1', '1', 0, 4), figure('2', '1', 0, 4)] };
+  // Dotted quarter + half, final eighth missing in both staves' only voices: 3.5 of 4 quarters.
+  const short = { nominal_exact: [4, 1], notes: [figure('1', '1', 0, 1.5), figure('1', '1', 1.5, 2), figure('2', '1', 0, 3.5)] };
+  const findings = unwrittenTimeSuspicions([full, short, full]);
+  assert.deepEqual(findings.map((f) => [f.index, f.staff]), [[1, '1'], [1, '2']]);
+  assert.match(findings[0].message, /entre 3 ½ y 4 negras.*debería durar 4 negras/u);
+  // Without a metre, the written end still bounds the search.
+  assert.deepEqual(unwrittenTimeSuspicions([full, { ...short, nominal_exact: undefined }, full]), []);
+  // Implicit bar, confirmed partial (excluded), and an unmarked pickup with its completing final bar.
+  assert.deepEqual(unwrittenTimeSuspicions([full, { ...short, implicit: true }, full]), []);
+  assert.deepEqual(unwrittenTimeSuspicions([full, short, full], new Set([1])), []);
+  const pickup = { nominal_exact: [4, 1], notes: [figure('1', '1', 0, 1), figure('2', '1', 0, 1)] };
+  const closing = { nominal_exact: [4, 1], notes: [figure('1', '1', 0, 3), figure('2', '1', 0, 3)] };
+  assert.deepEqual(unwrittenTimeSuspicions([pickup, full, closing]), []);
+  // A 12/8 bar split in two halves that together complete the metre.
+  const half = { nominal_exact: [6, 1], notes: [figure('1', '1', 0, 3), figure('2', '1', 0, 3)] };
+  const whole = { nominal_exact: [6, 1], notes: [figure('1', '1', 0, 6), figure('2', '1', 0, 6)] };
+  assert.deepEqual(unwrittenTimeSuspicions([whole, half, half, whole]), []);
+  assert.equal(unwrittenTimeSuspicions([whole, half, whole]).length, 2);
+  // Without a pickup, the same closing bar is short.
+  assert.equal(unwrittenTimeSuspicions([full, full, closing]).length, 2);
+  // Overfull bars use their written end, not the metre.
+  assert.deepEqual(unwrittenTimeSuspicions([full, { nominal_exact: [4, 1], notes: [figure('1', '1', 0, 5), figure('2', '1', 0, 5)] }]), []);
+});

@@ -844,8 +844,12 @@ class ImportScoreTests(unittest.TestCase):
         with self.assertRaisesRegex(importer.ImportError, 'Reconocidas 3 negras de 4'):
             importer.convert(importer.xml_root(xml.encode()), args, report)
         self.assertEqual(report['partial_candidate'], {'index': 1, 'part': 'P1', 'label': '2', 'beats': 3, 'nominal': 4})
+        # The review report carries the metre, so a missing final figure is not hidden by a uniformly short bar.
+        self.assertEqual([(m['nominal_exact'], m['implicit']) for m in report['measures']], [([4, 1], False)] * 3)
         marked = xml.replace('<measure number="2">', '<measure number="2" implicit="yes">')
-        partial = importer.convert(importer.xml_root(marked.encode()), args, {'measures': [], 'warnings': []})
+        marked_report = {'measures': [], 'warnings': []}
+        partial = importer.convert(importer.xml_root(marked.encode()), args, marked_report)
+        self.assertTrue(marked_report['measures'][1]['implicit'])
         self.assertEqual(partial['partialBars'], [{'bar': 2, 'beats': 3}])
         self.assertEqual(partial['rh'], 'C4w | D4h. | E4w')
         args.partials = {'1': report['partial_candidate']}
