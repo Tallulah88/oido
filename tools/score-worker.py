@@ -41,11 +41,19 @@ def run(action, directory, value):
             digest = hashlib.sha256()
             for chunk in iter(lambda: stream.read(64 * 1024), b''):
                 digest.update(chunk)
-        identity = {'sha256': digest.hexdigest(), 'part': report.get('preview_part')}
-        if identity['sha256'] != report.get('musicxml_sha256'):
+        expected = report.get('musicxml_sha256') or (report.get('review_document') or {}).get('sha256')
+        if expected and digest.hexdigest() != expected:
             raise ValueError('La exportación MusicXML no coincide con la revisión guardada.')
         options = state['options']
-        corrected, ids, deferred, applied_edits = importer.document.materialize_document(importer.read_score(export),
+        root = importer.read_score(export)
+        part = report.get('preview_part') or options.get('part')
+        parts = root.findall('part')
+        if not part and len(parts) == 1:
+            part = parts[0].get('id')
+        if not part:
+            raise ValueError('Selecciona la parte musical para mostrar el documento.')
+        identity = {'sha256': digest.hexdigest(), 'part': part}
+        corrected, ids, deferred, applied_edits = importer.document.materialize_document(root,
             identity, repairs=options.get('repairs'), edits=options.get('note_edits'),
             bound_source=options.get('note_edit_source'), projection_edits=state.get('projectionEdits', ()))
         xml = importer.ET.tostring(corrected, encoding='unicode')
@@ -62,8 +70,8 @@ def run(action, directory, value):
     if action == 'legacy-preview':
         report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
         parts = importer.read_score(directory).findall('part')
-        if value:
-            parts = [part for part in parts if part.get('id') == value]
+        if selected := report.get('preview_part') or value:
+            parts = [part for part in parts if part.get('id') == selected]
         if len(parts) != 1:
             return {'measures': []}
         measures = parts[0].findall('measure')
@@ -73,7 +81,7 @@ def run(action, directory, value):
         except (ValueError, TypeError, ZeroDivisionError):
             shifts = None
         transposed = any(m.find('attributes/transpose') is not None for m in measures)
-        recorded = report['measures']
+        recorded = report.get('measures') or []
         previews, divisions = [], 1
         for i, measure in enumerate(measures):
             prior = recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}
@@ -141,14 +149,14 @@ def engrave_document(xml, note_ids, measure):
         raise ValueError('Verovio no pudo interpretar este MusicXML.')
     prefix = importer.document.measure_id(measure) + ':'
     pages = {toolkit.getPageWithElement(xml_id) for key, xml_id in note_ids.items() if key.startswith(prefix)} - {0}
-    if len(pages) != 1:
-        raise ValueError('No se pudo localizar este compás en el grabado del documento.')
-    page = pages.pop()
+    located = len(pages) == 1
+    page = pages.pop() if located else 1
     svg = toolkit.renderToSVG(page)
     if not svg:
         raise ValueError('No se pudo grabar la página del documento.')
-    return {'svg': svg, 'page': page, 'warnings': bool(toolkit.getLog().strip()),
-            'hitboxes': note_hitboxes(svg, {key: value for key, value in note_ids.items() if key.startswith(prefix)})}
+    return {'svg': svg, 'page': page, 'located': located, 'warnings': bool(toolkit.getLog().strip()),
+            'hitboxes': note_hitboxes(svg, {key: value for key, value in note_ids.items() if key.startswith(prefix)})
+            if located else []}
 
 
 def note_hitboxes(svg, note_ids):

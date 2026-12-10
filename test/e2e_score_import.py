@@ -397,7 +397,7 @@ def test_duration_repair(page, data):
     assert source.read_text(encoding='utf-8') == xml
 
 
-def test_overlap_repair(page, screenshots=None):
+def test_overlap_repair(page, data, screenshots=None):
     chord = note('E4', 4, 'quarter').replace('<note>', '<note><chord/>')
     tied_bass = (note('C3', 4, 'quarter', staff=2, voice=5,
                       other='<tie type="start"/><notations><slur type="start"/></notations>') +
@@ -405,9 +405,10 @@ def test_overlap_repair(page, screenshots=None):
                       other='<tie type="stop"/><notations><slur type="stop"/></notations>'))
     ratio = '<time-modification><actual-notes>2</actual-notes><normal-notes>3</normal-notes></time-modification>'
     duplet = note('C4', 3, 'eighth', other=ratio) + note('D4', 3, 'eighth', other=ratio) + note('E4', 2, 'eighth')
-    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{duplet}'
+    xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
+           f'<part id="P1"><measure number="1">{ATTR}{duplet}'
            f'<sound dacapo="yes"/></measure><measure number="2">{note("G4", 4, "quarter")}{note("C4", 4, "quarter")}'
-           f'<backup><duration>4</duration></backup>{note("D4", 4, "quarter")}{chord}'
+           f'<backup><duration>4</duration></backup>{note("D4", 4, "quarter", other="<stem>up</stem>")}{chord}'
            f'<backup><duration>8</duration></backup>{tied_bass}</measure></part></score-partwise>')
     page.get_by_role('button', name='Volver al lote').click()
     page.locator('[data-import-files]').set_input_files(
@@ -419,6 +420,30 @@ def test_overlap_repair(page, screenshots=None):
     row = page.locator('[data-import-jobs] li').filter(has_text='Control de voces solapadas')
     open_error = row.get_by_role('button', name='Ver error')
     job_id = open_error.get_attribute('data-job')
+    job_dir = data / 'imports' / 'gui' / 'jobs' / job_id
+    state_path = job_dir / 'state.json'
+    state_before = state_path.read_bytes()
+    attempt = job_dir / json.loads(state_before)['folder']
+    report_path = attempt / 'revision.json'
+    current_report = report_path.read_bytes()
+    legacy = json.loads(current_report)
+    for key in ('review_document', 'musicxml_sha256', 'preview_part'):
+        legacy.pop(key, None)
+    report_path.write_text(json.dumps(legacy), encoding='utf-8')
+    open_error.click()
+    page.get_by_role('button', name='Ver documento musical').click()
+    expect(page.locator('[data-review-view]')).to_have_text('Documento musical · Verovio')
+    page.wait_for_function('() => document.querySelector("[data-review-document-image] img")?.naturalWidth > 0')
+    page.locator('[data-review-partial]').select_option('0')
+    page.locator('[data-review-document-image] [data-figure-id="m1:n1"]').press('Enter')
+    expect(page.locator('[data-review-note-editor]').get_by_label('Nota', exact=True)).to_have_value('C')
+    page.locator('[data-review-partial]').select_option('1')
+    page.get_by_role('button', name='Ver lectura provisional').click()
+    expect(page.locator('[data-review-view]')).to_have_text('Lectura provisional')
+    assert state_path.read_bytes() == state_before
+    assert json.loads(report_path.read_bytes()) == legacy
+    report_path.write_bytes(current_report)
+    page.get_by_role('button', name='Volver al lote').click()
     open_error.click()
     status = page.locator('[data-review-issue-status]')
     expect(status).to_contain_text('Bloqueo · Compás 2')
@@ -1164,7 +1189,7 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
             return next(hit['box'][1] for hit in result['hitboxes'] if hit['id'] == 'm1:n1')
 
         original_height = first_note_height()
-        page.get_by_role('button', name='Así se practica').click()
+        page.get_by_role('button', name='Ver partitura de práctica').click()
         expect(page.locator('[data-review-score] svg')).to_be_visible()
         figure = page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="0"] .score-figure-hit').first
         highlight = page.locator('.import-region-highlight')
@@ -1391,7 +1416,9 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         expect(edit_status).to_have_attribute('data-state', 'saved')
         notation = page.locator('[data-review-score]')
         original_svg = notation.inner_html()
-        page.get_by_role('button', name='Ver documento guardado').click()
+        document_toggle = page.locator('[data-review-document-toggle]')
+        if document_toggle.get_attribute('aria-expanded') == 'false':
+            document_toggle.click()
         expect(notation).to_be_hidden()
         image = page.locator('[data-review-document-image] img')
         expect(image).to_be_visible()
@@ -1402,7 +1429,7 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         secondary.click()
         expect(page.locator('[data-review-document-status]')).to_contain_text('voz 2')
         expect(page.locator('[data-correction]').get_by_label('Nota', exact=True)).to_have_value('G')
-        page.get_by_role('button', name='Así se practica').click()
+        page.get_by_role('button', name='Ver partitura de práctica').click()
         expect(notation).to_be_visible()
         assert notation.inner_html() == original_svg
         with browser.new_context() as reopened:
@@ -1536,7 +1563,7 @@ def test_document_chord_member(page, url, data):
         return {hit['id']: hit['box'][1] for hit in document['hitboxes']}
 
     before = positions()
-    page.get_by_role('button', name='Ver documento guardado').click()
+    page.get_by_role('button', name='Ver documento musical').click()
     c = page.locator('[data-figure-id="m1:n2"]')
     expect(c).to_be_visible()
     c.press('Enter')
@@ -1607,7 +1634,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         page.wait_for_function('() => window.oido?.sound.samples?.ready')
         page.get_by_role('button', name='Importar partituras').click()
         test_duration_repair(page, data)
-        test_overlap_repair(page, screenshots)
+        test_overlap_repair(page, data, screenshots)
         test_tied_transfer(page)
         test_confirm_partial_bar(page, data)
         test_mixed_chord(page, data, screenshots)

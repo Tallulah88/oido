@@ -16,6 +16,7 @@ import zipfile
 from collections import Counter, defaultdict
 from fractions import Fraction as F
 from importlib.metadata import version, PackageNotFoundError
+from itertools import groupby
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 from xml.etree import ElementTree as ET
@@ -324,6 +325,7 @@ def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, t
          'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
          'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
          'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
+         **({'rhythm_only': True} if n.find('unpitched') is not None or n.findtext('notehead') == 'slash' else {}),
          'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,
          'grace': n.find('grace') is not None, 'dots': len(n.findall('dot')),
          'ratio': [n.findtext('time-modification/actual-notes'), n.findtext('time-modification/normal-notes')]
@@ -653,6 +655,10 @@ def convert(root, args, report):
             note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes or review_source or tie_links else {}
             for el in measure:
                 if el.tag == 'attributes':
+                    if any(slash.get('type') == 'start' for slash in el.findall('measure-style/slash')):
+                        info['rhythm_only'] = True
+                        raise ImportError('Barras rítmicas conservadas en el documento. La práctica necesita una realización elegida; '
+                                          'las barras no indican teclas concretas.')
                     divisions = document.read_divisions(el, divisions)
                     if (sig := el.find('time')) is not None:
                         if cursor or sig.find('senza-misura') is not None or len(sig.findall('beats')) != 1:
@@ -783,6 +789,9 @@ def convert(root, args, report):
                         raise ImportError('La voz de una figura está vacía.')
                     track = (staff, voice)
                     chord, rest = el.find('chord') is not None, el.find('rest') is not None
+                    if not rest and (el.find('unpitched') is not None or el.findtext('notehead') == 'slash'):
+                        raise ImportError('Figura rítmica sin altura de piano confirmada. Coteja el documento; '
+                                          'no se deducen teclas de su posición gráfica.')
                     if el.find('grace') is not None:
                         grace.setdefault(track, []).append(el)
                         for slur in el.findall('notations/slur'):
@@ -820,6 +829,10 @@ def convert(root, args, report):
                         end = max(end, cursor)
                     if note_ordinals:
                         event['source_notes'].append(note_ordinals[el])
+                    if el.get('print-object') == 'no' or any(child.tag not in {
+                            'chord', 'pitch', 'duration', 'voice', 'type', 'dot', 'accidental', 'staff',
+                    } for child in el):
+                        event['separate_figure'] = True
                     if not rest:
                         name = pitch(el)
                         step, octave, alter = document.pitch_coordinates(el)
@@ -949,6 +962,9 @@ def convert(root, args, report):
                 elif getattr(args, 'review_source', False):
                     report['partial_candidate'] = partial
             corrected = replacement_sequences = None
+            for events in streams.values():
+                if merge_simultaneous_chords(events):
+                    warn('Figuras simultáneas de igual duración se tocan como acorde. Coteja el MusicXML con el original.')
             auxiliary = defaultdict(list)
             for (staff, _), events in streams.items():
                 for event in events:
@@ -1224,6 +1240,29 @@ def convert(root, args, report):
     return song
 
 
+def merge_simultaneous_chords(events):
+    """Fold plain, coincident attacks in one written voice into a practice chord."""
+    result, changed = [], False
+    for _, group in groupby(events, key=lambda event: event['start']):
+        same_attack = list(group)
+        first = same_attack[0]
+        if len(same_attack) > 1 and all(
+                not event['rest'] and not event.get('separate_figure') and not event.get('short') and
+                not event['ornament'] and (event['duration'], event['token']) == (first['duration'], first['token'])
+                for event in same_attack):
+            notes = [note for event in same_attack for note in event['notes']]
+            pitches = set().union(*(event['midis'] for event in same_attack))
+            if len(pitches) == len(notes):
+                result.append({**first, 'notes': notes, 'midis': pitches,
+                               **({'source_notes': [n for event in same_attack for n in event['source_notes']]}
+                                  if 'source_notes' in first else {})})
+                changed = True
+                continue
+        result.extend(same_attack)
+    events[:] = result
+    return changed
+
+
 def render_voice(events, length, directives, warn, trace=None, *, spacer=False):
     pos, out = F(0), []
     marks = iter(sorted(directives.items()))
@@ -1247,13 +1286,18 @@ def render_voice(events, length, directives, warn, trace=None, *, spacer=False):
         figures([rest + '%space' for rest in rests] if spacer else rests)
         pos = target
 
-    for event in events:
+    for index, event in enumerate(events):
         if event['start'] < pos:
             raise ImportError('Dos notas se solapan dentro de la misma voz.')
         fill(event['start'])
         dur = event['duration']
         token = event['token']
         notes = event['notes']
+        following = events[index + 1] if index + 1 < len(events) else None
+        next_attack = following['start'] if following is not None else length
+        if any(n.endswith('~') for n in notes) and (event['start'] + dur < next_attack or
+                                                     (following is not None and following['rest'])):
+            raise ImportError('Hay un intervalo sin nota después de una nota ligada. Coteja la duración y el destino de la ligadura.')
         ordinals = event.get('source_notes', [])
         source = ordinals[0] if len(ordinals) == 1 else ordinals or None
         if event['rest'] and not token:

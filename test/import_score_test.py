@@ -380,6 +380,23 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual([n.tag for n in measures[0]], ['attributes', 'note'])
         self.assertEqual(len(root.findall('.//note')), 2)
 
+    def test_coincident_attacks_merge_without_rewriting_xml_or_combining_independent_voices(self):
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
+               f'{note("C4", 8, "half")}{BACK}{note("E4", 8, "half")}'
+               f'<note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>8</duration>'
+               f'<voice>1</voice><type>half</type><staff>1</staff></note>'
+               f'{BACK}{note("D4", 8, "half", voice=2)}</measure></part></score-partwise>').encode()
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        root = importer.xml_root(xml)
+        report = {'measures': [], 'warnings': []}
+        before = importer.ET.tostring(root)
+        song = importer.convert(root, args, report)
+        self.assertEqual(song['rh'], '[C4 E4 G4]h')
+        self.assertEqual(song['rh2'], 'D4h')
+        self.assertEqual(report['measures'][0]['figure_sources']['rh'], [[0, 1, 2]])
+        self.assertEqual(importer.ET.tostring(root), before)
+
     def test_overlap_requires_explicit_reconstruction_of_affected_voice(self):
         xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
                '<backup><duration>4</duration></backup>'
@@ -395,6 +412,7 @@ class ImportScoreTests(unittest.TestCase):
         args.repairs = {'0': {**report['repair'], 'voices': {'1:1': 'C4q E4q', '2:1': 'C3h'}}}
         corrected = importer.convert(importer.xml_root(xml), args, {'measures': [], 'warnings': []})
         self.assertEqual(corrected['rh'], 'C4q E4q')
+
         def event(at, ticks, value, step, octave, **marks):
             return {'at': at, 'ticks': ticks, 'value': value, 'dotted': False, 'triplet': False,
                     'notes': [{'step': step, 'octave': octave, 'alter': 0}], **marks}
@@ -417,6 +435,39 @@ class ImportScoreTests(unittest.TestCase):
         upper[-1]['at'] = 47
         with self.assertRaisesRegex(importer.ImportError, 'operación musical'):
             convert()
+
+    def test_rhythmic_notation_does_not_turn_graphic_position_into_piano_keys(self):
+        for fragment, diagnostic in (
+            ('<attributes><measure-style><slash type="start"/></measure-style></attributes>'
+             + note('C4', 8, 'half'), 'Barras rítmicas'),
+            (note('C4', 8, 'half', other='<notehead>slash</notehead>'), 'sin altura de piano confirmada'),
+            ('<note><unpitched><display-step>C</display-step><display-octave>4</display-octave>'
+             '</unpitched><duration>8</duration><type>half</type></note>', 'sin altura de piano confirmada'),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                root = importer.xml_root((f'<score-partwise><part id="P1"><measure number="1">{ATTR}{fragment}'
+                                          '</measure></part></score-partwise>').encode())
+                args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                                       tempo=None, review_source=True)
+                report = {'measures': [], 'warnings': []}
+                with self.assertRaisesRegex(importer.ImportError, diagnostic):
+                    importer.convert(root, args, report)
+                self.assertEqual(report['blocked_measure'], 0)
+
+    def test_tie_across_a_gap_is_reported_at_the_source_measure(self):
+        start = note('C4', 4, 'quarter', other='<tie type="start"/>')
+        stop = note('C4', 8, 'half', other='<tie type="stop"/>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        for interruption in ('<forward><duration>4</duration></forward>',
+                             '<note><rest/><duration>4</duration><type>quarter</type></note>'):
+            with self.subTest(interruption=interruption):
+                xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{start}{interruption}</measure>'
+                       f'<measure number="2">{stop}</measure></part></score-partwise>')
+                report = {'measures': [], 'warnings': []}
+                with self.assertRaisesRegex(importer.ImportError, 'intervalo sin nota después de una nota ligada'):
+                    importer.convert(importer.xml_root(xml.encode()), args, report)
+                self.assertEqual(report['blocked_measure'], 0)
 
     def test_musicxml_duplet_preserves_written_shape_and_exact_timing(self):
         ratio = '<time-modification><actual-notes>2</actual-notes><normal-notes>3</normal-notes></time-modification>'
