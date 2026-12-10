@@ -216,6 +216,7 @@
         <section class="import-pane" aria-labelledby="import-source-title">
           <h3 id="import-source-title">Archivo y páginas</h3>
           <label>Elegir archivos PDF o MusicXML <input data-import-files type="file" multiple accept=".pdf,.xml,.musicxml,.mxl"></label>
+          <label>Asociar MIDI opcional <input data-import-midi-files type="file" multiple accept=".mid,.midi"></label>
           <label>Archivo <select data-import-source></select></label>
           <div data-import-pdf hidden>
             <div class="import-actions">
@@ -232,6 +233,9 @@
           <h3 id="import-plan-title">Añadir una pieza al lote</h3>
           <form data-import-add>
             <label>Título <input name="title" maxlength="80" required></label>
+            <label>MIDI correspondiente (opcional, solo PDF)
+              <select name="midiSource" data-import-midi-source><option value="">Sin MIDI asociado</option></select>
+            </label>
             <details data-import-reference-pdf hidden><summary>Adjuntar PDF original para cotejar el MusicXML</summary>
               <label>PDF original <select aria-label="PDF original" data-import-reference-source></select></label>
               <label>Páginas del original <input data-import-reference-pages placeholder="Ej.: 2-4,7" disabled></label>

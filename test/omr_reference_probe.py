@@ -75,26 +75,37 @@ def align_bars(written, recognized):
 
 def compare(reference, result):
     def normalized(root):
-        _, bars = importer.musical_structure(root)
         out = []
-        for bar in bars:
-            ids = {staff: sorted({e[3] for e in bar if e[2] == staff}) for staff in {e[2] for e in bar}}
-            out.append(tuple(sorted((*e[:3], ids[e[2]].index(e[3]), *e[4:]) for e in bar)))
-        return out
+        offset = 0
+        for part in root.findall('part'):
+            _, bars = importer.musical_structure(root, part.get('id'))
+            staff_count = max(
+                [int(measure.findtext('attributes/staves') or 1) for measure in part.findall('measure')]
+                + [int(note.findtext('staff') or 1) for note in part.findall('measure/note')]
+                + [1]
+            )
+            while len(out) < len(bars):
+                out.append([])
+            for index, bar in enumerate(bars):
+                ids = {staff: sorted({e[3] for e in bar if e[2] == staff}) for staff in {e[2] for e in bar}}
+                out[index].extend((*e[:2], offset + int(e[2]), ids[e[2]].index(e[3]), *e[4:]) for e in bar)
+            offset += staff_count
+        return [tuple(sorted(bar)) for bar in out]
+
     written, recognized = normalized(reference), normalized(result)
     alignment = align_bars(written, recognized)
     report = {'bars': [len(written), len(recognized)],
               'exact_bars': sum(written[i] == recognized[j] for i, j in alignment)}
     fields = {'notes': (lambda e: e[4] != 'rest', (0, 1, 2, 4, 5, 6)),
-              'pitches': (lambda e: e[4] != 'rest', (4, 5, 6)),
-              'durations': (lambda e: True, (1,)),
+              'pitches': (lambda e: e[4] != 'rest', (0, 2, 4, 5, 6)),
+              'durations': (lambda e: True, (0, 1, 2)),
               'rests': (lambda e: e[4] == 'rest', (0, 1, 2)),
               'voices': (lambda e: True, (0, 1, 2, 3, 4, 5, 6))}
     for name, (include, indices) in fields.items():
         def counts(bar):
             return Counter(tuple(e[i] for i in indices) for e in bar if include(e))
         correct = sum((counts(written[i]) & counts(recognized[j])).total() for i, j in alignment)
-        report[name] = [correct, sum(sum(counts(b).values()) for b in written), sum(sum(counts(b).values()) for b in recognized)]
+        report[name] = [correct, sum(counts(b).total() for b in written), sum(counts(b).total() for b in recognized)]
     for name, xpath in [('keys', './/attributes/key'), ('meter', './/attributes/time'), ('clefs', './/attributes/clef'),
                         ('tempo', './/direction/sound[@tempo]'), ('slurs', './/notations/slur'),
                         ('dynamics', './/direction-type/dynamics'), ('wedges', './/direction-type/wedge'),

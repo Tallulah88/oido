@@ -229,7 +229,8 @@ def validate_measure_edits(measures, records, current_source):
             raise ValueError('La corrección de compás pertenece a otro MusicXML, parte o compás. No se aplicó.') from None
 
 
-SOURCE_REPAIR_KINDS = {'adopt-secondary-staff', 'transfer-tied-note', 'remove-overlapping-rest', 'unlink-interrupted-tie', 'source-measure-edits'}
+SOURCE_REPAIR_KINDS = {'adopt-secondary-staff', 'patch-secondary-pitches', 'transfer-tied-note',
+                       'remove-overlapping-rest', 'unlink-interrupted-tie', 'source-measure-edits'}
 
 
 def replay_source_edits(measures, repairs, edits, bound_source, identity):
@@ -588,12 +589,56 @@ def adopt_secondary_staff(measure, divisions, step, suppressed):
     return length
 
 
+def patch_secondary_pitches(measure, nodes, step, bar, inherited_fifths=0):
+    """Correct only safe, matched natural pitches; leave every other MusicXML node untouched."""
+    try:
+        patches = step['patches']
+        if (step.get('version') != 1 or step.get('staff') not in (1, 2) or
+                not isinstance(patches, list) or not 1 <= len(patches) <= 32 or
+                set(step) - {'kind', 'version', 'source', 'staff', 'patches'}):
+            raise ValueError
+        fifths = [int(value.text) for value in measure.findall('attributes/key/fifths') if value.text is not None]
+        if (inherited_fifths != 0 or any(value != 0 for value in fifths) or
+                any(note.find('accidental') is not None or
+                    (note.findtext('pitch/alter') and decimal(note.findtext('pitch/alter')) != 0)
+                    for note in measure.findall('note'))):
+            raise ValueError
+        seen = set()
+        for patch in patches:
+            if (not isinstance(patch, dict) or set(patch) != {'ordinal', 'from', 'to', 'step', 'alter', 'octave'} or
+                    not isinstance(patch['ordinal'], int) or patch['ordinal'] in seen or
+                    patch['step'] not in LETTERS or not isinstance(patch['octave'], int) or
+                    not 0 <= patch['octave'] <= 9 or patch['alter'] != 0):
+                raise ValueError
+            seen.add(patch['ordinal'])
+            note = nodes[event_id(bar, patch['ordinal'])]
+            pitch = note.find('pitch')
+            old_step = pitch.findtext('step') if pitch is not None else None
+            old_alter = decimal(pitch.findtext('alter', '0')) if pitch is not None else None
+            old_octave = pitch.findtext('octave') if pitch is not None else None
+            if (note.findtext('staff', '1') != str(step['staff']) or note.find('rest') is not None or
+                    note.find('accidental') is not None or note.findall('tie') or note.findall('notations/tied') or
+                    old_alter != 0 or
+                    f'{old_step}{old_octave}' != patch['from'] or patch['to'] != f"{patch['step']}{patch['octave']}"):
+                raise ValueError
+            pitch.find('step').text = patch['step']
+            pitch.find('octave').text = str(patch['octave'])
+    except (KeyError, TypeError, ValueError, ArithmeticError, IndexError):
+        raise ValueError('La altura alternativa ya no coincide con una nota natural inequívoca.') from None
+
+
 def apply_source_measure_edits(measures, repairs):
     """Apply confirmed operations without moving XML nodes or renumbering notes."""
     if not repairs:
         return set(), set()
-    divisions, suppressed, changed = 1, set(), set()
+    divisions, inherited_fifths, suppressed, changed = 1, 0, set(), set()
     for bar, measure in enumerate(measures):
+        key_at_start = inherited_fifths
+        for key in measure.findall('attributes/key'):
+            try:
+                inherited_fifths = int(key.findtext('fifths', '0'))
+            except (TypeError, ValueError):
+                continue
         record = repairs.get(str(bar), {})
         op = record.get('operation', {})
         if record:
@@ -606,6 +651,9 @@ def apply_source_measure_edits(measures, repairs):
                 kind = step.get('kind') if isinstance(step, dict) else None
                 if kind == 'adopt-secondary-staff':
                     adopt_secondary_staff(measure, divisions, step, suppressed)
+                    continue
+                if kind == 'patch-secondary-pitches':
+                    patch_secondary_pitches(measure, nodes, step, bar, key_at_start)
                     continue
                 if kind == 'transfer-tied-note':
                     candidates = tied_transfer_candidates(measure, divisions, bar, suppressed)

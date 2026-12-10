@@ -152,7 +152,9 @@ def run(action, directory, value):
                 **({'page': pages[i]} if i in pages else {})})
         return {'measures': previews}
     source = next(p for p in directory.iterdir()
-                  if p.stem == 'source' and p.suffix in ('.pdf', '.xml', '.musicxml', '.mxl'))
+                  if p.stem == 'source' and p.suffix in ('.pdf', '.xml', '.musicxml', '.mxl', '.mid', '.midi'))
+    if action == 'inspect-midi':
+        return importer.score_midi.inspect_midi(source)
     if action in ('inspect', 'page', 'header-tempo'):
         if source.suffix != '.pdf':
             importer.read_score(source)
@@ -188,6 +190,11 @@ def run(action, directory, value):
         job['cached_xml'] = workspace.parent / job['cached_xml']
     if job.get('cached_second'):
         job['cached_second'] = workspace.parent / job['cached_second']
+    if job.get('midi_file'):
+        midi_name = job['midi_file']
+        if not isinstance(midi_name, str) or Path(midi_name).name != midi_name or Path(midi_name).suffix.lower() not in ('.mid', '.midi'):
+            raise ValueError('Nombre de archivo MIDI no válido.')
+        job['midi_file'] = workspace / midi_name
     pickup = job.pop('pickup', None)
     options = argparse.Namespace(**job, audiveris=importer.find_audiveris(),
                                  pickup=Fraction(pickup) if pickup is not None else None,

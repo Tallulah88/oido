@@ -43,6 +43,11 @@ function writtenPitch(note) {
   if (note.rhythm_only) return 'Figura rítmica';
   return note.rest ? 'Silencio' : `${note.step ?? '?'}${({'-2': '♭♭', '-1': '♭', 1: '♯', 2: '𝄪'})[note.alter] ?? ''}${note.octave ?? ''}`;
 }
+function midiPitchName(pitch) {
+  const names = ['Do', 'Do♯', 'Re', 'Mi♭', 'Mi', 'Fa', 'Fa♯', 'Sol', 'La♭', 'La', 'Si♭', 'Si'];
+  return Number.isInteger(pitch) && pitch >= 0 && pitch <= 127
+    ? `${names[pitch % 12]}${Math.floor(pitch / 12) - 1}` : 'altura no disponible';
+}
 const canSelectProvisional = (note, editRests) => !note.rhythm_only && (note.step || (editRests && note.rest));
 function draftStaff(notes, highlighted, editRests) {
   const axis = notes.every((note) => Number.isFinite(note.onset));
@@ -124,6 +129,7 @@ export function bindScoreImport({ sound, midi, installed }) {
   const status = { guardada: 'Guardada', 'en cola': 'En cola', convirtiendo: 'Convirtiendo', cancelando: 'Cancelando',
     cancelada: 'Cancelada', error: 'Necesita correcciones', revisar: 'Pendiente de revisión musical', instalada: 'En la biblioteca' };
   const act = (fn) => (event) => Promise.resolve().then(() => fn(event)).catch((e) => message(e.message));
+  const isMidiSource = (source) => source.kind === 'midi' || /\.(?:mid|midi)$/i.test(source.name);
   const stopAudio = () => { if (recording) { recording = false; ++audio; void sound.stop(); } };
   midi.addEventListener('noteon', ({ detail }) => {
     const target = document.activeElement;
@@ -160,12 +166,16 @@ export function bindScoreImport({ sound, midi, installed }) {
   function choose(id) {
     selected = sources.find((item) => item.id === id);
     $('pdf').hidden = !selected?.pages;
-    const references = sources.filter((source) => source.pages);
+    const references = sources.filter((source) => source.kind === 'pdf' || (source.pages && !isMidiSource(source)));
     $('reference-pdf').hidden = !selected || !!selected.pages || !references.length;
     $('reference-source').innerHTML = '<option value="">Sin PDF adjunto</option>' +
       references.map((source) => `<option value="${source.id}">${escape(source.name)}</option>`).join('');
     $('reference-pages').value = '';
     $('reference-pages').disabled = true;
+    const midiSources = sources.filter(isMidiSource);
+    $('midi-source').replaceChildren(new Option('Sin MIDI asociado', ''),
+      ...midiSources.map((source) => new Option(source.name, source.id)));
+    $('midi-source').disabled = !selected?.pages;
     $('save').disabled = !selected;
     $('pages').value = selected?.pages === 1 ? '1' : '';
     if (selected) $('add').elements.title.value = selected.name.replace(/\.[^.]+$/, '').slice(0, 80);
@@ -174,9 +184,9 @@ export function bindScoreImport({ sound, midi, installed }) {
   }
   async function refreshSources(preferred = selected?.id) {
     sources = await api('sources');
-    $('source').innerHTML = '<option value="">Elige un archivo</option>' + sources.map((s) =>
+    $('source').innerHTML = '<option value="">Elige un archivo</option>' + sources.filter((s) => !isMidiSource(s)).map((s) =>
       `<option value="${s.id}">${escape(s.name)}${s.pages ? ` · ${s.pages} páginas` : ''}</option>`).join('');
-    $('source').value = preferred || sources[0]?.id || '';
+    $('source').value = preferred || sources.find((s) => !isMidiSource(s))?.id || '';
     choose($('source').value);
   }
   function refreshJobs(force = false) {
@@ -212,7 +222,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <button data-job="${parent.id}" data-action="comparison-back">Volver al lote</button>
         <button data-job="${parent.id}" data-action="new-comparison" ${visible.some(active) ? 'disabled' : ''}>Iniciar otra comparación</button></div></li>` : '') +
         visible.map((j) => `<li><div><strong>${escape(j.title)}</strong>
-          <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.archivedReview ? ' · Revisión anterior conservada' : j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
+            <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.midiSource ? ` · MIDI: ${escape(j.midiSource.name)}` : ''}${j.archivedReview ? ' · Revisión anterior conservada' : j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
           ${j.compare ? `<p class="small muted">Comparación · ${engineNames[j.compare.engine]} · ${escape(j.compare.group.slice(0, 6))}
             ${j.compare.recognitionSeconds != null ? ` · ${escape(j.compare.recognitionSeconds)} s de reconocimiento · ${escape(j.compare.warnings)} avisos` : ''}
             ${j.compare.interpretationSeconds != null ? ` · ${escape(j.compare.interpretationSeconds)} s de interpretación` : ''}
@@ -287,7 +297,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     .map(({ e, marked: flag, at }) => {
       const length = fraction(e.dur);
       const name = quarterNames[length] ?? `${Number(length.toFixed(3))} negras`;
-      return `<li${flag ? ' class="import-diff"' : ''}>tiempo ${Number((at + 1).toFixed(3))} ? ${e.rest ? 'silencio' : escape(e.pitch)} ? ${name}</li>`;
+      return `<li${flag ? ' class="import-diff"' : ''}>tiempo ${Number((at + 1).toFixed(3))} · ${e.rest ? 'silencio' : escape(e.pitch)} · ${name}</li>`;
     }).join('');
   async function renderReview(job, selectedBar) {
     await repairSave;
@@ -318,6 +328,11 @@ export function bindScoreImport({ sound, midi, installed }) {
     const exportsList = (exports) => exports?.length > 1 ? `<ul>${exports.map((item) =>
       `<li>${escape(item.file)} · ${item.pages?.length ? `páginas ${item.pages.map(escape).join(', ')}` : 'páginas sin confirmar'}</li>`
     ).join('')}</ul>` : '';
+    const midiCheck = report.midi_verification;
+    const midiSummary = midiCheck ? `<p class="small muted"><strong>Verificación MIDI · ${escape(job.midiSource?.name || 'archivo asociado')}:</strong>
+      ${midiCheck.status === 'aligned'
+        ? `alineación disponible en ${Number(midiCheck.matched_groups) || 0} grupos de ataque (${Math.round((Number(midiCheck.pitch_overlap) || 0) * 100)} % de solapamiento indicativo), ${midiCheck.units?.length || 0} compases discrepantes. El solapamiento no es una métrica de precisión. El MIDI aporta evidencia de interpretación, no determina por sí solo duraciones escritas; coteja que sea el mismo arreglo.`
+        : `sin comparación concluyente: ${escape(midiCheck.reason || 'alineación insuficiente')}. No se han aplicado cambios.`}</p>` : '';
     $('setup').hidden = true;
     const pane = $('review');
     pane.hidden = false;
@@ -340,6 +355,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       ${!draft && importStage[report.stage] ? `<p class="small muted">Etapa: ${importStage[report.stage]}</p>` : ''}
       ${report.failed_pages?.length ? `<p>Páginas del PDF sin sistemas detectados: ${report.failed_pages.map(escape).join(', ')}.</p>` : ''}
       ${report.contrast_pages?.length ? `<p>Contraste ajustado en las páginas ${report.contrast_pages.map(escape).join(', ')}. La vista del PDF sigue mostrando el original.</p>` : ''}
+      ${midiSummary}
       ${report.preview_error ? `<p>${escape(report.preview_error)}</p>` : ''}
       ${report.reused_musicxml ? '<p class="small muted">Se reutilizó el MusicXML del intento anterior.</p>' : ''}
       ${!report.strategies?.length ? exportsList(report.exports) : ''}
@@ -1045,7 +1061,23 @@ export function bindScoreImport({ sound, midi, installed }) {
       const relatedTo = (issue) => issue?.cause ? active().filter((i) => reviewIssues[i].cause === issue.cause) : [];
       function renderDiscrepancy(issue) {
         const unit = issue?.crosscheck;
-        box.hidden = !unit;
+        const midiUnit = issue?.cause === 'midi' ? issue.midi : null;
+        box.hidden = !unit && !midiUnit;
+        if (midiUnit) {
+          const listed = (notes) => notes?.length
+            ? notes.map((note) => `${escape(midiPitchName(note.pitch))}${Number.isInteger(note.staff) ? ` · pentagrama ${note.staff}` : ''}`).join(', ')
+            : 'ninguna';
+          const mismatches = [...(midiUnit.missing || []).map((pitch) => `falta en MIDI: ${escape(midiPitchName(pitch))}`),
+            ...(midiUnit.extra || []).map((pitch) => `extra en MIDI: ${escape(midiPitchName(pitch))}`)];
+          box.innerHTML = `<p class="small"><strong>Compás ${escape(measures[issue.index].oido ?? issue.index + 1)} · cotejo con MIDI.</strong> ${escape(issue.message)}</p>
+            <p>MusicXML: ${listed(midiUnit.score)}<br>MIDI: ${listed(midiUnit.midi)}</p>
+            <p>${mismatches.length ? mismatches.join(' · ') : 'Diferencia localizada en el orden o agrupación de ataques.'}</p>
+            <p class="small muted">${midiUnit.timing_suspected
+              ? 'La discrepancia podría deberse a tempo, rubato, arpegio, repetición u ornamentación.'
+              : 'No se infieren duraciones escritas desde el MIDI. Verifica que ambas fuentes sean del mismo arreglo antes de aceptar una altura propuesta.'}
+            ${issue.proposal ? ' La propuesta solo cambia una nota y puede deshacerse desde el historial.' : ''}</p>`;
+          return;
+        }
         if (!unit) return;
         const first = readingLines(unit.primary, unit.differences[0]), second = readingLines(unit.secondary, unit.differences[1]);
         const hand = unit.staff === 1 ? 'superior (normalmente mano derecha)' : 'inferior (normalmente mano izquierda)';
@@ -1054,8 +1086,11 @@ export function bindScoreImport({ sound, midi, installed }) {
           <div class="import-grid"><div><h5>Copisteria</h5><ol>${first || '<li>Sin figuras</li>'}</ol></div>
           <div><h5>HOMR</h5><ol>${second || '<li>Sin figuras</li>'}</ol></div></div>
           <div class="import-actions"><button type="button" data-cc-primary>Es correcto lo de Copisteria</button>
-          ${unit.adopt && !referencePdf && canPatchPitch ? '<button type="button" data-cc-homr>Usar lo de HOMR en este pentagrama</button>' : ''}
-          <span class="small muted">Si ninguna es correcta, usa «Ver esta figura» y corrige el compás. «Posponer» la deja para después.</span></div>`;
+          ${unit.patches?.length && !referencePdf && canPatchPitch ?
+            `<button type="button" data-cc-homr>Corregir ${unit.patches.length} ${unit.patches.length === 1 ? 'altura' : 'alturas'} con HOMR, conservando la notación</button>` : ''}
+          <span class="small muted">${unit.patches?.length ?
+            'Solo cambiará la altura de las notas naturales alineadas con el mismo ataque y duración; articulaciones, ligaduras, digitaciones, adornos y expresiones reconocidos se conservan.' :
+            'La diferencia no admite una corrección automática localizada segura. Coteja el compás y corrígelo con el editor. «Posponer» la deja para después.'}</span></div>`;
         const resolve = (fn) => act(async () => {
           if (saving) return;
           saving = true;
@@ -1085,8 +1120,9 @@ export function bindScoreImport({ sound, midi, installed }) {
           : issue?.sourceFix === 'rest' ? 'Ver silencios superpuestos' : 'Ver esta figura';
         const related = relatedTo(issue);
         relatedIssue.hidden = related.length < 2;
-        proposal.hidden = !issue?.proposal || !canPatchPitch || !!referencePdf;
-        if (!proposal.hidden) proposal.textContent = `Confirmar ${writtenPitch(issue.proposal)} tras cotejar`;
+        proposal.hidden = !issue?.proposal || !canPatchPitch || (!!referencePdf && issue?.cause !== 'midi');
+        if (!proposal.hidden) proposal.textContent = issue?.cause === 'midi'
+          ? `Aplicar propuesta MIDI: ${writtenPitch(issue.proposal)}` : `Confirmar ${writtenPitch(issue.proposal)} tras cotejar`;
         restore.hidden = !deferred.size;
         restore.disabled = saving;
         if (!issue) {
@@ -2184,6 +2220,20 @@ export function bindScoreImport({ sound, midi, installed }) {
     await refreshSources(first);
     message(errors.join(' · '));
   });
+  $('midi-files').onchange = act(async () => {
+    const files = [...$('midi-files').files];
+    $('midi-files').value = '';
+    let first;
+    const errors = [];
+    for (const file of files) {
+      message(`Abriendo MIDI ${file.name}…`);
+      try { const source = await api(`sources?name=${encodeURIComponent(file.name)}`, 'POST', file); first ??= source.id; }
+      catch (e) { errors.push(`${file.name}: ${e.message}`); }
+    }
+    await refreshSources();
+    if (first) $('midi-source').value = first;
+    message(errors.join(' · ') || (first ? 'MIDI validado y asociado al PDF seleccionado.' : ''));
+  });
   $('reference-source').onchange = () => {
     const pdf = sources.find((source) => source.id === $('reference-source').value);
     $('reference-pages').disabled = !pdf;
@@ -2198,6 +2248,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       const pdf = !selected.pages && sources.find((source) => source.id === $('reference-source').value);
       const referencePdf = pdf && { id: pdf.id, pages: pageSelection($('reference-pages').value, pdf.pages) };
       await api('jobs', 'POST', { ...fields, source: selected.id, pages, ...(referencePdf && { referencePdf }),
+        ...(fields.midiSource && { midiSource: fields.midiSource }),
         meter: meterValue(fields.meter), tempo: Number(fields.tempo) || null });
       await refreshJobs();
       message('Pieza guardada. Puedes elegir otras páginas del mismo documento.');

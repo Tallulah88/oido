@@ -25,6 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 document_spec = spec_from_file_location('score_document', Path(__file__).with_name('score-document.py'))
 document = module_from_spec(document_spec)
 document_spec.loader.exec_module(document)
+midi_spec = spec_from_file_location('score_midi', Path(__file__).with_name('score-midi.py'))
+score_midi = module_from_spec(midi_spec)
+midi_spec.loader.exec_module(score_midi)
 LIMIT = 16 * 1024 * 1024
 MAJOR = dict(enumerate(('Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'), -7))
 MINOR = dict(enumerate(('Abm', 'Ebm', 'Bbm', 'Fm', 'Cm', 'Gm', 'Dm', 'Am', 'Em', 'Bm', 'F#m', 'C#m', 'G#m', 'D#m', 'A#m'), -7))
@@ -1737,6 +1740,21 @@ def make_draft(source, args, workspace):
         root = read_score(source)
         if getattr(args, 'compare_engine', None) == 'homr':
             homr_header_measures(root, report, getattr(args, 'homr_header_confirmed', False))
+        if midi_file := getattr(args, 'midi_file', None):
+            try:
+                midi = score_midi.parse_midi(Path(midi_file).read_bytes())
+                parts = [part for part in root.findall('part') if part.get('id') == getattr(args, 'part', None)]
+                if not getattr(args, 'part', None) and len(root.findall('part')) == 1:
+                    parts = root.findall('part')
+                if len(parts) == 1:
+                    report['midi_verification'] = score_midi.verify(root, midi, parts[0].get('id'))
+                else:
+                    report['midi_verification'] = {'version': score_midi.VERSION, 'status': 'unavailable',
+                        'reason': 'Selecciona una única parte musical antes de comparar el MIDI.'}
+            except (OSError, ValueError) as exc:
+                report['midi_verification'] = {'version': score_midi.VERSION, 'status': 'unavailable',
+                                                'reason': str(exc)}
+                report['warnings'].append({'message': f'No se pudo verificar el MIDI asociado: {exc}'})
         song = convert(root, args, report)
         if report.get('issues'):
             issue = report['issues'][0]

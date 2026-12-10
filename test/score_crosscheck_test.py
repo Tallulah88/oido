@@ -59,6 +59,15 @@ class CrosscheckTests(unittest.TestCase):
         self.assertEqual(flagged[2, 1]['kind'], 'unpaired-bar')
         self.assertEqual(flagged[0, 1]['differences'], [[1], [1]])
 
+    def test_local_pitch_suggestion_is_only_for_an_unambiguous_natural_attack(self):
+        first = score(TWO_STAVES)
+        second = score(event('C5', 2) + event('E5', 2) + '<backup><duration>4</duration></backup>' + event('C3', 4, 2))
+        unit = next(u for u in crosscheck.crosscheck(first, second)['units'] if u['status'] == 'differ')
+        self.assertEqual(unit['patches'], [{'ordinal': 1, 'from': 'D5', 'to': 'E5', 'step': 'E', 'alter': 0, 'octave': 5}])
+        accidental = score('<attributes><key><fifths>1</fifths></key></attributes>' + TWO_STAVES)
+        self.assertEqual(crosscheck.localized_pitch_patches(
+            crosscheck.extract(accidental)[0], crosscheck.extract(second)[0]), [])
+
     def test_only_a_gapless_single_voice_can_replace_a_staff(self):
         gap = score(event('C5', 2) + '<forward><duration>2</duration></forward>' + event('D5', 1))
         self.assertIsNone(crosscheck.adoptable(crosscheck.extract(gap)[0]))
@@ -81,6 +90,46 @@ class CrosscheckTests(unittest.TestCase):
         staff_one = [(n.findtext('pitch/step'), n.findtext('duration')) for n in visible if n.findtext('staff') == '1']
         self.assertEqual(staff_one, [('C', '2'), ('E', '2')])
         self.assertEqual([n.findtext('pitch/step') for n in visible if n.findtext('staff') == '2'], ['C'])
+
+    def test_local_pitch_patch_preserves_all_other_note_notation(self):
+        tied = event('G5', 1).replace('</note>',
+            '<tie type="start"/><notations><tied type="start"/></notations></note>')
+        ornamented = score(event('C5', 2) + event('D5', 2).replace(
+            '</note>', '<notations><articulations><staccato/></articulations><ornaments><trill-mark/></ornaments>'
+            '</notations><notations><technical><fingering>2</fingering></technical></notations></note>') + tied +
+            '<backup><duration>5</duration></backup>' + event('C3', 5, 2))
+        alternative = score(event('C5', 2) + event('E5', 2) + tied +
+                            '<backup><duration>5</duration></backup>' + event('C3', 5, 2))
+        unit = next(u for u in crosscheck.crosscheck(ornamented, alternative)['units'] if u['status'] == 'differ')
+        self.assertEqual(len(unit['patches']), 1)
+        measures = ornamented.find('part').findall('measure')
+        target = measures[0].findall('note')[1]
+        tied_note = measures[0].findall('note')[2]
+        tied_before = ET.tostring(tied_note)
+        before = [(child.tag, ET.tostring(child)) for child in target if child.tag != 'pitch']
+        op = {'kind': 'patch-secondary-pitches', 'version': 1, 'source': 'homr', 'staff': 1,
+              'patches': unit['patches']}
+        suppressed, changed = document.apply_source_measure_edits(
+            measures, {'0': {'target': {'id': 'm1'}, 'operation': op}})
+        self.assertFalse(suppressed)
+        self.assertEqual(changed, {0})
+        self.assertEqual(target.findtext('pitch/step'), 'E')
+        self.assertEqual(ET.tostring(tied_note), tied_before)
+        self.assertEqual(before, [(child.tag, ET.tostring(child)) for child in target if child.tag != 'pitch'])
+        self.assertIsNotNone(target.find('notations/articulations/staccato'))
+        self.assertIsNotNone(target.find('notations/ornaments/trill-mark'))
+        self.assertIsNotNone(target.find('notations/technical/fingering'))
+
+    def test_local_pitch_patch_rejects_an_inherited_key_signature(self):
+        first = score(TWO_STAVES, TWO_STAVES)
+        key = ET.SubElement(first.find('part').find('measure').find('attributes'), 'key')
+        ET.SubElement(key, 'fifths').text = '1'
+        measures = first.find('part').findall('measure')
+        operation = {'kind': 'patch-secondary-pitches', 'version': 1, 'source': 'homr', 'staff': 1,
+                     'patches': [{'ordinal': 0, 'from': 'C5', 'to': 'D5', 'step': 'D', 'alter': 0, 'octave': 5}]}
+        with self.assertRaises(ValueError):
+            document.apply_source_measure_edits(
+                measures, {'1': {'target': {'id': 'm2'}, 'operation': operation}})
 
     def test_a_tampered_step_is_rejected(self):
         first = score(TWO_STAVES)

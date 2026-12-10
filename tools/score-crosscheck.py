@@ -20,16 +20,18 @@ def extract(root):
     """Events per bar index. Parts are stacked as consecutive staves. Grace, cue and unpitched figures are skipped."""
     bars, offset = [], 0
     for part in root.findall('part'):
-        divisions, staves = F(1), 1
+        divisions, staves, fifths = F(1), 1, 0
         for i, measure in enumerate(part.findall('measure')):
             while len(bars) <= i:
                 bars.append([])
+            first = len(bars[i])
             cursor = onset = F(0)
             ordinal = -1
             for el in measure:
                 if el.tag == 'attributes':
                     divisions = _number(el.findtext('divisions'), divisions) or divisions
                     staves = int(el.findtext('staves') or staves)
+                    fifths = int(el.findtext('key/fifths') or fifths)
                 elif el.tag in ('backup', 'forward'):
                     delta = _number(el.findtext('duration')) / divisions
                     cursor += delta if el.tag == 'forward' else -delta
@@ -50,7 +52,15 @@ def extract(root):
                                  int(el.findtext('pitch/octave')))
                     bars[i].append({'bar': i, 'ordinal': ordinal, 'onset': onset, 'dur': length,
                                     'staff': offset + int(el.findtext('staff') or 1), 'rest': rest,
-                                    'hidden': el.get('print-object') == 'no', 'pitch': pitch})
+                                    'hidden': el.get('print-object') == 'no', 'pitch': pitch,
+                                    'key_fifths': fifths, 'accidental': el.find('accidental') is not None,
+                                    'tie': bool(el.findall('tie') or el.findall('notations/tied'))})
+            safe_natural = (not any(note.find('accidental') is not None or
+                                     (note.findtext('pitch/alter') and F(note.findtext('pitch/alter')) != 0)
+                                     for note in measure.findall('note')) and
+                            all(int(key.findtext('fifths') or 0) == 0 for key in measure.findall('attributes/key')))
+            for event in bars[i][first:]:
+                event['safe_natural'] = safe_natural
         offset += staves
     return bars
 
@@ -135,6 +145,47 @@ def _kind(first, second):
     return 'rhythm'
 
 
+def localized_pitch_patches(first, second):
+    """Return only unambiguous natural-pitch changes at identical written attacks."""
+    slots_a, slots_b = {}, {}
+    for event in first:
+        slots_a.setdefault((event['onset'], event['dur']), []).append(event)
+    for event in second:
+        slots_b.setdefault((event['onset'], event['dur']), []).append(event)
+    if slots_a.keys() != slots_b.keys():
+        return []
+    patches = []
+    for key, left in slots_a.items():
+        right = slots_b[key]
+        if len(left) != len(right) or sum(e['rest'] for e in left) != sum(e['rest'] for e in right):
+            return []
+        left_notes = [e for e in left if not e['rest']]
+        right_notes = [e for e in right if not e['rest']]
+        remaining = list(right_notes)
+        unmatched = []
+        for event in left_notes:
+            match = next((i for i, other in enumerate(remaining) if event['pitch'] == other['pitch']), None)
+            if match is None:
+                unmatched.append(event)
+            else:
+                remaining.pop(match)
+        if len(unmatched) != len(remaining):
+            return []
+        while unmatched and remaining:
+            if len(unmatched) != 1 or len(remaining) != 1:
+                return []
+            original, alternative = unmatched.pop(), remaining.pop()
+            if (original['pitch'][1] != 0 or alternative['pitch'][1] != 0 or
+                    original['key_fifths'] != 0 or original['accidental'] or alternative['accidental'] or
+                    original['tie'] or alternative['tie'] or
+                    not original['safe_natural'] or not alternative['safe_natural']):
+                return []
+            patches.append({'ordinal': original['ordinal'], 'from': _spell(original['pitch']),
+                            'to': _spell(alternative['pitch']), 'step': alternative['pitch'][0],
+                            'alter': 0, 'octave': alternative['pitch'][2]})
+    return patches
+
+
 def adoptable(events):
     """One monophonic voice (chords allowed) with no gaps and no overlaps, or None.
 
@@ -182,6 +233,8 @@ def crosscheck(primary, secondary, *, primary_sha=None, secondary_sha=None):
             if not same:
                 unit |= {'kind': _kind(mine, theirs), 'primary': [_describe(e) for e in mine],
                          'secondary': [_describe(e) for e in theirs], 'differences': list(_delta(mine, theirs))}
+                if patches := localized_pitch_patches(mine, theirs):
+                    unit['patches'] = patches
                 if theirs and (adopt := adoptable(theirs)):
                     unit['adopt'] = adopt
             units.append(unit)

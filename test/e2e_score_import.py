@@ -2,7 +2,9 @@
 import argparse
 from collections import deque
 from contextlib import contextmanager
+from copy import deepcopy
 from hashlib import sha256
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 import tempfile
 from threading import Thread
 import time
+from types import SimpleNamespace
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
@@ -20,9 +23,471 @@ from playwright.sync_api import expect, sync_playwright
 import fixtures
 from e2e_songs import start
 from e2e_pieces import press
-from import_score_test import ATTR, BACK, FIXTURE, note
+from import_score_test import ATTR, BACK, FIXTURE, importer as score_importer, note
+from score_midi_test import make_midi
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def inject_discrepancy_fixture(work, job_id):
+    """Make a controlled alternative reading from the recognized source for GUI workflow testing."""
+    jobs = work / 'data' / 'imports' / 'gui' / 'jobs'
+    state_path = jobs / job_id / 'state.json'
+    state = json.loads(state_path.read_text(encoding='utf-8'))
+    folder = jobs / job_id / state['folder']
+    report_path = folder / 'revision.json'
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    export = folder / report['musicxml']
+    root = ET.parse(export).getroot()
+    measures = root.find('part').findall('measure')
+
+    def safe_measure(measure):
+        return (all(int(key.findtext('fifths') or 0) == 0 for key in measure.findall('attributes/key')) and
+                not any(note.find('accidental') is not None or
+                        (note.findtext('pitch/alter') and int(note.findtext('pitch/alter')) != 0)
+                        for note in measure.findall('note')))
+
+    def staff_notes(measure, staff='1'):
+        return [note for note in measure.findall('note')
+                if note.find('pitch') is not None and note.findtext('staff', '1') == staff]
+
+    first, second = staff_notes(measures[0])[0], staff_notes(measures[1])[0]
+    original_tie_pitch = deepcopy(first.find('pitch'))
+    second.remove(second.find('pitch'))
+    second.insert(0, original_tie_pitch)
+    for note, tie_kind in ((first, 'start'), (second, 'stop')):
+        duration_at = list(note).index(note.find('duration')) + 1
+        note.insert(duration_at, ET.Element('tie', type=tie_kind))
+        notations = note.find('notations')
+        if notations is None:
+            notations = ET.SubElement(note, 'notations')
+        ET.SubElement(notations, 'tied', type=tie_kind)
+
+    measure = measures[0]
+    if not safe_measure(measure):
+        raise AssertionError('The synthetic control bar must use natural pitches with no key signature.')
+    target = next((note for note in staff_notes(measure, '2')
+                   if not note.findall('tie') and not note.findall('notations/tied')), None)
+    if target is None:
+        raise AssertionError('No unlinked source note is available for the crosscheck control.')
+    pitch = target.find('pitch')
+    source_step = pitch.findtext('step')
+    target_step = {'C': 'D', 'D': 'E', 'E': 'F', 'F': 'G', 'G': 'A', 'A': 'B', 'B': 'C'}[source_step]
+    notations = target.find('notations')
+    if notations is None:
+        notations = ET.SubElement(target, 'notations')
+    articulations = ET.SubElement(notations, 'articulations')
+    ET.SubElement(articulations, 'staccato')
+    ornaments = ET.SubElement(notations, 'ornaments')
+    ET.SubElement(ornaments, 'trill-mark')
+    technical = ET.SubElement(notations, 'technical')
+    ET.SubElement(technical, 'fingering').text = '2'
+
+    direction = ET.Element('direction')
+    ET.SubElement(ET.SubElement(direction, 'direction-type'), 'words').text = 'dolce'
+    ET.SubElement(ET.SubElement(direction, 'direction-type'), 'dynamics').append(ET.Element('p'))
+    measure = measures[0]
+    insert_at = next((i + 1 for i, child in enumerate(measure) if child.tag == 'attributes'), 0)
+    measure.insert(insert_at, direction)
+
+    primary_data = ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    export.write_bytes(primary_data)
+    primary_hash = sha256(primary_data).hexdigest()
+    secondary = deepcopy(root)
+    secondary_target = secondary.findall('part')[0].findall('measure')[0].findall('note')[
+        measures[0].findall('note').index(target)]
+    secondary_pitch = secondary_target.find('pitch')
+    secondary_pitch.find('step').text = target_step
+    secondary_data = ET.tostring(secondary, encoding='utf-8', xml_declaration=True)
+    second_path = folder / 'second-homr.musicxml'
+    second_path.write_bytes(secondary_data)
+
+    spec = importlib.util.spec_from_file_location('score_crosscheck_e2e', ROOT / 'tools' / 'score-crosscheck.py')
+    crosscheck = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(crosscheck)
+    check = crosscheck.crosscheck(root, secondary, primary_sha=primary_hash,
+                                  secondary_sha=sha256(secondary_data).hexdigest())
+    unit = next((item for item in check['units'] if item['bar'] == 0 and item['staff'] == 2), None)
+    if not unit or not unit.get('patches'):
+        raise AssertionError((unit, check['summary']))
+    report['musicxml_sha256'] = primary_hash
+    report['review_document']['sha256'] = primary_hash
+    report['crosscheck'] = check
+    report['second_reading'] = {'engine': 'homr', 'status': 'ready', 'musicxml': second_path.name,
+                                'musicxml_sha256': check['secondary_sha256'], 'raster_dpi': 200}
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return {'job_id': job_id, 'title': state['title'], 'bar': 0, 'staff': 2, 'source_step': source_step,
+            'target_step': target_step, 'target_octave': int(pitch.findtext('octave')),
+            'target_ordinal': next(i for i, note in enumerate(measures[0].findall('note')) if note is target),
+            'tie_pitch': original_tie_pitch.findtext('step'), 'old_folder': state['folder']}
+
+
+def midi_number(step, octave):
+    return (octave + 1) * 12 + {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}[step]
+
+
+def matching_midi_fixture(pdf, work):
+    baseline = work / 'midi-baseline'
+    baseline.mkdir()
+    spec = importlib.util.spec_from_file_location('score_compare_midi_e2e', ROOT / 'tools' / 'score-compare.py')
+    comparison = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(comparison)
+    options = SimpleNamespace(compare_engine='copisteria', pages=None, title='MIDI baseline', part=None,
+                              level=2, meter=None, key=None, pickup=None, tempo=None, review_source=True,
+                              override_header=True,
+                              compare_recognize=lambda *args: comparison.recognize(score_importer, *args))
+    score_importer.make_draft(pdf.resolve(), options, baseline.resolve())
+    report = json.loads((baseline / 'revision.json').read_text(encoding='utf-8'))
+    if not report.get('musicxml'):
+        raise AssertionError(f'Could not create a Copisteria MIDI fixture: {report.get("error")}')
+    root = score_importer.read_score(baseline / report['musicxml'])
+    part = root.findall('part')[0]
+    groups = score_importer.score_midi._score_groups(root, part.get('id'))
+    attacks = [(int(group['onset'] * 480), note['pitch'], 180)
+               for group in groups for note in group['notes']]
+    natural = {0, 2, 4, 5, 7, 9, 11}
+    candidate = next(((group, event) for group in groups for event in group['notes']
+                      if event['key_fifths'] == 0 and
+                      not event['accidental'] and not event['tie'] and event['pitch'] % 12 in natural and
+                      any(21 <= event['pitch'] + offset <= 108 and (event['pitch'] + offset) % 12 in natural
+                          and event['pitch'] + offset not in {note['pitch'] for note in group['notes']}
+                          for offset in (2, -2))), None)
+    if candidate is None:
+        sample = [(group['bar'], group['onset'], group['notes']) for group in groups[:6]]
+        raise AssertionError(f'No unambiguous natural note is available for the MIDI correction control: '
+                             f'{report.get("error")} / {sample!r}')
+    group, event = candidate
+    target = next(event['pitch'] + offset for offset in (2, -2)
+                  if 21 <= event['pitch'] + offset <= 108 and (event['pitch'] + offset) % 12 in natural)
+    tick = int(group['onset'] * 480)
+    attack_index = next(i for i, attack in enumerate(attacks) if attack[:2] == (tick, event['pitch']))
+    attacks[attack_index] = (tick, target, 180)
+    midi_file = work / 'same-arrangement.mid'
+    midi_file.write_bytes(make_midi(attacks))
+    source_note = part.findall('measure')[group['bar']].findall('note')[event['ordinal']]
+    target_step = score_importer.score_midi.NATURAL_BY_CLASS[target % 12]
+    target_octave = target // 12 - 1
+    return {'path': midi_file, 'bar': group['bar'], 'event': event['ordinal'],
+            'source_step': source_note.findtext('pitch/step'), 'source_octave': int(source_note.findtext('pitch/octave')),
+            'target_step': target_step, 'target_octave': target_octave, 'target_midi': target}
+
+
+def run_midi_assisted_workflow(url, work, headed, screenshots=None):
+    from omr_reference_probe import render
+
+    xml, pdf = work / 'midi-control.musicxml', work / 'midi-control.pdf'
+    bars = ''.join(f'<measure number="{i}">{ATTR if i == 1 else ""}'
+                   f'{note(pitch, 8, "half")}<backup><duration>8</duration></backup>'
+                   f'{note("C3", 8, "half", staff=2)}</measure>'
+                   for i, pitch in enumerate(('C4', 'D4', 'E4', 'F4'), 1))
+    xml.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                   f'</score-part></part-list><part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
+    assert render(xml, pdf) == 1
+    fixture = matching_midi_fixture(pdf, work)
+
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.locator('[data-import-files]').set_input_files(str(pdf))
+        page.locator('[data-import-source]').select_option(label='midi-control.pdf · 1 páginas')
+        page.locator('[data-import-midi-files]').set_input_files(str(fixture['path']))
+        expect(page.locator('[data-import-midi-source] option').filter(has_text='same-arrangement.mid')).to_have_count(1)
+        page.locator('[data-import-midi-source]').select_option(label='same-arrangement.mid')
+        page.get_by_label('Título', exact=True).fill('Control de MIDI asistido')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control de MIDI asistido')
+        expect(row.get_by_role('button', name='Revisar')).to_be_visible(timeout=90_000)
+        fixture['job_id'] = row.locator('[data-action="review"]').get_attribute('data-job')
+        fixture['title'] = 'Control de MIDI asistido'
+
+        def review():
+            return page.request.get(url + f"/api/score-import/jobs/{fixture['job_id']}/review").json()
+
+        def job_state():
+            path = work / 'data' / 'imports' / 'gui' / 'jobs' / fixture['job_id']
+            state = json.loads((path / 'state.json').read_text(encoding='utf-8'))
+            report = json.loads((path / state['folder'] / 'revision.json').read_text(encoding='utf-8'))
+            return path, state, report
+
+        def wait_reanalysis(old_folder):
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                status = page.request.get(url + '/api/score-import/jobs').json()
+                job = next(item for item in status if item['id'] == fixture['job_id'])
+                if job['folder'] != old_folder and job['status'] in ('revisar', 'error'):
+                    return
+                page.wait_for_timeout(400)
+            raise AssertionError('The MIDI correction history did not finish its reanalysis.')
+
+        before = review()
+        verification = before['report'].get('midi_verification', {})
+        assert verification.get('status') == 'aligned', verification
+        incident = next((item for item in before['incidents']
+                         if item.get('cause') == 'midi' and item['index'] == fixture['bar']), None)
+        assert incident and incident.get('proposal'), before['incidents']
+        assert incident['proposal']['step'] == fixture['target_step'], incident
+
+        row.get_by_role('button', name='Revisar').click()
+        issue = page.locator('[data-review-crosscheck]')
+        for _ in range(len(before['incidents']) + 1):
+            if issue.is_visible() and 'cotejo con MIDI' in (issue.text_content() or ''):
+                break
+            page.locator('[data-review-next-issue]').click()
+        expect(issue).to_contain_text('MIDI')
+        expect(issue).to_contain_text(fixture['target_step'])
+        proposal = page.locator('[data-review-proposal]')
+        expect(proposal).to_be_visible()
+        expect(proposal).to_contain_text('propuesta MIDI')
+        old_folder = job_state()[1]['folder']
+        proposal.click()
+        wait_reanalysis(old_folder)
+        expect(page.locator('[data-import-message]')).to_contain_text('Altura guardada', timeout=120_000)
+        corrected = review()
+        reviewed_note = corrected['report']['measures'][fixture['bar']]['notes'][fixture['event']]
+        assert (reviewed_note['step'], int(reviewed_note['octave'])) == (
+            fixture['target_step'], fixture['target_octave']), reviewed_note
+        assert not [item for item in corrected['incidents'] if item.get('cause') == 'midi'], corrected['incidents']
+
+        jobs, state, report = job_state()
+        primary = score_importer.read_score(jobs / state['folder'] / report['musicxml'])
+        document, _, deferred, _ = score_importer.document.materialize_document(
+            primary, {'sha256': report['musicxml_sha256'], 'part': report['preview_part']},
+            repairs=state['options'].get('repairs'), edits=state['options'].get('note_edits'),
+            bound_source=state['options'].get('note_edit_source'), projection_edits=state.get('projectionEdits', ()))
+        assert not deferred
+        document_note = document.find('part').findall('measure')[fixture['bar']].findall('note')[fixture['event']]
+        assert (document_note.findtext('pitch/step'), int(document_note.findtext('pitch/octave'))) == (
+            fixture['target_step'], fixture['target_octave'])
+        document_toggle = page.locator('[data-review-document-toggle]')
+        if document_toggle.get_attribute('aria-expanded') == 'false':
+            document_toggle.click()
+        expect(page.locator('[data-review-document-image] img')).to_be_visible()
+        expect(page.locator('[data-review-document-status]')).to_contain_text('MusicXML guardado')
+        if screenshots:
+            screenshots.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=screenshots / 'oido-midi-document.png', full_page=True)
+        page.get_by_role('button', name='Ver partitura de práctica').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        expect(page.locator(f'[data-review-score] [data-notes~="{fixture["target_midi"]}"]')).to_have_count(1)
+
+        page.get_by_role('button', name='Volver al lote').click()
+        row.get_by_role('button', name='Revisar').click()
+        assert review()['report']['measures'][fixture['bar']]['notes'][fixture['event']]['step'] == fixture['target_step']
+        old_folder = job_state()[1]['folder']
+        page.get_by_role('button', name='Deshacer altura').click()
+        wait_reanalysis(old_folder)
+        expect(page.get_by_role('button', name='Rehacer altura')).to_be_enabled(timeout=30_000)
+        undone = review()
+        assert undone['report']['measures'][fixture['bar']]['notes'][fixture['event']]['step'] == fixture['source_step']
+        assert any(item.get('cause') == 'midi' for item in undone['incidents']), undone['incidents']
+        old_folder = job_state()[1]['folder']
+        page.get_by_role('button', name='Rehacer altura').click()
+        wait_reanalysis(old_folder)
+        redone = review()
+        assert redone['report']['measures'][fixture['bar']]['notes'][fixture['event']]['step'] == fixture['target_step']
+        assert not [item for item in redone['incidents'] if item.get('cause') == 'midi'], redone['incidents']
+        if errors:
+            raise AssertionError(errors)
+    return fixture
+
+
+def verify_restarted_midi(url, fixture, headed, screenshots=None):
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text=fixture['title'])
+        row.get_by_role('button', name='Revisar').click(timeout=30_000)
+        result = page.request.get(url + f"/api/score-import/jobs/{fixture['job_id']}/review").json()
+        reviewed_note = result['report']['measures'][fixture['bar']]['notes'][fixture['event']]
+        assert (reviewed_note['step'], int(reviewed_note['octave'])) == (
+            fixture['target_step'], fixture['target_octave']), reviewed_note
+        assert result['report']['midi_verification']['status'] == 'aligned'
+        assert not [item for item in result['incidents'] if item.get('cause') == 'midi'], result['incidents']
+        document_toggle = page.locator('[data-review-document-toggle]')
+        if document_toggle.get_attribute('aria-expanded') == 'false':
+            document_toggle.click()
+        expect(page.locator('[data-review-document-image] img')).to_be_visible()
+        page.get_by_role('button', name='Ver partitura de práctica').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        expect(page.locator(f'[data-review-score] [data-notes~="{fixture["target_midi"]}"]')).to_have_count(1)
+        if screenshots:
+            page.screenshot(path=screenshots / 'oido-midi-persisted.png', full_page=True)
+
+
+def run_discrepancy_review_workflow(url, work, headed, screenshots=None):
+    from omr_reference_probe import render
+
+    xml, pdf = work / 'crosscheck.musicxml', work / 'crosscheck.pdf'
+    bars = ''.join(f'<measure number="{i}">{ATTR if i == 1 else ""}'
+                   f'{note(pitch, 8, "half")}<backup><duration>8</duration></backup>'
+                   f'{note("C3", 8, "half", staff=2)}</measure>'
+                   for i, pitch in enumerate(('C4', 'D4', 'E4', 'F4'), 1))
+    xml.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                   f'</score-part></part-list><part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
+    assert render(xml, pdf) == 1
+
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.locator('[data-import-files]').set_input_files(str(pdf))
+        page.locator('[data-import-source]').select_option(label='crosscheck.pdf · 1 páginas')
+        page.get_by_label('Título', exact=True).fill('Control de discrepancias')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Control de discrepancias')
+        expect(row.get_by_role('button', name='Revisar')).to_be_visible(timeout=90_000)
+        job_id = row.locator('[data-action="review"]').get_attribute('data-job')
+        fixture = inject_discrepancy_fixture(work, job_id)
+
+        def review():
+            return page.request.get(url + f'/api/score-import/jobs/{job_id}/review').json()
+
+        def state_and_report():
+            jobs = work / 'data' / 'imports' / 'gui' / 'jobs' / job_id
+            state = json.loads((jobs / 'state.json').read_text(encoding='utf-8'))
+            report = json.loads((jobs / state['folder'] / 'revision.json').read_text(encoding='utf-8'))
+            return jobs, state, report
+
+        def wait_reanalysis(old_folder):
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                state = page.request.get(url + '/api/score-import/jobs').json()
+                job = next(item for item in state if item['id'] == job_id)
+                if job['folder'] != old_folder and job['status'] in ('revisar', 'error'):
+                    return
+                page.wait_for_timeout(400)
+            raise AssertionError('The source-pitch correction did not finish its reanalysis.')
+
+        row.get_by_role('button', name='Revisar').click()
+        before = review()
+        assert before['report']['crosscheck']['summary']['flagged'] == 1
+        issue = page.locator('[data-review-crosscheck]')
+        for _ in range(20):
+            if issue.is_visible():
+                break
+            page.locator('[data-review-next-issue]').click()
+        expect(issue).to_be_visible()
+        expect(issue).to_contain_text('Copisteria')
+        expect(issue).to_contain_text('HOMR')
+        expect(page.locator('[data-review-image] img')).to_be_visible()
+        patch_button = issue.locator('[data-cc-homr]')
+        expect(patch_button).to_be_visible()
+        expect(patch_button).to_contain_text('conservando la notación')
+        if screenshots:
+            screenshots.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=screenshots / 'oido-discrepancia-original.png', full_page=True)
+
+        jobs, state, report = state_and_report()
+        engraving_url = url + f'/api/score-import/jobs/{job_id}/engraving'
+
+        def rendered_note_y():
+            response = page.request.get(engraving_url, params={'attempt': state_and_report()[1]['folder'],
+                                                               'measure': fixture['bar']})
+            assert response.ok, response.text()
+            drawing = response.json()
+            hit = next(box for box in drawing['hitboxes']
+                       if box['id'] == f"m{fixture['bar'] + 1}:n{fixture['target_ordinal'] + 1}")
+            return hit['box'][1]
+
+        y_before = rendered_note_y()
+        old_folder = state['folder']
+        patch_button.click()
+        wait_reanalysis(old_folder)
+        expect(page.locator('[data-import-message]')).to_contain_text('Altura guardada', timeout=120_000)
+        adopted = review()
+        assert adopted['adoptedReadings'] == [{'bar': fixture['bar'], 'staff': fixture['staff']}]
+        target = adopted['report']['measures'][fixture['bar']]['notes'][fixture['target_ordinal']]
+        assert target['step'] == fixture['target_step'], target
+        y_after = rendered_note_y()
+        assert y_after != y_before, (y_before, y_after)
+
+        # Materialize the exact source document consumed by Verovio and assert every unrelated marking remains.
+        from omr_reference_probe import importer
+        jobs, state, report = state_and_report()
+        primary = importer.read_score(jobs / state['folder'] / report['musicxml'])
+        corrected, _, deferred, _ = importer.document.materialize_document(
+            primary, {'sha256': report['musicxml_sha256'], 'part': report['preview_part']},
+            repairs=state['options'].get('repairs'), edits=state['options'].get('note_edits'),
+            bound_source=state['options'].get('note_edit_source'))
+        assert not deferred
+        corrected_measures = corrected.find('part').findall('measure')
+        corrected_notes = corrected_measures[fixture['bar']].findall('note')
+        corrected_target = corrected_notes[fixture['target_ordinal']]
+        assert corrected_target.findtext('pitch/step') == fixture['target_step']
+        assert corrected_target.find('notations/articulations/staccato') is not None
+        assert corrected_target.find('notations/ornaments/trill-mark') is not None
+        assert corrected_target.find('notations/technical/fingering').text == '2'
+        assert corrected_measures[0].find('note/tie[@type="start"]') is not None
+        assert corrected_measures[1].find('note/tie[@type="stop"]') is not None
+        assert corrected_measures[0].find('direction/direction-type/words').text == 'dolce'
+        assert corrected_measures[0].find('direction/direction-type/dynamics/p') is not None
+
+        page.get_by_role('button', name='Volver al lote').click()
+        row.get_by_role('button', name='Revisar').click()
+        expect(page.locator('[data-review-document-toggle]')).to_be_visible(timeout=30_000)
+        practice_toggle = page.get_by_role('button', name='Ver partitura de práctica')
+        if practice_toggle.is_visible():
+            practice_toggle.click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        practice_pitch = midi_number(fixture['target_step'], fixture['target_octave'])
+        expect(page.locator(f'[data-review-score] [data-notes~="{practice_pitch}"]')).to_have_count(1)
+        if screenshots:
+            page.screenshot(path=screenshots / 'oido-discrepancia-practica.png', full_page=True)
+
+        page.get_by_role('button', name='Volver al lote').click()
+        row.get_by_role('button', name='Revisar').click()
+        persisted = review()
+        assert persisted['adoptedReadings'] == adopted['adoptedReadings']
+        assert persisted['report']['measures'][fixture['bar']]['notes'][fixture['target_ordinal']]['step'] == fixture['target_step']
+        old_folder = state_and_report()[1]['folder']
+        page.get_by_role('button', name='Deshacer cambio de compás').click()
+        wait_reanalysis(old_folder)
+        expect(page.locator('[data-import-message]')).to_contain_text('Altura guardada', timeout=120_000)
+        undone = review()
+        assert not undone['adoptedReadings']
+        assert undone['report']['measures'][fixture['bar']]['notes'][fixture['target_ordinal']]['step'] == fixture['source_step']
+        old_folder = state_and_report()[1]['folder']
+        page.get_by_role('button', name='Rehacer cambio de compás').click()
+        wait_reanalysis(old_folder)
+        expect(page.locator('[data-import-message]')).to_contain_text('Altura guardada', timeout=120_000)
+        redone = review()
+        assert redone['adoptedReadings'] == adopted['adoptedReadings']
+        assert redone['report']['measures'][fixture['bar']]['notes'][fixture['target_ordinal']]['step'] == fixture['target_step']
+
+    return fixture
+
+
+def verify_restarted_crosscheck(url, work, headed, fixture, screenshots=None):
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text=fixture['title'])
+        row.get_by_role('button', name='Revisar').click(timeout=30_000)
+        result = page.request.get(url + f"/api/score-import/jobs/{fixture['job_id']}/review").json()
+        assert result['adoptedReadings'] == [{'bar': fixture['bar'], 'staff': fixture['staff']}]
+        assert result['report']['measures'][fixture['bar']]['notes'][fixture['target_ordinal']]['step'] == fixture['target_step']
+        assert result['draft']
+        expect(page.locator('[data-review-image] img')).to_be_visible()
+        page.get_by_role('button', name='Ver partitura de práctica').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        expect(page.locator(f'[data-review-score] [data-notes~="{midi_number(fixture["target_step"], fixture["target_octave"])}"]')).to_have_count(1)
+        if screenshots:
+            page.screenshot(path=screenshots / 'oido-discrepancia-persistida.png', full_page=True)
 
 
 def run(url, pdf, weak_pdf, data, headed):
@@ -1930,19 +2395,24 @@ if __name__ == '__main__':
     modes.add_argument('--repair-pitch', action='store_true', help='Exercise a synthetic bad pitch next to a reference PDF')
     modes.add_argument('--repair-rhythm', action='store_true', help='Exercise synthetic graphical rhythm repair without a PDF')
     modes.add_argument('--valid-source', action='store_true', help='Exercise detector localization in a valid synthetic score')
+    modes.add_argument('--discrepancy-review', action='store_true',
+                       help='Exercise HOMR discrepancy adoption, undo, practice and persistence in Edge')
+    modes.add_argument('--midi-review', action='store_true',
+                       help='Exercise PDF plus MIDI review, localized correction, undo/redo and persistence in Edge')
     parser.add_argument('--screenshots', type=Path)
     parser.add_argument('--vector-evidence', action='store_true', help='Measure vector alignment using the existing --valid-source reading')
     args = parser.parse_args()
     if args.vector_evidence and not args.valid_source:
         parser.error('--vector-evidence requires --valid-source')
-    if args.pdf is None and not (args.repair_rhythm or args.valid_source):
-        parser.error('a PDF is required unless --repair-rhythm or --valid-source is used')
+    if args.pdf is None and not (args.repair_rhythm or args.valid_source or args.discrepancy_review or args.midi_review):
+        parser.error('a PDF is required unless a synthetic workflow is selected')
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
         work = Path(tmp)
         env = os.environ.copy()
         python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
         pdf = work / 'minueto.pdf'
-        if not (args.compare or args.repair_pitch or args.repair_rhythm or args.valid_source):
+        if not (args.compare or args.repair_pitch or args.repair_rhythm or args.valid_source or
+                args.discrepancy_review or args.midi_review):
             subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
                 'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
                 str(args.pdf), str(pdf)], check=True)
@@ -1961,6 +2431,10 @@ if __name__ == '__main__':
                 run_rhythm_workflow(url, work / 'data', args.headed, args.screenshots)
             elif args.valid_source:
                 saved = run_valid_source_workflow(url, work, args.headed, args.screenshots, args.vector_evidence)
+            elif args.discrepancy_review:
+                saved = run_discrepancy_review_workflow(url, work, args.headed, args.screenshots)
+            elif args.midi_review:
+                saved = run_midi_assisted_workflow(url, work, args.headed, args.screenshots)
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
@@ -1968,3 +2442,11 @@ if __name__ == '__main__':
             with review_server(args.install_root, work, assets) as url:
                 verify_restarted_review(url, args.headed, *saved)
             print('VALID SOURCE E2E OK: Edge, exact source links, repeated-passage review and persisted edits after restart')
+        elif args.discrepancy_review:
+            with review_server(args.install_root, work, assets) as url:
+                verify_restarted_crosscheck(url, work, args.headed, saved, args.screenshots)
+            print('DISCREPANCY REVIEW E2E OK: Edge, localized correction, preserved notation, undo/redo and restart persistence')
+        elif args.midi_review:
+            with review_server(args.install_root, work, assets) as url:
+                verify_restarted_midi(url, saved, args.headed, args.screenshots)
+            print('MIDI REVIEW E2E OK: Edge, PDF/MIDI alignment, localized correction, undo/redo and restart persistence')
