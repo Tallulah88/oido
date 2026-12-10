@@ -100,8 +100,7 @@ def synthetic(folder):
 
 def reference_rasters(folder, scratch):
     reference = folder / 'public.musicxml'
-    options = {'font': 'Bravura'} if reference.is_file() else None
-    if options is None:
+    if not reference.is_file():
         reference = folder / 'reference.musicxml'
     root = importer.read_score(reference)
     part, = root.findall('part')
@@ -127,7 +126,8 @@ def reference_rasters(folder, scratch):
     importer.ET.ElementTree(root).write(labelled, encoding='utf-8')
     pdf = labelled.with_suffix('.pdf')
     heads = []
-    if render(labelled, pdf, options, first_page_identified_heads=heads) != 1 or any(key not in oracle for key, _, _ in heads):
+    if render(labelled, pdf, {'font': 'Bravura'}, first_page_identified_heads=heads) != 1 or any(
+            key not in oracle for key, _, _ in heads):
         raise ValueError('Cannot identify the reference noteheads on one rendered page')
     image = page_image(pdf, 200)
     truth = [((x * image.width, y * image.height), *oracle[key]) for key, x, y in heads]
