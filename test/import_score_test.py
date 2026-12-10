@@ -112,7 +112,7 @@ class ImportScoreTests(unittest.TestCase):
             output.write_text(raw + ' ', encoding='utf-8')
             self.assertEqual(comparison.copisteria_note_boxes(root, output, image, 21)['P1'], [{}, {}])
 
-    def test_valid_draft_links_only_unambiguous_figures_in_rendered_voice_order(self):
+    def test_valid_draft_links_chord_members_but_not_padding_in_rendered_voice_order(self):
         chord = note('F4', 4, 'quarter', voice=4).replace('<note>', '<note><chord/>')
         xml = (f'<score-partwise><part id="P1"><measure number="8">{ATTR}'
                f'{note("D4", 4, "quarter", voice=4)}{chord}{note("E4", 4, "quarter", voice=4)}'
@@ -123,7 +123,7 @@ class ImportScoreTests(unittest.TestCase):
         report = {'measures': [], 'warnings': [], 'source_note_boxes': {'P1': [{str(i): {'page': 1} for i in range(4)}]}}
         song = importer.convert(importer.xml_root(xml.encode()), args, report)
         self.assertEqual((song['rh'], song['rh2']), ('rq A4q', '[D4 F4]q E4q'))
-        self.assertEqual(report['measures'][0]['figure_sources'], {'rh': [None, 3], 'rh2': [None, 2]})
+        self.assertEqual(report['measures'][0]['figure_sources'], {'rh': [None, 3], 'rh2': [[0, 1], 2]})
 
     def test_geometry_controls_cover_octaves_ledger_lines_and_between_staves(self):
         control = [

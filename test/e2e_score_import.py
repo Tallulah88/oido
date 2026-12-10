@@ -1502,6 +1502,47 @@ def test_mixed_chord(page, data, screenshots):
     print('Mixed chord: two written figures selectable separately, with no extra written rest')
 
 
+def test_document_chord_member(page, url, data):
+    source = data / 'acorde-documental.musicxml'
+    chord = note('C4', 8, 'half').replace('<note>', '<note><chord/>')
+    source.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                      f'</score-part></part-list><part id="P1"><measure number="1">{ATTR}'
+                      f'{note("G4", 8, "half")}{chord}{BACK}{note("C3", 8, "half", staff=2, voice=2)}'
+                      '</measure></part></score-partwise>', encoding='utf-8')
+    open_synthetic_review(page, source, 'Nota de un acorde')
+    job_id = page.locator('[data-import-jobs] li').filter(has_text='Nota de un acorde').locator(
+        '[data-action="review"]').get_attribute('data-job')
+    state_file = data / 'imports' / 'gui' / 'jobs' / job_id / 'state.json'
+    engraving = url + f'/api/score-import/jobs/{job_id}/engraving'
+
+    def positions():
+        state = json.loads(state_file.read_bytes())
+        response = page.request.get(engraving, params={'attempt': state['folder'], 'measure': 0})
+        assert response.ok, response.text()
+        document = response.json()
+        assert not document['hasProjectionEdits']
+        return {hit['id']: hit['box'][1] for hit in document['hitboxes']}
+
+    before = positions()
+    page.get_by_role('button', name='Ver documento guardado').click()
+    c = page.locator('[data-figure-id="m1:n2"]')
+    expect(c).to_be_visible()
+    c.press('Enter')
+    editor = page.locator('[data-correction]')
+    expect(editor.get_by_label('Nota', exact=True).and_(page.locator(':focus'))).to_have_value('C')
+    editor.get_by_role('button', name='Tomar altura del piano MIDI').click()
+    page.evaluate('''() => oido.midi.dispatchEvent(new CustomEvent('noteon', {
+        detail: { source: 'midi', note: 69 }
+    }))''')
+    assert sorted(editor.get_by_label('Nota', exact=True).evaluate_all('(items) => items.map(i => i.value)')) == ['A', 'G']
+    editor.get_by_role('button', name='Aplicar figura').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    after = positions()
+    assert after['m1:n2'] < before['m1:n2']
+    assert abs(after['m1:n1'] - before['m1:n1']) < .001
+    print('Document chord: selected C4 by source identity and changed only that note using MIDI')
+
+
 def test_cross_staff_tie(page, data, screenshots):
     source = data / 'ligadura-entre-pentagramas.musicxml'
     start_note = note('C4', 8, 'half', voice='melody:main', other='<tie type="start"/>')
@@ -1543,6 +1584,8 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_tied_transfer(page)
         test_confirm_partial_bar(page, data)
         test_mixed_chord(page, data, screenshots)
+        test_document_chord_member(page, url, data)
+        page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)
         assert not errors, errors
 

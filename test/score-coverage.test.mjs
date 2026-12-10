@@ -46,6 +46,25 @@ test('binds local rhythm changes to exact written attacks without treating rests
   assert.deepEqual(translate('C4q D4q rh'), []);
 });
 
+test('replays one chord pitch by written identity even when the change reorders the chord', () => {
+  const piece = { ...draft, rh: '[G4 C4]h' };
+  const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [
+    { oido: 1, id: 'm1', practice_lanes: { rh: { staff: 1, voice: '1' } },
+      figure_sources: { rh: [[0, 1]] },
+      notes: ['G', 'C'].map((step, i) => ({
+        id: `m1:n${i + 1}`, step, octave: '4', staff: '1', voice: '1', chord: !!i,
+        attack_exact: [0, 1], duration_exact: [2, 1],
+      })) },
+  ] };
+  const translate = (rh) => documentFigureEdits(piece, report, captureFigureEdits(piece, report, { rh }).operations);
+  assert.deepEqual(translate('[G4 A4]h')[0].changes, [{
+    id: 'm1:n2', before: { step: 'C', octave: 4, alter: 0 }, after: { step: 'A', octave: 4, alter: 0 },
+  }]);
+  assert.deepEqual(translate('[D4 A4]h'), []);
+  report.measures[0].figure_sources.rh[0] = null;
+  assert.deepEqual(translate('[G4 A4]h'), []);
+});
+
 test('captures only the changed voice sequence, preserving unrelated checks and rejecting another source', () => {
   const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [1, 2, 3].map((oido) =>
     ({ oido, id: `m${oido}`, practice_lanes: { rh: { staff: 1, voice: 'A:1' }, lh: { staff: 2, voice: 'bass' } } })) };

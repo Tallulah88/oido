@@ -783,7 +783,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       locateSourceNote = (index, event, selected = event != null) => {
         if (!selected && marks.has(sourceIndex(index))) { locateMeasure(index); return true; }
         const measure = report.measures?.[index];
-        const region = sourceBoxes[index]?.[event];
+        const region = Number.isInteger(event) ? sourceBoxes[index]?.[event] : undefined;
         if (referencePdf || !region || measure?.page !== region.page || !pages.includes(region.page)) {
           zoomRequest++;
           if (noteCrop) update();
@@ -1715,7 +1715,10 @@ export function bindScoreImport({ sound, midi, installed }) {
             documentStatus.textContent = 'La figura ya no coincide con la edición actual. Revisa la vista de práctica.';
             return;
           }
-          editor.select(match.staff, match.ordinal);
+          if (!editor.select(match.staff, match.ordinal, match.member)) {
+            documentStatus.textContent = 'La nota del acorde ya no coincide con el editor. Revisa la vista de práctica.';
+            return;
+          }
           if (!locateSourceNote(measure.index, hit.source, true)) locateMeasure(measure.index);
           documentStatus.textContent = `Seleccionada: ${hit.label}.`;
         }
@@ -1765,8 +1768,14 @@ export function bindScoreImport({ sound, midi, installed }) {
       if (!Number.isInteger(source) || source < 0) return null;
       const matches = fields.flatMap(({ dataset: { voice } }, staff) => {
         if (changedSourceBars?.[voice]?.includes(current) || voices[voice][current] !== openedVoices[voice][current]) return [];
-        return (measure.figure_sources?.[voice] ?? []).flatMap((identity, ordinal) =>
-          identity === source ? [{ staff, ordinal }] : []);
+        return (measure.figure_sources?.[voice] ?? []).flatMap((identity, ordinal) => {
+          if (identity === source) return [{ staff, ordinal }];
+          if (Array.isArray(identity) && identity.includes(source)) {
+            const member = measure.notes?.[source];
+            if (member?.step && !member.rest) return [{ staff, ordinal, member }];
+          }
+          return [];
+        });
       });
       return matches.length === 1 ? matches[0] : null;
     }
@@ -1803,9 +1812,10 @@ export function bindScoreImport({ sound, midi, installed }) {
       }
       editor.select(staff, ordinal);
       const key = fields[staff].dataset.voice;
+      const measure = report.measures?.find((m) => m.oido === firstBar + current);
       const source = !changedSourceBars?.[key]?.includes(current) && voices[key][current] === openedVoices[key][current]
-        ? report.measures?.[current]?.figure_sources?.[key]?.[ordinal] : null;
-      locateSourceNote(current, source, true);
+        ? measure?.figure_sources?.[key]?.[ordinal] : null;
+      if (Number.isInteger(measure?.index)) locateSourceNote(measure.index, source, true);
     });
     bar.onchange = act(() => {
       try { readBar(); } catch (error) { bar.value = current; throw error; }
@@ -1928,7 +1938,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       updateScore();
       if (Number.isInteger(event)) {
         const match = findPracticeFigure(report.measures[index], event);
-        if (match) editor.select(match.staff, match.ordinal);
+        if (match) editor.select(match.staff, match.ordinal, match.member);
         if (!locateSourceNote(index, event)) locateMeasure(index);
       } else locateMeasure(index);
       showCoverage();

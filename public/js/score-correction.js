@@ -71,7 +71,7 @@ export function mountCorrection(root, fields, commit, reportError) {
     const match = figure.exec(token);
     return match ? [{ match, index, token }] : [];
   });
-  function controls() {
+  function controls(member) {
     const item = itemList()[selected.selectedIndex];
     const match = item?.match ?? figure.exec('rq');
     const rest = match[1] === 'r';
@@ -98,6 +98,7 @@ export function mountCorrection(root, fields, commit, reportError) {
         <label>Octava auxiliar <select aria-label="Octava auxiliar" data-auxiliary-octave>${Array.from({ length: 9 }, (_, i) => `<option>${i}</option>`).join('')}</select></label></div></div></div>
       </details>`;
     const kind = q('kind'), rows = q('pitch-rows');
+    let midiRow;
     function addPitch(value) {
       const parsed = pitch.exec(value);
       if (!parsed) return;
@@ -111,15 +112,18 @@ export function mountCorrection(root, fields, commit, reportError) {
       row.dataset.tie = parsed[4];
       row.querySelector('button').onclick = () => {
         row.remove();
+        if (midiRow === row) midiRow = null;
         q('add-pitch').focus();
         updateRows();
       };
       rows.append(row);
+      return row;
     }
     function updateRows() {
       for (const row of rows.children) row.querySelector('button').disabled = rows.children.length === 1;
       q('add-pitch').disabled = rows.children.length >= 10;
       const chord = rows.children.length > 1;
+      q('figure-midi').disabled = midiRow === null;
       q('arpeggio-field').hidden = !chord;
       q('ornament-field').hidden = chord;
       q('auxiliary-field').hidden = chord || !q('ornament').value;
@@ -131,7 +135,16 @@ export function mountCorrection(root, fields, commit, reportError) {
     const auxiliary = pitch.exec(suffix[3] ?? `C${pitch.exec(notes[0])?.[3] ?? 4}`);
     for (const [i, key] of ['step', 'alter', 'octave'].entries()) q(`auxiliary-${key}`).value = auxiliary?.[i + 1] ?? '';
     q('ornament').onchange = updateRows;
-    notes.forEach(addPitch);
+    const pitchRows = notes.map(addPitch);
+    if (member) {
+      const matches = notes.flatMap((value, index) => {
+        const [, step, accidental, octave] = pitch.exec(value) ?? [];
+        const alter = ({ '#': 1, b: -1, x: 2 })[accidental] ?? 0;
+        return step === member.step && Number(octave) === Number(member.octave) &&
+          alter === Number(member.alter ?? 0) ? [pitchRows[index]] : [];
+      });
+      midiRow = matches.length === 1 ? matches[0] : null;
+    } else midiRow = rows.firstElementChild;
     updateRows();
     q('add-pitch').onclick = () => { addPitch('C4'); updateRows(); rows.lastElementChild.querySelector('select').focus(); };
     const midi = q('figure-midi'), midiStatus = q('midi-status');
@@ -141,14 +154,17 @@ export function mountCorrection(root, fields, commit, reportError) {
       else {
         midi.focus();
         midi.setAttribute('aria-pressed', 'true');
-        midiStatus.textContent = 'Toca una tecla para proponer la primera altura.';
+        const position = Array.from(rows.children).indexOf(midiRow);
+        midiStatus.textContent = rows.children.length > 1
+          ? `Toca una tecla para proponer la altura de la nota ${position + 1} del acorde.`
+          : 'Toca una tecla para proponer la altura.';
       }
     };
-    midi.onblur = idle;
+    midi.onblur = () => { if (midi.getAttribute('aria-pressed') === 'true') idle(); };
     midi.addEventListener('correction-midi', ({ detail: note }) => {
-      if (!Number.isInteger(note) || note < 21 || note > 108) return;
+      if (!midiRow || !Number.isInteger(note) || note < 21 || note > 108) return;
       const name = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][note % 12];
-      const [step, alter, octave] = rows.firstElementChild.querySelectorAll('select');
+      const [step, alter, octave] = midiRow.querySelectorAll('select');
       step.value = name[0];
       alter.value = name.slice(1);
       octave.value = Math.floor(note / 12) - 1;
@@ -184,7 +200,7 @@ export function mountCorrection(root, fields, commit, reportError) {
     if (item && other >= 0) {
       let moved;
       try { moved = moveFigureToRest(field().value, item.index, fields[other].input.value); }
-      catch { return; } // A malformed voice has no reliable onset for a transfer.
+      catch { return midiRow; } // A malformed voice has no reliable onset for a transfer.
       if (moved) {
         transfer.hidden = false;
         transfer.onclick = () => {
@@ -197,8 +213,9 @@ export function mountCorrection(root, fields, commit, reportError) {
         };
       }
     }
+    return midiRow;
   }
-  function refresh(index = selected.selectedIndex) {
+  function refresh(index = selected.selectedIndex, member) {
     let beat = 0, readable = true;
     selected.replaceChildren();
     for (const { match, token } of itemList()) {
@@ -215,7 +232,7 @@ export function mountCorrection(root, fields, commit, reportError) {
     selected.selectedIndex = Math.min(Math.max(0, index), selected.length - 1);
     selected.disabled = !selected.length;
     q('figure-total').textContent = readable ? `Duración de la voz: ${Number(beat.toFixed(3))} negras.` : 'La voz contiene una figura que Oído no admite.';
-    controls();
+    return controls(member);
   }
   function change(mode) {
     const list = tokens(field().value), index = selected.selectedIndex, item = itemList()[index];
@@ -254,13 +271,15 @@ export function mountCorrection(root, fields, commit, reportError) {
   q('figure-undo').onclick = () => restore(past, future);
   q('figure-redo').onclick = () => restore(future, past);
   voice.onchange = () => refresh(0);
-  selected.onchange = controls;
+  selected.onchange = () => controls();
   for (const { input } of fields) input.addEventListener('input', () => refresh());
   refresh();
-  function select(staff, index) {
+  function select(staff, index, member) {
     voice.selectedIndex = staff;
-    refresh(index);
-    selected.focus();
+    const row = refresh(index, member);
+    if (member && !row) return false;
+    (member ? row.querySelector('select') : selected).focus();
+    return true;
   }
   function appendPosition(staff, onset, token, limit) {
     if (!fields[staff] || !Number.isFinite(onset) || !Number.isFinite(limit) || !figure.test(token)) return null;

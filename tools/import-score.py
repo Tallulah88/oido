@@ -1255,7 +1255,7 @@ def render_voice(events, length, directives, warn, trace=None, *, spacer=False):
         token = event['token']
         notes = event['notes']
         ordinals = event.get('source_notes', [])
-        source = ordinals[0] if len(ordinals) == 1 else None
+        source = ordinals[0] if len(ordinals) == 1 else ordinals or None
         if event['rest'] and not token:
             rests = rest_tokens(dur)
             if event['fermata']:
