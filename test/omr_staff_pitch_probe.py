@@ -146,7 +146,8 @@ def natural_pitch(ink, groups, heads, truth, baseline):
                      wrong_proposals_on_errors=0, errors_with_no_action=0, no_support=0, ambiguous=0,
                      baseline_detected_errors=0, baseline_false_alerts=0, baseline_proposals=0,
                      alteration_only_errors=0, alteration_only_with_geometry_alert=0,
-                     alteration_only_with_baseline_alert=0)
+                     alteration_only_with_baseline_alert=0, exact_if_exported_alter_retained=0,
+                     proposed_with_wrong_retained_alter=0)
     by_position = {key: Counter(dict.fromkeys(result, 0)) for key in ('between', 'outside', 'unknown_system')}
     matches = [[i for i, (point, *_) in enumerate(truth) if dist(point, centre) <= 6] for centre, *_ in heads]
     occurrences = Counter(i for choices in matches for i in choices)
@@ -189,8 +190,12 @@ def natural_pitch(ink, groups, heads, truth, baseline):
             count('false_alerts')
             count('alteration_only_with_geometry_alert', alteration_only)
         else:
-            count('exact_diatonic_proposals' if options[0] == (expected_staff, expected_pitch)
-                  else 'wrong_proposals_on_errors')
+            if options[0] == (expected_staff, expected_pitch):
+                count('exact_diatonic_proposals')
+                count('exact_if_exported_alter_retained' if exported_alter == expected_alter
+                      else 'proposed_with_wrong_retained_alter')
+            else:
+                count('wrong_proposals_on_errors')
     return {**result, 'by_position': by_position}
 
 
@@ -247,7 +252,6 @@ def cached(folder, reference=None):
 
 def cross_staff_control(scratch):
     from import_score_test import ATTR
-    from omr_raster_probe import omr
 
     folder = scratch / 'cross-staff'
     folder.mkdir()
@@ -267,10 +271,17 @@ def cross_staff_control(scratch):
     source.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
                       '</score-part></part-list><part id="P1">' + ''.join(bars) + '</part></score-partwise>',
                       encoding='utf-8')
+    return recognize_control(folder, scratch, ('render-200', 'degraded-200'))
+
+
+def recognize_control(folder, scratch, variants):
+    from omr_raster_probe import omr
+
     images, truth = reference_rasters(folder, scratch)
+    source = folder / 'public.musicxml'
     reference = importer.read_score(source)
     timings = {}
-    for name in ('render-200', 'degraded-200'):
+    for name in variants:
         result, _ = omr(images[name], folder / name, reference)
         timings[name] = result['recognition_s']
     result = cached(folder, (images, truth))
@@ -279,12 +290,52 @@ def cross_staff_control(scratch):
     return result
 
 
+def cross_staff_holdout(scratch):
+    from import_score_test import ATTR, note
+
+    # Separate layouts, plus simultaneous material in a second voice.
+    pages = (
+        (('G3 C#4 E4 D4', (2, 2, 1, 1)), ('F4 D4 B3 A3', (1, 1, 2, 2))),
+        (('E3 B3 D4 F#4', (2, 1, 2, 1)), ('G4 E4 C4 A3', (1, 2, 1, 2))),
+        (('Eb4 C4 G3 D4', (1, 1, 2, 1)), ('Bb3 F3 C4 E4', (2, 2, 1, 1))),
+    )
+    results = {}
+    for page, pairs in enumerate(pages):
+        folder = scratch / f'holdout-{page + 1}'
+        folder.mkdir()
+        bars = []
+        for k in range(8):
+            pitches, staves = pairs[k % 2]
+            upper = []
+            for name, staff, beam in zip(pitches.split(), staves, ('begin', 'continue', 'continue', 'end'), strict=True):
+                alteration = {'#': ('1', 'sharp'), 'b': ('-1', 'flat')}.get(name[1:-1])
+                figure = note(name[0] + name[-1], 2, 'eighth', staff=staff,
+                              other=f'<beam number="1">{beam}</beam>')
+                if alteration:
+                    alter, accidental = alteration
+                    figure = figure.replace('<octave>', f'<alter>{alter}</alter><octave>').replace(
+                        '<staff>', f'<accidental>{accidental}</accidental><staff>')
+                upper.append(figure)
+            if k % 3 == 0:
+                upper.insert(1, note('A4', 2, 'eighth', staff=staves[0]).replace('<note>', '<note><chord/>'))
+            lower = note(('C3', 'E3', 'D3')[page], 8, 'half', staff=2, voice=2)
+            bars.append(f'<measure number="{k + 1}">' + (ATTR if k == 0 else '') +
+                        ''.join(upper) + '<backup><duration>8</duration></backup>' + lower + '</measure>')
+        (folder / 'public.musicxml').write_text(
+            '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+            '</score-part></part-list><part id="P1">' + ''.join(bars) + '</part></score-partwise>', encoding='utf-8')
+        results[folder.name] = recognize_control(folder, scratch, ('degraded-200' if page == 1 else 'render-200',))
+    return results
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cached', type=Path, nargs='+', help='Existing authorized exports with */page-001.png and MusicXML')
     parser.add_argument('--label-reference', action='store_true', help='Re-render the authorized reference and label only pixel-identical pages')
     parser.add_argument('--cross-staff-control', action='store_true',
                         help='Run local Copisteria on two 200-DPI versions of one synthetic cross-staff page')
+    parser.add_argument('--cross-staff-holdout', action='store_true',
+                        help='Run local Copisteria on three new synthetic 200-DPI pages without tuning the verifier')
     args = parser.parse_args()
     with TemporaryDirectory(prefix='oido-staff-probe-') as tmp:
         scratch = Path(tmp)
@@ -294,4 +345,6 @@ if __name__ == '__main__':
                                  for path in args.cached}
         if args.cross_staff_control:
             results['cross_staff_control'] = cross_staff_control(scratch)
+        if args.cross_staff_holdout:
+            results['cross_staff_holdout'] = cross_staff_holdout(scratch)
     print(json.dumps(results, indent=2))
