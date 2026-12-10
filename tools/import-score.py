@@ -1494,6 +1494,8 @@ def adaptive_recognition(source, args, executable, workspace, report):
 
 def make_draft(source, args, workspace):
     report = {'input': source.name, 'pages': [], 'measures': [], 'warnings': []}
+    started = time.monotonic()
+    interpreting = None
     try:
         report['stage'] = 'input'
         if not source.is_file():
@@ -1533,6 +1535,7 @@ def make_draft(source, args, workspace):
                                                             profile['dpi'], report, profile['contrast'])
         elif source.suffix.lower() not in ('.xml', '.musicxml', '.mxl') or args.pages:
             raise ImportError('Usa un PDF (opcionalmente --pages) o MusicXML .xml, .musicxml o .mxl.')
+        interpreting = time.monotonic()
         report['musicxml'] = source.name
         if source.parent != workspace:
             report['musicxml'] = 'original' + source.suffix
@@ -1561,6 +1564,12 @@ def make_draft(source, args, workspace):
         report.update(draft_valid=False, error=str(exc))
         raise
     finally:
+        finished = time.monotonic()
+        report['worker_seconds'] = round(finished - started, 3)
+        if interpreting is not None:
+            report['interpretation_seconds'] = round(finished - interpreting, 3)
+        if report.get('reused_musicxml') or Path(report['input']).suffix.lower() in ('.xml', '.musicxml', '.mxl'):
+            report['recognition_seconds'] = 0
         write_json(workspace / 'revision.json', report)
     return report
 

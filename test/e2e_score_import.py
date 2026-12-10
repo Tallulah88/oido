@@ -1078,6 +1078,9 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         assert copied['report']['musicxml_sha256'] == before_copy['report']['musicxml_sha256']
         assert copied['report']['source_note_boxes'] == before_copy['report']['source_note_boxes']
         assert copied['report']['reused_musicxml'] is True
+        assert before_copy['report']['recognition_seconds'] > 0
+        assert copied['report']['recognition_seconds'] == 0
+        assert 0 <= copied['report']['interpretation_seconds'] <= copied['report']['worker_seconds']
         job_id = saved_job_id
         assert review()['draft']['rh'] == before_copy['draft']['rh']
 

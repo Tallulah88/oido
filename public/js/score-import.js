@@ -203,6 +203,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           <span class="small muted">${escape(j.file)}${j.selected.length ? ` · Pág. ${j.selected.join(', ')}` : j.pdf ? ' · PDF completo' : ''}${j.archivedReview ? ' · Revisión anterior conservada' : j.reanalysis ? ' · Nueva revisión' : ''}</span></div>
           ${j.compare ? `<p class="small muted">Comparación · ${engineNames[j.compare.engine]} · ${escape(j.compare.group.slice(0, 6))}
             ${j.compare.recognitionSeconds != null ? ` · ${escape(j.compare.recognitionSeconds)} s de reconocimiento · ${escape(j.compare.warnings)} avisos` : ''}
+            ${j.compare.interpretationSeconds != null ? ` · ${escape(j.compare.interpretationSeconds)} s de interpretación` : ''}
             · ${escape(j.compare.activeSeconds)} s de revisión activa · ${escape(j.compare.corrections)} guardados con cambios</p>` : ''}
           <div class="import-actions"><span class="small">${status[j.status]}</span>
           ${!j.compare && !active(j) && /\.pdf$/i.test(j.file) ? `<button data-job="${j.id}" data-action="compare">Comparar motores</button>` : ''}
