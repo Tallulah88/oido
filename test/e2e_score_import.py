@@ -994,7 +994,7 @@ def test_omitted_source_note(page, url, fixture, screenshots):
     print('Omitted chord note: marked, recovered, undone and redone after reopening; original export unchanged')
 
 
-def run_valid_source_workflow(url, work, headed, screenshots=None):
+def run_valid_source_workflow(url, work, headed, screenshots=None, vector_evidence=False):
     from omr_reference_probe import render
 
     xml = work / 'control.musicxml'
@@ -1005,7 +1005,12 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
                    for i, pitch in enumerate(('C4', 'D4', 'E4', 'F4'), 1))
     xml.write_text(f'<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
                    f'</score-part></part-list><part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
-    assert render(xml, pdf) == 1
+    reference_heads = [] if vector_evidence else None
+    assert render(xml, pdf, {'font': 'Bravura'} if vector_evidence else None,
+                  first_page_noteheads=reference_heads) == 1
+    if vector_evidence:
+        from omr_vector_probe import assess_linked_export, calibrate
+        vector_templates = calibrate(work)
 
     motif_xml, motif_pdf = work / 'motif.musicxml', work / 'motif.pdf'
     header_xml = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
@@ -1044,6 +1049,15 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         assert result['report']['measures'][0]['figure_sources']['rh'][0] is not None
         assert any(box.get('geometry') for measure in result['report']['source_note_boxes'][result['report']['preview_part']]
                    for box in measure.values()), 'Copisteria did not supply ink-line evidence for the control PDF'
+        if vector_evidence:
+            from omr_benchmark import model_notes
+            from omr_reference_probe import importer
+
+            print('VECTOR WITH REAL BOXES:',
+                  json.dumps(assess_linked_export(pdf, reference_heads, result['report'], vector_templates)))
+            compiled = work / 'traceability-draft.json'
+            compiled.write_text(json.dumps(result['draft']), encoding='utf-8')
+            print('PRACTICE FIDELITY [matched, reference, compiled]:', model_notes(importer.read_score(xml), compiled))
         expect(page.locator('[data-review-score] svg')).to_be_visible()
         figure = page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="0"] .score-figure-hit').first
         highlight = page.locator('.import-region-highlight')
@@ -1369,7 +1383,10 @@ if __name__ == '__main__':
     modes.add_argument('--repair-rhythm', action='store_true', help='Exercise synthetic graphical rhythm repair without a PDF')
     modes.add_argument('--valid-source', action='store_true', help='Exercise detector localization in a valid synthetic score')
     parser.add_argument('--screenshots', type=Path)
+    parser.add_argument('--vector-evidence', action='store_true', help='Measure vector alignment using the existing --valid-source reading')
     args = parser.parse_args()
+    if args.vector_evidence and not args.valid_source:
+        parser.error('--vector-evidence requires --valid-source')
     if args.pdf is None and not (args.repair_rhythm or args.valid_source):
         parser.error('a PDF is required unless --repair-rhythm or --valid-source is used')
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
@@ -1404,7 +1421,7 @@ if __name__ == '__main__':
             elif args.repair_rhythm:
                 run_rhythm_workflow(url, work / 'data', args.headed, args.screenshots)
             elif args.valid_source:
-                run_valid_source_workflow(url, work, args.headed, args.screenshots)
+                run_valid_source_workflow(url, work, args.headed, args.screenshots, args.vector_evidence)
                 print('VALID SOURCE E2E OK: Edge, exact source highlight in detail and system views, repeated-passage review')
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)

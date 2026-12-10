@@ -130,6 +130,15 @@ def coordinates(page, oracle):
     return [((x * page.rect.width, y * page.rect.height), staff, pitch) for (x, y), staff, pitch in oracle]
 
 
+def unique_links(boxes, heads):
+    links = {i: [j for j, point in enumerate(heads) if dist(point, box) <= 1] for i, box in boxes.items()}
+    counts = defaultdict(int)
+    for matches in links.values():
+        for j in matches:
+            counts[j] += 1
+    return {i: matches[0] for i, matches in links.items() if len(matches) == 1 and counts[matches[0]] == 1}
+
+
 def score(page, oracle, templates, degraded=False):
     started = perf_counter()
     geometry = extract(page, templates)
@@ -145,14 +154,12 @@ def score(page, oracle, templates, degraded=False):
         if degraded:
             x, y = boxes[7]
             boxes[7] = (x + 2, y)
-        links = {i: [j for j, point in enumerate(heads) if dist(point, box) <= 1] for i, box in boxes.items()}
-        return {i: matches[0] for i, matches in links.items() if len(matches) == 1
-                and sum(matches[0] in other for other in links.values()) == 1}
+        return unique_links(boxes, heads)
 
     clean = bindings(range(len(truth)))
     linked = bindings(edits)
     # On incomplete alignment, an unmatched outline can be an already exported note.
-    extras = (set(range(len(heads))) - set(linked.values())) if len(linked) == len(edits) else set()
+    extras = (set(range(len(heads))) - set(linked.values())) if linked and len(linked) == len(edits) else set()
     true_omissions = {j for j in extras if any(errors.get(i) == 'omission' and dist(point, heads[j]) <= 1
                                              for i, (point, _, _) in enumerate(truth))}
     clean_pitches = {i: written_pitch(heads[j], geometry, truth[i][1]) for i, j in clean.items()}
@@ -179,7 +186,7 @@ def score(page, oracle, templates, degraded=False):
     }
 
 
-def run(folder):
+def calibrate(folder):
     calibration, oracle = engraving(folder, 'calibration', 'Bravura', calibration=True)
     with pymupdf.open(calibration) as doc:
         page = doc[0]
@@ -190,6 +197,64 @@ def run(folder):
             if len(matches) != 1:
                 raise ValueError('Ambiguous calibration outline')
             templates.add(matches[0])
+    return templates
+
+
+def assess_linked_export(pdf, reference_heads, report, templates):
+    """Assess the one-page C-major control using actual OMR boxes, without rerunning OMR."""
+    with pymupdf.open(pdf) as doc:
+        page = doc[0]
+        geometry = extract(page, templates)
+        width, height = page.rect.width, page.rect.height
+    heads = geometry['heads']
+    verified = unique_links({i: (x * width, y * height) for i, (x, y) in enumerate(reference_heads)}, heads)
+    measures = report['measures']
+    source_boxes = report['source_note_boxes'][report['preview_part']]
+    export = {(i, n['index']): n for i, bar in enumerate(measures) for n in bar['notes']
+              if n.get('step') and n['step'] in STEPS}
+    boxes = {}
+    for i, ordinal in export:
+        box = source_boxes[i].get(str(ordinal)) if i < len(source_boxes) else None
+        if not box or box['page'] != 1:
+            continue
+        left, top, w, h = box['box']
+        dx, dy, dw, dh = box['highlight']
+        boxes[i, ordinal] = ((left + (dx + dw / 2) * w) * width, (top + (dy + dh / 2) * h) * height)
+
+    def inspect(remaining, altered=None):
+        linked = unique_links({k: point for k, point in boxes.items() if k in remaining}, heads)
+        findings = []
+        abstentions = len(remaining) - len(linked)
+        for key, j in linked.items():
+            n = export[key]
+            pitch = written_pitch(heads[j], geometry, int(n['staff']))
+            exported = int(n['octave']) * 7 + STEPS.index(n['step']) + (7 if key == altered else 0)
+            if pitch is None or float(n.get('alter') or 0):
+                abstentions += 1
+            elif pitch != exported:
+                findings.append(key)
+        extras = set(range(len(heads))) - set(linked.values()) if linked and len(linked) == len(remaining) else set()
+        return {'linked': len(linked), 'pitch_abstentions': abstentions, 'pitch_alerts': findings,
+                'omission_alerts': len(extras)}, linked, extras
+
+    baseline, linked, _ = inspect(export)
+    target = next((key for key, j in linked.items() if j in verified.values()
+                   and written_pitch(heads[j], geometry, int(export[key]['staff'])) ==
+                   int(export[key]['octave']) * 7 + STEPS.index(export[key]['step'])), None)
+    injected = None
+    if target is not None:
+        pitch, _, _ = inspect(export, target)
+        omission, _, extras = inspect(export.keys() - {target})
+        injected = {'octave_detected': target in pitch['pitch_alerts'],
+                    'omission_detected': linked[target] in extras,
+                    'other_pitch_alerts': len(pitch['pitch_alerts']) - (target in pitch['pitch_alerts']),
+                    'other_omission_alerts': omission['omission_alerts'] - (linked[target] in extras)}
+    return {'written_heads': len(reference_heads), 'verified_vector_heads': len(verified), 'exported_notes': len(export),
+            'notes_with_boxes': len(boxes), 'baseline': baseline, 'injected': injected}
+
+
+def run(folder):
+    templates = calibrate(folder)
     results = {}
     for font in ('Bravura', 'Leipzig'):
         pdf, oracle = engraving(folder, font, font)
