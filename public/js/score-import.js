@@ -261,15 +261,15 @@ export function bindScoreImport({ sound, midi, installed }) {
     $('review').hidden = true;
     $('review').replaceChildren();
   }
-  async function openReview(job) {
+  async function openReview(job, selectedBar = 0) {
     if (openingReview) return;
     openingReview = true;
-    try { await renderReview(job); } finally { openingReview = false; }
+    try { await renderReview(job, selectedBar); } finally { openingReview = false; }
   }
-  async function renderReview(job) {
+  async function renderReview(job, selectedBar) {
     await repairSave;
     const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars,
-      incidents = [], deferredIncidents = [], canPatchPitch, verifiedBars = [], sourceMarks = [] } =
+      incidents = [], deferredIncidents = [], canPatchPitch, verifiedBars = [], sourceMarks = [], figureHistory } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -360,7 +360,11 @@ export function bindScoreImport({ sound, midi, installed }) {
             <button type="button" data-review-verify-bar>Confirmar cotejo del compás</button>
             <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
             <p class="small muted" data-review-coverage aria-live="polite"></p>
-            <div class="notation import-score" data-review-score></div><div data-correction></div>` :
+            <div class="notation import-score" data-review-score></div><div data-correction></div>
+            <div class="import-actions" data-figure-history-controls hidden>
+              <button type="button" data-figure-history="undo">Deshacer edición de figuras</button>
+              <button type="button" data-figure-history="redo">Rehacer edición de figuras</button>
+            </div>` :
           `<p>La conversión no se puede instalar. ${canReuse ? 'Puedes ajustar la cabecera sin repetir el reconocimiento.' : 'Comprueba el archivo original y las páginas elegidas.'}</p>
           ${report.measures?.length ? `<label>Compás reconocido <select data-review-partial>${report.measures.map((m, i) =>
             `<option value="${i}">${m.oido ?? i + 1}${m.page ? ` · página ${escape(m.page)}, compás ${escape(m.source)} del archivo` : ''}${i === report.blocked_measure ? ' · error' :
@@ -1324,7 +1328,8 @@ export function bindScoreImport({ sound, midi, installed }) {
     const voices = Object.fromEntries(fields.map(({ dataset: { voice } }) => [voice, draft[voice].trim().replace(/\|\s*$/, '').split('|').map((bar) => bar.trim())]));
     const openedVoices = Object.fromEntries(Object.entries(voices).map(([key, bars]) => [key, [...bars]]));
     const bar = q('[data-review-bar]');
-    let current = 0;
+    let current = Math.min(selectedBar ?? 0, count - 1);
+    bar.value = current;
     const coverage = new Set(verifiedBars);
     const verifyBar = q('[data-review-verify-bar]'), nextBar = q('[data-review-next-bar]');
     function showCoverage() {
@@ -1512,6 +1517,41 @@ export function bindScoreImport({ sound, midi, installed }) {
     canConfirmProposal = () => JSON.stringify(changes()) === savedChanges;
     let figuresPending = Boolean(pendingFigures);
     let saveQueue = Promise.resolve();
+    let history = figureHistory, changingHistory = false;
+    const historyControls = q('[data-figure-history-controls]');
+    const historyButtons = [...historyControls.querySelectorAll('[data-figure-history]')];
+    function showFigureHistory() {
+      historyControls.hidden = !history?.revision;
+      for (const button of historyButtons) {
+        button.disabled = figuresPending || changingHistory || !history?.[button.dataset.figureHistory];
+        button.title = figuresPending ? 'Termina primero las figuras en curso.' : '';
+      }
+    }
+    showFigureHistory();
+    for (const button of historyButtons) button.onclick = act(async () => {
+      if (button.disabled) return;
+      changingHistory = true;
+      showFigureHistory();
+      const direction = button.dataset.figureHistory;
+      try {
+        await saveQueue;
+        if (figuresPending || JSON.stringify(changes()) !== savedChanges) {
+          throw new Error('Guarda o termina las figuras en curso antes de usar el historial.');
+        }
+        pane.inert = true;
+        try {
+          await api(`jobs/${job.id}/figure-history`, 'POST', { attempt: job.folder, revision: history.revision, direction });
+          if (!pane.contains(form) || !dialog.open) return;
+          await openReview(job, current);
+        } finally { pane.inert = false; }
+        const focus = pane.querySelector(`[data-figure-history="${direction === 'undo' ? 'redo' : 'undo'}"]`);
+        focus?.focus();
+        message(direction === 'undo' ? 'Edición de figuras deshecha.' : 'Edición de figuras rehecha.');
+      } finally {
+        changingHistory = false;
+        showFigureHistory();
+      }
+    });
     function queueSave(write) {
       const request = saveQueue.then(write);
       saveQueue = request.catch(() => {});
@@ -1521,9 +1561,11 @@ export function bindScoreImport({ sound, midi, installed }) {
       const content = JSON.stringify(edits);
       return queueSave(async () => {
         if (content !== savedChanges || figuresPending) {
-          const { verifiedBars } = await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
+          const { verifiedBars, figureHistory } = await api(`jobs/${job.id}/save`, 'POST', { attempt: job.folder, edits });
           savedChanges = content;
           figuresPending = false;
+          history = figureHistory;
+          showFigureHistory();
           coverage.clear();
           for (const bar of verifiedBars) coverage.add(bar);
           showCoverage();
@@ -1556,6 +1598,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         void queueSave(async () => {
           await api(`jobs/${job.id}/save-figures`, 'POST', pending);
           figuresPending = true;
+          showFigureHistory();
           coverage.clear();
           showCoverage();
         }).then(() => notify(`${error.message} · Figuras en curso guardadas. La partitura muestra la última versión válida.`))

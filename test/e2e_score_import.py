@@ -977,8 +977,21 @@ def test_omitted_source_note(page, url, fixture, screenshots):
     assert operation['kind'] == 'replace-voice-sequence' and operation['target']['id'] == 'm1'
     assert operation['voice'] == '1' and operation['staff'] == 1
     assert operation['events'][0]['ticks'] == 96
+    history = result['figureHistory']
+    assert history['undo'] and not history['redo']
+    page.get_by_role('button', name='Volver al lote').click()
+    review_button.click()
+    page.get_by_role('button', name='Deshacer edición de figuras').click()
+    expect(svg.locator('[data-notes="60"]')).to_have_count(1)
+    expect(page.get_by_role('button', name='Deshacer edición de figuras')).to_be_disabled()
+    endpoint = review_url.removesuffix('/review') + '/figure-history'
+    assert page.request.post(endpoint, data={'attempt': attempt, 'direction': 'undo',
+                                             'revision': history['revision']}).status == 409
+    page.get_by_role('button', name='Rehacer edición de figuras').click()
+    expect(svg.locator('[data-notes="60 67"]')).to_have_count(1)
+    assert page.request.get(review_url).json()['draft']['rh'] == '[C4 G4]h'
     assert recognized.read_bytes() == source_bytes
-    print('Omitted chord note: marked in PDF, recovered in the editor, original export unchanged')
+    print('Omitted chord note: marked, recovered, undone and redone after reopening; original export unchanged')
 
 
 def run_valid_source_workflow(url, work, headed, screenshots=None):
@@ -1061,6 +1074,17 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         editor.get_by_label('Nota', exact=True).select_option('G')
         editor.get_by_role('button', name='Aplicar figura').click()
         expect(page.locator('[data-review-coverage]')).to_contain_text('1 de 4 compases')
+        assert review()['verifiedBars'] == [0]
+        page.get_by_role('button', name='Confirmar cotejo del compás').click()
+        expect(page.locator('[data-review-coverage]')).to_contain_text('2 de 4 compases')
+        page.get_by_role('button', name='Deshacer edición de figuras').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Edición de figuras deshecha')
+        expect(page.locator('[data-review-bar]')).to_have_value('1')
+        assert review()['changedSourceBars']['rh'] == [0]
+        assert review()['verifiedBars'] == [0]
+        page.get_by_role('button', name='Rehacer edición de figuras').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Edición de figuras rehecha')
+        assert review()['changedSourceBars']['rh'] == [0, 1]
         assert review()['verifiedBars'] == [0]
         saved_job_id = job_id
         before_copy = review()

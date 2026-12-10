@@ -160,6 +160,8 @@ Para corregir una cabecera o una figura sin repetir OCR, usa **Reinterpretar la 
 
 Los cambios directos de figuras se guardan como operaciones sobre la voz escrita de cada compás cuando el mapeo es inequívoco. Un compás que solo admite la edición de la representación de práctica no obliga a guardar así los demás compases del mismo carril. Al abrir la revisión guardada se recuperan ambos tipos de edición; al crear otra revisión solo se trasladan las operaciones ligadas a la misma fuente musical. La revisión anterior conserva los cambios no trasladados.
 
+Junto al editor, **Deshacer edición de figuras** y **Rehacer edición de figuras** recuperan cambios guardados aunque se haya cerrado la revisión. No modifican la cabecera ni el PDF. Los compases cuyo contenido o contexto haya cambiado deben cotejarse de nuevo; los demás conservan su confirmación. Las figuras en curso que aún no completan un compás se guardan aparte y deben terminarse antes de usar este historial.
+
 #### Cómo se mide la fidelidad
 
 `test/omr_reference_probe.py` prepara el PDF con Verovio y Edge desde una referencia MusicXML y compara localmente las lecturas de Audiveris. Cada nota coincidente debe tener la misma altura, posición, duración y pentagrama; además se cuentan los silencios, las voces por pentagrama, los compases y las indicaciones exportadas. La cuenta de marcas por tipo no verifica su posición ni confirma que todos los controles de reproducción de la referencia estén impresos.
