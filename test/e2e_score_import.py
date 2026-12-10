@@ -16,7 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 import fixtures
 from e2e_songs import start
 from e2e_pieces import press
-from import_score_test import ATTR, FIXTURE, note
+from import_score_test import ATTR, BACK, FIXTURE, note
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -493,6 +493,46 @@ def test_overlap_repair(page, screenshots=None):
     assert slur['hand'] == 'left' and slur['start'] == {'bar': 2, 'beat': 1}
     assert review['report']['reused_musicxml'] is True
     print('Overlap correction: recovered the written chord while keeping the unedited bass tie through undo and redo')
+
+
+def test_tied_transfer(page):
+    start = '<notations><slur type="start" number="3"/></notations>'
+    stop = '<notations><slur type="stop" number="3"/></notations>'
+    hidden = '<note print-object="no"><rest/><duration>4</duration><voice>5</voice><staff>2</staff></note>'
+    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("G4", 8, "half")}{BACK}'
+           f'{note("E4", 4, "quarter", 2, 5, start)}{hidden}{BACK}{note("C3", 8, "half", 2, 6)}'
+           f'<backup><duration>4</duration></backup>{note("E4", 4, "quarter", 2, 6, stop)}'
+           '</measure></part></score-partwise>')
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(
+        {'name': 'traslado-ligado.musicxml', 'mimeType': 'application/xml', 'buffer': xml.encode()})
+    page.locator('[data-import-source]').select_option(label='traslado-ligado.musicxml')
+    page.get_by_label('Título', exact=True).fill('Control del traslado ligado')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    page.get_by_role('button', name='Convertir lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control del traslado ligado')
+    error = row.get_by_role('button', name='Ver error')
+    job_id = error.get_attribute('data-job')
+    error.click()
+    fragment = page.locator('.import-fragment')
+    fragment.locator('[data-fragment-note="4"]').click()
+    expect(page.get_by_text('Se sustituirá el silencio invisible', exact=False)).to_be_visible()
+    page.get_by_role('button', name='Confirmar traslado y ligadura').click()
+    expect(page.locator('[data-import-message]')).to_contain_text('Traslado guardado')
+    page.get_by_role('button', name='Reintentar conversión').click()
+    row.get_by_role('button', name='Revisar').click()
+    expect(page.locator('[data-review-score] svg')).to_be_visible()
+    page.get_by_role('button', name='Deshacer cambio de compás').click()
+    expect(page.locator('[data-review-partial]')).to_be_visible()
+    page.get_by_role('button', name='Rehacer cambio de compás').click()
+    expect(page.locator('[data-review-score] svg')).to_be_visible()
+    review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
+    assert {review['draft']['lh'], review['draft']['lh2']} == {'C3h', 'E4q~ E4q'}
+    assert len(review['draft']['slurs']) == 1
+    notes = review['report']['measures'][0]['notes']
+    assert notes[2]['superseded'] and notes[4]['id'] == 'm1:n5' and notes[4]['voice'] == '5'
+    assert notes[4]['tie_previous']['id'] == 'm1:n2'
+    print('Tied transfer: one note moved, its explicit continuation and existing slur survived undo and redo')
 
 
 def test_contrast_retry(page, url, pdf):
@@ -1387,6 +1427,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         page.get_by_role('button', name='Importar partituras').click()
         test_duration_repair(page, data)
         test_overlap_repair(page, screenshots)
+        test_tied_transfer(page)
         test_confirm_partial_bar(page, data)
         test_mixed_chord(page, data, screenshots)
         test_cross_staff_tie(page, data, screenshots)

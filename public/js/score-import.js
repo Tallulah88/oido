@@ -16,8 +16,9 @@ function previewMidi(step, octave, alter) {
 function previewEvents(notes, bpm) {
   const seconds = 60 / bpm;
   const events = [];
+  const linked = new Map();
   let omitted = 0;
-  for (const note of notes) {
+  for (const note of [...notes].sort((a, b) => a.onset - b.onset)) {
     if (note.rest) continue;
     const midi = previewMidi(note.step, note.octave, note.alter);
     if (note.grace || !Number.isInteger(midi) || midi < 21 || midi > 108 ||
@@ -26,7 +27,12 @@ function previewEvents(notes, bpm) {
       omitted++;
       continue;
     }
-    events.push({ t: .05 + note.onset * seconds, dur: note.duration * seconds, notes: [midi] });
+    const previous = linked.get(note.tie_previous?.id);
+    const event = previous?.notes[0] === midi ? previous
+      : { t: .05 + note.onset * seconds, dur: 0, notes: [midi] };
+    event.dur += note.duration * seconds;
+    if (event !== previous) events.push(event);
+    if (note.id && note.tie_next) linked.set(note.id, event);
   }
   return { events: events.sort((a, b) => a.t - b.t), omitted };
 }
@@ -41,6 +47,7 @@ function draftStaff(notes, highlighted, editRests) {
   const lines = staffs.flatMap((base) => [0, 1, 2, 3, 4].map((i) =>
     `<line x1="30" x2="${width - 8}" y1="${base - 8 * i}" y2="${base - 8 * i}"/>`)).join('');
   const marks = notes.map((note, i) => {
+    if (note.superseded) return '';
     const bottom = staffs[note.staff === '2' ? 1 : 0];
     const diatonic = 'CDEFGAB'.indexOf(note.step);
     const steps = note.rest || diatonic < 0 ? 4 : Number(note.octave) * 7 + diatonic - (note.staff === '2' ? 18 : 30);
@@ -1145,6 +1152,26 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (!note) return;
         const linked = locateSourceNote(index, event);
         if (repairEditor && index === repair.index && !note.grace) {
+          const transfer = repair.tiedTransfers?.[event];
+          if (transfer && !unsavedRepair) {
+            editor.innerHTML = `<p>La nota se solapa en su voz y coincide en altura con la figura anterior de la voz ${escape(transfer.voice)}.
+              Comprueba en el original que las dos notas están ligadas: la segunda no debe volver a sonar.
+              ${transfer.rest ? 'Se sustituirá el silencio invisible que ocupa ese intervalo.' : ''}</p>
+              <button type="button" data-confirm-transfer>Confirmar traslado y ligadura</button>
+              <button type="button" data-edit-transfer-pitch>Corregir altura en su lugar</button>`;
+            editor.querySelector('[data-confirm-transfer]').onclick = act(async () => {
+              await repairSave;
+              if (unsavedRepair) throw new Error('Aplica o descarta primero el borrador en curso.');
+              await api(`jobs/${job.id}/save-repair`, 'POST', { attempt: job.folder, index, transfer: event, confirmed: true });
+              await refreshJobs();
+              editor.querySelector('[data-confirm-transfer]')?.setAttribute('disabled', '');
+              syncMeasureHistory(jobs.find((row) => row.id === job.id));
+              message('Traslado guardado. Reintenta para comprobar toda la partitura.');
+            });
+            editor.querySelector('[data-edit-transfer-pitch]').onclick = () => editNote(index, event, linked);
+            selectMark(event);
+            return;
+          }
           const voice = [...correction.querySelectorAll('textarea')].findIndex((input) => input.name === `${note.staff}:${note.voice}`);
           const midi = previewMidi(note.step, note.octave, note.alter);
           const wasOpen = !repairFields.hidden;
@@ -1187,6 +1214,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           'Selecciona una figura para editarla o recuperarla en su voz.' : 'Selecciona una nota para corregir su altura.'}</p>
           ${draftStaff(notes, new Set(issues.filter((issue) => issue.index === index).map((issue) => issue.event)), editRests)}
           <div class="import-fragment" aria-label="Figuras detectadas">${notes.map((note, i) => {
+            if (note.superseded) return '';
             const marked = issues.some((issue) => issue.index === index && issue.event === i);
             return `<button type="button" data-fragment-note="${i}" data-problem="${marked}" aria-pressed="false"
               ${note.step || (editRests && note.rest) ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figures[note.type] ?? note.type ?? 'Figura')} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;

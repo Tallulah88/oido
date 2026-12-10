@@ -569,8 +569,14 @@ def convert(root, args, report):
     identity = {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')}
     try:
         edited_notes = document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None), identity)
+        transfers = {address: record for address, record in repairs.items()
+                     if record.get('operation', {}).get('kind') == 'transfer-tied-note'}
+        document.validate_measure_edits(measures, transfers, identity)
+        suppressed_rests, transferred_bars = document.apply_tied_transfers(measures, transfers)
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
+    for bar in transferred_bars:
+        repairs.pop(str(bar))
     tie_links = document.tie_links(measures)
     bridges = {}
     page_ordinals = defaultdict(int)
@@ -599,8 +605,10 @@ def convert(root, args, report):
             info['id'] = document.measure_id(i)
             preview, preview_divisions = measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed)
             info.update(preview)
-            for note in info['notes']:
+            for note, element in zip(info['notes'], measure.findall('note')):
                 note.update(tie_links.get((i, note['index']), {}))
+                if element in suppressed_rests:
+                    note['superseded'] = True
             issues.extend({'index': i, 'event': note['index'], 'message': reason}
                           for note, element in zip(info['notes'], measure.findall('note'))
                           if (reason := keyboard_issue(element)))
@@ -637,7 +645,10 @@ def convert(root, args, report):
                 item['musicxml'] = ET.tostring(element, encoding='unicode').strip()
             report['warnings'].append(item)
 
+        if i in transferred_bars:
+            warn('Nota trasladada a la voz contigua y ligada tras el cotejo. El MusicXML original se conserva.')
         try:
+            initial_divisions = divisions
             last_key, last_meter = key, meter
             cursor, end = F(0), F(0)
             streams, last, grace, clef_marks = defaultdict(list), {}, {}, defaultdict(dict)
@@ -763,6 +774,10 @@ def convert(root, args, report):
                         if set(sound.attrib) - transferred - NAVIGATION_SOUND:
                             warn('Control de reproducción MusicXML no trasladado.', sound)
                 elif el.tag == 'note':
+                    if el in suppressed_rests:
+                        cursor += document.decimal(el.findtext('duration')) / divisions
+                        end = max(end, cursor)
+                        continue
                     staff = int(el.findtext('staff', '1'))
                     if staff not in (1, 2):
                         raise ImportError('Pentagrama fuera del rango de piano.')
@@ -1012,6 +1027,9 @@ def convert(root, args, report):
                                         'voices': recognized, 'figures': candidates,
                                         **({'partialVoices': True} if partial_repair else {}),
                                         **({'overlap': True} if overlapping else {})}
+                    if overlapping and identity['sha256']:
+                        if transfers := document.tied_transfer_candidates(measure, initial_divisions, i):
+                            report['repair']['tiedTransfers'] = transfers
                     raise ImportError(reason)
                 if (repair['part'], repair['label'], repair['beats']) != (part_id, label, float(length)):
                     raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')

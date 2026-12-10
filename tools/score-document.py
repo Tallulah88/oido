@@ -95,6 +95,81 @@ def validate_measure_edits(measures, records, current_source):
             raise ValueError('La corrección de compás pertenece a otro MusicXML, parte o compás. No se aplicó.') from None
 
 
+def tied_transfer_candidates(measure, divisions, bar):
+    notes, _ = review_notes(measure, divisions)
+    tracks, single = defaultdict(list), set()
+    for i, (node, at, duration) in enumerate(notes):
+        voice = node.findtext('voice', '1')
+        track = (node.findtext('staff', '1'), voice)
+        tracks[track].append((i, at, at + duration))
+        if (duration > 0 and at >= 0 and pitch_coordinates(node) is not None and
+                all(node.find(tag) is None for tag in ('chord', 'grace', 'cue', 'tie', 'time-modification')) and
+                all(item.tag == 'slur' for item in node.findall('notations/*')) and
+                (i + 1 == len(notes) or notes[i + 1][0].find('chord') is None)):
+            single.add(i)
+
+    candidates = {}
+    for (staff, voice), source in tracks.items():
+        for i, start, end in source:
+            if i not in single or not any(j != i and at < end and stop > start for j, at, stop in source):
+                continue
+            options = []
+            for (dest_staff, dest_voice), target in tracks.items():
+                if dest_staff != staff or dest_voice == voice:
+                    continue
+                previous = [j for j, _, stop in target if j < i and stop == start and j in single and
+                            pitch_coordinates(notes[j][0]) == pitch_coordinates(notes[i][0])]
+                if len(previous) != 1:
+                    continue
+                first = notes[previous[0]][0].findall('notations/slur')
+                last = notes[i][0].findall('notations/slur')
+                if first or last:
+                    if (len(first) != 1 or len(last) != 1 or first[0].get('type') != 'start' or
+                            last[0].get('type') != 'stop' or first[0].get('number', '1') != last[0].get('number', '1')):
+                        continue
+                after = [(j, at, stop) for j, at, stop in target if stop > start or j > previous[0]]
+                rests = [j for j, at, stop in after if at == start and stop == end and
+                         notes[j][0].get('print-object') == 'no' and notes[j][0].find('rest') is not None and
+                         notes[j][0].find('notations') is None and notes[j][0].find('chord') is None]
+                if after and (len(after) != 1 or len(rests) != 1):
+                    continue
+                options.append({'note': event_id(bar, i), 'previous': event_id(bar, previous[0]),
+                                'voice': dest_voice, 'rest': event_id(bar, rests[0]) if rests else None})
+            if len(options) == 1:
+                candidates[str(i)] = options[0]
+    return candidates
+
+
+def apply_tied_transfers(measures, repairs):
+    """Apply confirmed same-measure continuations without moving XML nodes or renumbering notes."""
+    if not repairs:
+        return set(), set()
+    divisions, suppressed, changed = 1, set(), set()
+    for bar, measure in enumerate(measures):
+        record = repairs.get(str(bar), {})
+        op = record.get('operation', {})
+        if op.get('kind') == 'transfer-tied-note':
+            candidates = tied_transfer_candidates(measure, divisions, bar)
+            selected = [c for c in candidates.values() if op == {'kind': 'transfer-tied-note', 'version': 1, **c}]
+            if len(selected) != 1 or not record.get('target'):
+                raise ValueError('El traslado ligado no coincide con las figuras de esta lectura.')
+            candidate = selected[0]
+            nodes = {event_id(bar, i): node for i, node in enumerate(measure.findall('note'))}
+            note, previous = nodes[candidate['note']], nodes[candidate['previous']]
+            voice = note.find('voice')
+            if voice is None:
+                voice = ET.SubElement(note, 'voice')
+            voice.text = candidate['voice']
+            for node, kind in ((note, 'stop'), (previous, 'start')):
+                node.insert(list(node).index(node.find('duration')) + 1, ET.Element('tie', type=kind))
+            if candidate['rest']:
+                suppressed.add(nodes[candidate['rest']])
+            changed.add(bar)
+        for attrs in measure.findall('attributes'):
+            divisions = read_divisions(attrs, divisions)
+    return suppressed, changed
+
+
 def tie_links(measures):
     """Link explicit, adjacent tie endpoints without using staff as voice identity."""
     if not any(m.find('note/tie') is not None or m.find('note/notations/tied') is not None for m in measures):

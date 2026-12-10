@@ -429,6 +429,26 @@ class ImportScoreTests(unittest.TestCase):
         notes = report['measures'][0]['notes']
         self.assertEqual([n['ratio'] for n in notes[:2]], [['2', '3'], ['2', '3']])
 
+    def test_tied_transfer_does_not_consume_a_written_rest_or_accept_a_stale_anchor(self):
+        def measure(print_object):
+            rest = (f'<note print-object="{print_object}"><rest/><duration>4</duration>'
+                    '<voice>5</voice><type>quarter</type><staff>2</staff></note>')
+            return importer.xml_root((f'<score-partwise><part id="P1"><measure>{ATTR}'
+                                      f'{note("E4", 4, "quarter", 2, 5)}{rest}{BACK}{note("C3", 8, "half", 2, 6)}'
+                                      '<backup><duration>4</duration></backup>'
+                                      f'{note("E4", 4, "quarter", 2, 6)}</measure></part></score-partwise>'
+                                      ).encode()).find('part/measure')
+        document = importer.document
+        self.assertFalse(document.tied_transfer_candidates(measure('yes'), 1, 0))
+        hidden = measure('no')
+        candidate = document.tied_transfer_candidates(hidden, 1, 0)['3']
+        self.assertEqual(candidate, {'note': 'm1:n4', 'previous': 'm1:n1', 'voice': '5', 'rest': 'm1:n2'})
+        before = importer.ET.tostring(hidden)
+        with self.assertRaisesRegex(ValueError, 'no coincide'):
+            document.apply_tied_transfers([hidden], {'0': {'target': {'id': 'm1'}, 'operation': {
+                'kind': 'transfer-tied-note', 'version': 1, **candidate, 'previous': 'm1:n3'}}})
+        self.assertEqual(importer.ET.tostring(hidden), before)
+
     def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
         report = {'measures': [], 'warnings': []}
