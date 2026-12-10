@@ -140,6 +140,55 @@ def written_pitch(note):
     return octave * 7 + STEPS.index(step), alter
 
 
+def cached_accidentals(path, groups, heads, truth):
+    """Check symbol-to-head assignment, not inherited accidentals or key signatures."""
+    detection_files = list(path.parent.glob(f'{path.stem}.dets_*.json'))
+    if len(detection_files) != 1:
+        return {'abstention': 'Expected one raw detection cache for the page'}
+    alterations = {'accid_flat': -1, 'accid_natural': 0, 'accid_sharp': 1}
+    detections = [d for d in json.loads(detection_files[0].read_bytes()) if d['cls'].startswith('accid_')]
+    signs_for_head = [[] for _ in heads]
+    head_counts = Counter()
+    for i, ((x, y), system, *_rest) in enumerate(heads):
+        if not 1 <= system <= len(groups) // 2:
+            continue
+        pair = groups[2 * system - 2:2 * system]
+        space = sum(bottom - top for top, bottom in pair) / 8
+        for j, detection in enumerate(detections):
+            _, top, right, bottom = detection['xyxy']
+            if .35 * space <= x - right <= 2 * space and abs(y - (top + bottom) / 2) <= .55 * space:
+                signs_for_head[i].append(j)
+                head_counts[j] += 1
+    matches = [[i for i, (point, *_) in enumerate(truth) if dist(point, centre) <= 6] for centre, *_ in heads]
+    occurrences = Counter(i for choices in matches for i in choices)
+    result = Counter(raw_signs=len(detections), labelled=0, alteration_only_errors=0,
+                     exact_alerts=0, wrong_alerts=0, false_alerts=0, unlabelled_alerts=0,
+                     error_no_nearby_sign=0, error_ambiguous_sign=0, error_unsupported_sign=0,
+                     error_sign_agrees_with_export=0)
+    for choices, signs, (_, _, (pitch, alter), _) in zip(matches, signs_for_head, heads, strict=True):
+        candidate = None
+        reason = 'no_nearby_sign' if not signs else 'ambiguous_sign'
+        if len(signs) == 1 and head_counts[signs[0]] == 1:
+            detection = detections[signs[0]]
+            reason = 'unsupported_sign'
+            if detection['conf'] >= .9:
+                candidate = alterations.get(detection['cls'])
+        alert = candidate is not None and candidate != alter
+        if len(choices) != 1 or occurrences[choices[0]] != 1 or not truth[choices[0]][4]:
+            result['unlabelled_alerts'] += alert
+            continue
+        _, _, expected_pitch, expected_alter, _ = truth[choices[0]]
+        result['labelled'] += 1
+        chromatic_error = pitch == expected_pitch and alter != expected_alter
+        result['alteration_only_errors'] += chromatic_error
+        exact = alert and chromatic_error and candidate == expected_alter
+        if chromatic_error and not alert:
+            result[f'error_{reason if candidate is None else "sign_agrees_with_export"}'] += 1
+        if alert:
+            result['exact_alerts' if exact else 'false_alerts' if alter == expected_alter else 'wrong_alerts'] += 1
+    return dict(result)
+
+
 def natural_pitch(ink, groups, heads, truth, baseline):
     result = Counter(linked=len(heads), labelled=0, unsupported_clef_or_octava=0,
                      natural_errors=0, exact_diatonic_proposals=0, false_alerts=0,
@@ -199,7 +248,7 @@ def natural_pitch(ink, groups, heads, truth, baseline):
     return {**result, 'by_position': by_position}
 
 
-def cached(folder, reference=None):
+def cached(folder, reference=None, check_accidentals=False):
     spec = spec_from_file_location('score_verification', Path(importer.__file__).with_name('score-verification.py'))
     verification = module_from_spec(spec)
     spec.loader.exec_module(verification)
@@ -245,6 +294,8 @@ def cached(folder, reference=None):
                                   hit['system'], written_pitch(note), (index, i)))
             baseline = verification.geometric_pitches(measures, regions)
             results[path.parent.name]['natural'] = natural_pitch(ink, groups, heads, reference[1], baseline)
+            if check_accidentals:
+                results[path.parent.name]['raw_accidentals'] = cached_accidentals(path, groups, heads, reference[1])
     if not results:
         raise ValueError('No cached 200-DPI reading found')
     return results
@@ -332,16 +383,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cached', type=Path, nargs='+', help='Existing authorized exports with */page-001.png and MusicXML')
     parser.add_argument('--label-reference', action='store_true', help='Re-render the authorized reference and label only pixel-identical pages')
+    parser.add_argument('--raw-accidentals', action='store_true', help='Cotejo experimental de detecciones guardadas y alturas exportadas')
     parser.add_argument('--cross-staff-control', action='store_true',
                         help='Run local Copisteria on two 200-DPI versions of one synthetic cross-staff page')
     parser.add_argument('--cross-staff-holdout', action='store_true',
                         help='Run local Copisteria on three new synthetic 200-DPI pages without tuning the verifier')
     args = parser.parse_args()
+    if args.raw_accidentals and not (args.cached and args.label_reference):
+        parser.error('--raw-accidentals requires --cached and --label-reference')
     with TemporaryDirectory(prefix='oido-staff-probe-') as tmp:
         scratch = Path(tmp)
         results = {'synthetic_ideal_notehead_centres_known_clefs': synthetic(scratch)}
         if args.cached:
-            results['cached'] = {path.name: cached(path, reference_rasters(path, scratch) if args.label_reference else None)
+            results['cached'] = {path.name: cached(path, reference_rasters(path, scratch) if args.label_reference else None,
+                                                  check_accidentals=args.raw_accidentals)
                                  for path in args.cached}
         if args.cross_staff_control:
             results['cross_staff_control'] = cross_staff_control(scratch)
