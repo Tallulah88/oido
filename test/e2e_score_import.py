@@ -1660,18 +1660,29 @@ def test_unlink_interrupted_tie(page, url, data):
     assert page.request.get(base + '/review').json()['draft']['rh'] == 'C4q rq | C4h'
 
 
-def test_locate_delayed_tie(page, url):
+def test_locate_delayed_tie(page, url, data):
+    import pymupdf
+
     start = note('C4', 8, 'half', other='<tie type="start"/>')
     stop = note('C4', 4, 'quarter', other='<tie type="stop"/>')
     xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
            f'<part id="P1"><measure number="1">{ATTR}{start}</measure>'
-           f'<measure number="2">{note("D4", 2, "eighth")}{stop}{note("E4", 2, "eighth")}</measure>'
+           f'<measure number="2"><print new-page="yes"/>{note("D4", 2, "eighth")}{stop}{note("E4", 2, "eighth")}</measure>'
            '</part></score-partwise>').encode()
+    source = data / 'ligadura-desplazada.musicxml'
+    source.write_bytes(xml)
+    reference = data / 'ligadura-referencia.pdf'
+    with pymupdf.open() as document:
+        for label in ('Synthetic review source', 'Synthetic review destination'):
+            document.new_page().insert_text((50, 50), label)
+        document.save(reference)
     page.get_by_role('button', name='Volver al lote').click()
-    page.locator('[data-import-files]').set_input_files(
-        {'name': 'ligadura-desplazada.musicxml', 'mimeType': 'application/xml', 'buffer': xml})
-    page.locator('[data-import-source]').select_option(label='ligadura-desplazada.musicxml')
+    page.locator('[data-import-files]').set_input_files([source, reference])
+    page.locator('[data-import-source]').select_option(label=source.name)
     page.get_by_label('Título', exact=True).fill('Control de ligadura desplazada')
+    page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+    page.get_by_label('PDF original', exact=True).select_option(label=reference.name)
+    page.get_by_label('Páginas del original', exact=True).fill('1-2')
     page.get_by_role('button', name='Guardar pieza en el lote').click()
     page.get_by_role('button', name='Convertir lote').click()
     row = page.locator('[data-import-jobs] li').filter(has_text='Control de ligadura desplazada')
@@ -1684,6 +1695,15 @@ def test_locate_delayed_tie(page, url):
     assert review['report']['measures'][0]['notes'][0]['delayed_tie_stop'] == 'm2:n2'
     page.get_by_role('button', name='Siguiente incidencia').click()
     expect(page.get_by_role('group', name='Navegación de incidencias')).to_contain_text('El posible destino de la ligadura')
+    expect(page.get_by_role('combobox', name='Compás reconocido')).to_have_value('0')
+    pdf = page.locator('[data-review-image] img')
+    expect(pdf).to_have_attribute('alt', 'Página 1 del PDF original')
+    expect(page.get_by_text('El PDF no está vinculado por compás', exact=False)).to_be_visible()
+    expect(page.get_by_role('button', name='Ver posible destino en el PDF')).to_have_count(0)
+    page.locator('[data-review-page]').select_option('2')
+    expect(pdf).to_have_attribute('alt', 'Página 2 del PDF original')
+    page.locator('[data-review-page]').select_option('1')
+    expect(pdf).to_have_attribute('alt', 'Página 1 del PDF original')
     expect(page.get_by_role('combobox', name='Compás reconocido')).to_have_value('0')
     expect(page.get_by_role('button', name='Quitar ligadura tras cotejar')).to_have_count(0)
 
@@ -1740,7 +1760,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_document_chord_member(page, url, data)
         test_voice_transfer(page, data)
         test_unlink_interrupted_tie(page, url, data)
-        test_locate_delayed_tie(page, url)
+        test_locate_delayed_tie(page, url, data)
         test_unpitched_rhythm_policy(page, url, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)

@@ -1232,9 +1232,13 @@ export function bindScoreImport({ sound, midi, installed }) {
             if (!locateSourceNote(bar, end ? destination : event)) locateMeasure(bar);
           };
         };
-        const tieAnchors = original && destination >= 0 ? `<div class="import-actions">
-          <button type="button" data-tie-anchor="start">Ver inicio en el PDF</button>
-          <button type="button" data-tie-anchor="end">Ver ${interrupted ? '' : 'posible '}destino en el PDF</button></div>` : '';
+        const tieAnchors = !original || !(destination >= 0) ? ''
+          : !referencePdf && [measures[index], measures[index + 1]].every((bar) => pages.includes(bar?.page))
+            ? `<div class="import-actions">
+              <button type="button" data-tie-anchor="start">Ver inicio en el PDF</button>
+              <button type="button" data-tie-anchor="end">Ver ${interrupted ? '' : 'posible '}destino en el PDF</button></div>`
+            : `<p>El PDF no está vinculado por compás. Busca el inicio y el destino en los compases
+              ${escape(measures[index].source)} y ${escape(measures[index + 1].source)} con el selector de páginas.</p>`;
         if (interrupted) {
           editor.innerHTML = `<p>El MusicXML enlaza esta nota con otra del compás ${index + 2}, pero hay un silencio entre ellas.
             Quita la ligadura solo si en el original las notas se tocan por separado. No se cambiarán el silencio ni las duraciones.</p>
