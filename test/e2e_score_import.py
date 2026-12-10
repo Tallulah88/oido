@@ -1,6 +1,7 @@
 """Real Edge and Audiveris import test with a public-domain PDF and synthetic MusicXML."""
 import argparse
 from collections import deque
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -1424,6 +1425,42 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         expect(page.locator('[data-review-bar]')).to_have_value('3')
         page.get_by_role('button', name='Ver esta figura').click()
         expect(highlight).to_be_visible()
+        page.locator('[data-review-bar]').select_option('0')
+        voice = page.locator('[data-review-form] [data-voice="rh"]')
+        if not voice.is_visible():
+            page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+        expect(voice).to_have_value('E4q G4q B4q D5q')
+        voice.fill('E4q. G4e B4q D5q')
+        page.get_by_role('button', name='Guardar borrador', exact=True).click()
+        expect(page.locator('[data-review-save-status]')).to_have_attribute('data-state', 'saved')
+        state = json.loads((work / 'data' / 'imports' / 'gui' / 'jobs' / job_id / 'state.json').read_bytes())
+        assert state['figureEdits'][0]['target']['id'] == 'm1'
+        response = page.request.get(url + f'/api/score-import/jobs/{job_id}/engraving',
+                                    params={'attempt': state['folder'], 'measure': 0})
+        assert response.ok, response.text()
+        document = response.json()
+        assert not document['hasProjectionEdits'], document.keys()
+        assert {'m1:n1', 'm1:n2'} <= {hit['id'] for hit in document['hitboxes']}
+        return job_id, state['folder']
+
+
+def verify_restarted_review(url, headed, job_id, attempt):
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page()
+        page.goto(url)
+        page.get_by_role('button', name='Importar partituras').click()
+        jobs = page.locator('[data-import-jobs] li')
+        jobs.filter(has_text='Control de tempo de cabecera').get_by_role('button', name='Revisar').click()
+        expect(page.get_by_label('Tempo (BPM)', exact=True)).to_have_value('94')
+        page.get_by_role('button', name='Volver al lote').click()
+        jobs.filter(has_text='Control de pasaje repetido').get_by_role('button', name='Revisar').click()
+        page.locator('[data-review-bar]').select_option('0')
+        expect(page.locator('[data-review-form] [data-voice="rh"]')).to_have_value('E4q. G4e B4q D5q')
+        response = page.request.get(url + f'/api/score-import/jobs/{job_id}/engraving',
+                                    params={'attempt': attempt, 'measure': 0})
+        assert response.ok, response.text()
+        assert not response.json()['hasProjectionEdits']
 
 
 def open_synthetic_review(page, source, title):
@@ -1510,6 +1547,36 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         assert not errors, errors
 
 
+@contextmanager
+def review_server(install_root, work, assets):
+    with subprocess.Popen(['node', str(install_root / 'server.mjs'), '--port', '0', '--no-pianoteq',
+            '--data-dir', str(work / 'data'), '--assets-dir', str(assets)], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding='utf-8') as server:
+        url, log_reader = None, None
+        server_log = deque(maxlen=30)
+        try:
+            for line in server.stdout:
+                if 'Oído at ' in line:
+                    url = line.strip().split('Oído at ')[1]
+                    break
+                server_log.append(line)
+            assert url, 'Oído no inició'
+            log_reader = Thread(target=lambda: server_log.extend(server.stdout), daemon=True)
+            log_reader.start()
+            yield url
+        except Exception:
+            print(''.join(server_log), end='')
+            raise
+        finally:
+            if url and server.poll() is None:
+                with urlopen(Request(f'{url}/api/shutdown', method='POST'), timeout=5):
+                    pass
+            if server.poll() is None:
+                server.wait(15)
+            if log_reader:
+                log_reader.join(timeout=2)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('pdf', type=Path, nargs='?', help='One-page public-domain Petzold minuet (Mutopia A4)')
@@ -1541,19 +1608,7 @@ if __name__ == '__main__':
                 str(args.pdf.resolve()), str(work)], cwd=ROOT / 'test', check=True)
         assets = work / 'assets'
         fixtures.make_assets(assets)
-        server = subprocess.Popen(['node', str(args.install_root / 'server.mjs'), '--port', '0', '--no-pianoteq',
-            '--data-dir', str(work / 'data'), '--assets-dir', str(assets)], stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, encoding='utf-8')
-        url = None
-        try:
-            for line in server.stdout:
-                if 'Oído at ' in line:
-                    url = line.strip().split('Oído at ')[1]
-                    break
-            assert url, 'Oído no inició'
-            server_log = deque(maxlen=30)
-            log_reader = Thread(target=lambda: server_log.extend(server.stdout), daemon=True)
-            log_reader.start()
+        with review_server(args.install_root, work, assets) as url:
             if args.compare:
                 run_comparison(url, args.pdf, work / 'data', args.headed, args.screenshots)
                 print('COMPARISON E2E OK: Edge, tres motores, PDF original y esfuerzo local')
@@ -1562,20 +1617,11 @@ if __name__ == '__main__':
             elif args.repair_rhythm:
                 run_rhythm_workflow(url, work / 'data', args.headed, args.screenshots)
             elif args.valid_source:
-                run_valid_source_workflow(url, work, args.headed, args.screenshots, args.vector_evidence)
-                print('VALID SOURCE E2E OK: Edge, exact source highlight in detail and system views, repeated-passage review')
+                saved = run_valid_source_workflow(url, work, args.headed, args.screenshots, args.vector_evidence)
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
-        except Exception:
-            if url:
-                print(''.join(server_log), end='')
-            raise
-        finally:
-            if url and server.poll() is None:
-                with urlopen(Request(f'{url}/api/shutdown', method='POST'), timeout=5):
-                    pass
-            if server.poll() is None:
-                server.wait(15)
-            if url:
-                log_reader.join(timeout=2)
+        if args.valid_source:
+            with review_server(args.install_root, work, assets) as url:
+                verify_restarted_review(url, args.headed, *saved)
+            print('VALID SOURCE E2E OK: Edge, exact source links, repeated-passage review and persisted edits after restart')

@@ -45,13 +45,13 @@ def run(action, directory, value):
         if identity['sha256'] != report.get('musicxml_sha256'):
             raise ValueError('La exportación MusicXML no coincide con la revisión guardada.')
         options = state['options']
-        corrected, ids, deferred, applied_pitches = importer.document.materialize_document(importer.read_score(export),
+        corrected, ids, deferred, applied_edits = importer.document.materialize_document(importer.read_score(export),
             identity, repairs=options.get('repairs'), edits=options.get('note_edits'),
-            bound_source=options.get('note_edit_source'), projection_pitches=state.get('projectionPitches', ()))
+            bound_source=options.get('note_edit_source'), projection_edits=state.get('projectionEdits', ()))
         xml = importer.ET.tostring(corrected, encoding='unicode')
         scope = {'source': identity,
                  'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
-                 'hasProjectionEdits': bool(len(state.get('figureEdits') or ()) > applied_pitches
+                 'hasProjectionEdits': bool(len(state.get('figureEdits') or ()) > applied_edits
                                             or state.get('pendingFigures') or state.get('pendingRepair')
                                             or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
                                             or state.get('hasUnmaterializedOverrides',

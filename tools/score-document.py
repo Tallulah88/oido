@@ -108,7 +108,7 @@ def replay_source_edits(measures, repairs, edits, bound_source, identity):
     return edited_notes, suppressed, changed
 
 
-def materialize_document(root, identity, *, repairs=None, edits=None, bound_source=None, projection_pitches=()):
+def materialize_document(root, identity, *, repairs=None, edits=None, bound_source=None, projection_edits=()):
     """Build the renderer input and an explicit link from its notes to source identities."""
     if not identity.get('sha256'):
         raise ValueError('No se puede identificar la exportación MusicXML.')
@@ -119,7 +119,7 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
     repairs = repairs or {}
     _, suppressed, changed = replay_source_edits(measures, repairs, edits or {}, bound_source, identity)
     applied = 0
-    for group in projection_pitches:
+    for group in projection_edits:
         group_target = group['target']
         match = re.fullmatch(r'm([1-9][0-9]*)', group_target.get('id', ''))
         if not match or {k: group_target.get(k) for k in identity} != identity:
@@ -128,7 +128,7 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
         if mi >= len(measures):
             continue
         nodes = {event_id(mi, ni): n for ni, n in enumerate(measures[mi].findall('note'))}
-        changes = {}
+        changes, timing = {}, {}
         for edit in group['changes']:
             node, before = nodes.get(edit['id']), edit['before']
             if (node is None or node in suppressed or
@@ -136,8 +136,13 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
                     node.find('tie') is not None or node.find('notations/tied') is not None):
                 break
             changes[edit['id']] = edit['after']
+            if 'timing' in edit:
+                timing[edit['id']] = edit['timing']
         if changes and len(changes) == len(group['changes']):
-            apply_pitch_edits(measures, changes, identity, identity)
+            if timing and not replay_local_timing(measures, mi, nodes, timing):
+                continue
+            apply_pitch_edits(measures, {edit['id']: edit['after'] for edit in group['changes']
+                                        if edit['before'] != edit['after']}, identity, identity)
             applied += 1
     xml_id = '{http://www.w3.org/XML/1998/namespace}id'
     taken = {value for node in root.iter() for attr in ('id', xml_id) if (value := node.get(attr))}
@@ -167,6 +172,70 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
                 note.set('id', identifier)
             note_ids[identity_key] = identifier
     return root, note_ids, sorted(int(address) for address in repairs if int(address) not in changed), applied
+
+
+def replay_local_timing(measures, index, nodes, timing):
+    """Accept a rhythm repair only when all other attacks and the cursor stay in place."""
+    measure = measures[index]
+    if any(child.tag in ('harmony', 'figured-bass', 'sound', 'listening') for child in measure):
+        return False
+    divisions = 1
+    for m in measures[:index]:
+        for attrs in m.findall('attributes'):
+            divisions = read_divisions(attrs, divisions)
+    initial_divisions = divisions
+    music_started = False
+    for child in measure:
+        music_started |= child.tag in ('note', 'forward', 'backup')
+        if child.tag == 'attributes':
+            if music_started:
+                return False
+            divisions = read_divisions(child, divisions)
+    candidate = deepcopy(measure)
+    copy_of = dict(zip(measure, candidate))
+    before, _ = timeline(measure, initial_divisions, strict=True)
+    original_times = {node: (at, length) for node, at, length in before}
+    target_times, new_shapes = {}, {}
+    total_delta = Fraction(0)
+    types = {'w': 'whole', 'h': 'half', 'q': 'quarter', 'e': 'eighth', 's': '16th', 't': '32nd'}
+    for key, change in timing.items():
+        node = nodes[key]
+        previous, updated = change['before'], change['after']
+        shape = types.get(updated['value'])
+        duration = Fraction(updated['ticks'], 48)
+        units = duration * divisions
+        if (not shape or units.denominator != 1 or units <= 0 or node.find('duration') is None or
+                node.find('type') is None or any(node.find(tag) is not None for tag in
+                    ('chord', 'cue', 'grace', 'beam', 'notations', 'time-modification')) or
+                any(dot.attrib for dot in node.findall('dot')) or
+                (shape == 'whole' and node.find('stem') is not None)):
+            return False
+        # A leading note of a chord must not be edited independently either.
+        siblings = list(measure)
+        following = next((el for el in siblings[siblings.index(node) + 1:] if el.tag in ('note', 'backup', 'forward')), None)
+        if following is not None and following.find('chord') is not None:
+            return False
+        old_at, original = original_times[node]
+        if (old_at, original) != (Fraction(previous['at'], 48), Fraction(previous['ticks'], 48)):
+            return False
+        total_delta += duration - original
+        target_times[node] = (Fraction(updated['at'], 48), duration)
+        new_shapes[node] = (str(units), shape, updated['dotted'])
+        copy_of[node].find('duration').text = str(units)
+    if total_delta:
+        return False
+    after, _ = timeline(candidate, initial_divisions, strict=True)
+    if [(copy_of[node], *target_times.get(node, (at, length))) for node, at, length in before] != after:
+        return False
+    for node, (duration, shape, dotted) in new_shapes.items():
+        node.find('duration').text = duration
+        figure = node.find('type')
+        figure.text = shape
+        for dot in node.findall('dot'):
+            node.remove(dot)
+        if dotted:
+            node.insert(list(node).index(figure) + 1, ET.Element('dot'))
+    return True
 
 
 def tied_transfer_candidates(measure, divisions, bar, suppressed=()):

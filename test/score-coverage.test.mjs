@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { reviewCoverage, setReviewCoverage } from '../lib/score-coverage.mjs';
-import { captureFigureEdits, documentPitchEdits, projectFigureEdits } from '../lib/score-measure-edit.mjs';
+import { captureFigureEdits, documentFigureEdits, projectFigureEdits } from '../lib/score-measure-edit.mjs';
 
 const draft = { rh: 'C4h | D4h | E4h', lh: 'C3h | D3h | E3h', time: [2, 4], key: 'C', bpm: 80 };
 
-test('materializes only pitch-only edits with matching written figure identities and exact time', () => {
+test('translates pitch edits only with matching written figure identities and exact time', () => {
   const note = { id: 'm1:n2', step: 'C', octave: '4', staff: '1', voice: 'voice-a',
     attack_exact: [0, 1], duration_exact: [2, 1] };
   const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [
@@ -15,18 +15,35 @@ test('materializes only pitch-only edits with matching written figure identities
   ] };
   const capture = (rh) => captureFigureEdits(draft, report, { rh }).operations;
   const onlyPitch = capture('F#4h | D4h | E4h');
-  assert.deepEqual(documentPitchEdits(draft, report, onlyPitch), [{
+  assert.deepEqual(documentFigureEdits(draft, report, onlyPitch), [{
     target: { sha256: 'source', part: 'P1', id: 'm1' },
     changes: [{ id: 'm1:n2', before: { step: 'C', octave: 4, alter: 0 },
       after: { step: 'F', octave: 4, alter: 1 } }],
   }]);
-  assert.deepEqual(documentPitchEdits(draft, report, capture('F4q G4q | D4h | E4h')), []);
-  assert.deepEqual(documentPitchEdits(draft, report, capture('F4h%accent | D4h | E4h')), []);
+  assert.deepEqual(documentFigureEdits(draft, report, capture('F4q G4q | D4h | E4h')), []);
+  assert.deepEqual(documentFigureEdits(draft, report, capture('F4h%accent | D4h | E4h')), []);
   note.attack_exact = [1, 48];
-  assert.deepEqual(documentPitchEdits(draft, report, onlyPitch), []);
+  assert.deepEqual(documentFigureEdits(draft, report, onlyPitch), []);
   note.attack_exact = [0, 1];
   note.tie_next = { id: 'm2:n1' };
-  assert.deepEqual(documentPitchEdits(draft, report, onlyPitch), []);
+  assert.deepEqual(documentFigureEdits(draft, report, onlyPitch), []);
+});
+
+test('binds local rhythm changes to exact written attacks without treating rests as notes', () => {
+  const piece = { ...draft, time: [4, 4], rh: 'C4h D4q rq' };
+  const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [
+    { oido: 1, id: 'm1', practice_lanes: { rh: { staff: 1, voice: '1' } },
+      figure_sources: { rh: [0, 1, null] },
+      notes: ['C', 'D'].map((step, i) => ({
+        id: `m1:n${i + 1}`, step, octave: '4', staff: '1', voice: '1',
+        attack_exact: [2 * i, 1], duration_exact: [2 - i, 1],
+      })) },
+  ] };
+  const translate = (rh) => documentFigureEdits(piece, report, captureFigureEdits(piece, report, { rh }).operations);
+  assert.deepEqual(translate('C4q D4h rq')[0].changes.map(({ id, timing }) =>
+    [id, timing.before.at, timing.before.ticks, timing.after.at, timing.after.ticks]),
+  [['m1:n1', 0, 96, 0, 48], ['m1:n2', 96, 48, 48, 96]]);
+  assert.deepEqual(translate('C4q D4q rh'), []);
 });
 
 test('captures only the changed voice sequence, preserving unrelated checks and rejecting another source', () => {

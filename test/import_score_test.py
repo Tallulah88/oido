@@ -490,7 +490,7 @@ class ImportScoreTests(unittest.TestCase):
             repairs={'0': {'target': {**identity, 'id': 'm1'}, 'operation': {
                 'kind': 'remove-overlapping-rest', 'version': 1, 'note': 'm1:n2', 'covering': 'm1:n1'}},
                 '1': {'operation': {'kind': 'replace-measure'}}},
-            projection_pitches=({'target': {**identity, 'id': 'm1'}, 'changes': [
+            projection_edits=({'target': {**identity, 'id': 'm1'}, 'changes': [
                 {'id': 'm1:n4', 'before': {'step': 'D', 'octave': 4, 'alter': 0},
                  'after': {'step': 'E', 'octave': 4, 'alter': 0}}]},))
         self.assertEqual(importer.ET.tostring(source), before)
@@ -506,6 +506,35 @@ class ImportScoreTests(unittest.TestCase):
                           for node, at, duration in notes[1:]],
                          [('B', '1', 'begin', Fraction(1, 2), Fraction(1, 2)), ('E', '2', 'end', 1, Fraction(1, 2))])
         self.assertIsNotNone(corrected.find('part/measure/print[@new-page="yes"]'))
+
+    def test_document_rhythm_replay_preserves_other_voices_and_declines_moved_directions(self):
+        document = importer.document
+        identity = {'sha256': 'fixture', 'part': 'P1'}
+        edits = []
+        for i, (step, old_at, old_ticks, new_at, new_ticks) in enumerate(
+                [('C', 0, 96, 0, 48), ('D', 96, 48, 48, 96)], 1):
+            written = {'step': step, 'octave': 4, 'alter': 0}
+            edits.append({'id': f'm1:n{i}', 'before': written, 'after': written, 'timing': {
+                'before': {'at': old_at, 'ticks': old_ticks},
+                'after': {'at': new_at, 'ticks': new_ticks, 'value': 'q' if i == 1 else 'h', 'dotted': False},
+            }})
+        for middle in ('', '<direction><direction-type><words>legato</words></direction-type></direction>'):
+            with self.subTest(direction=bool(middle)):
+                source = importer.xml_root((f'<score-partwise><part id="P1"><measure>{ATTR}'
+                    f'{note("C4", 8, "half")}{middle}{note("D4", 4, "quarter")}'
+                    '<backup><duration>12</duration></backup>'
+                    f'{note("G3", 12, "half", voice=2, staff=2, other="<dot/>")}'
+                    '</measure></part></score-partwise>').encode())
+                before = importer.ET.tostring(source)
+                corrected, ids, _, applied = document.materialize_document(source, identity,
+                    projection_edits=({'target': {**identity, 'id': 'm1'}, 'changes': edits},))
+                self.assertEqual(importer.ET.tostring(source), before)
+                self.assertEqual(applied, 0 if middle else 1)
+                self.assertEqual(list(ids), ['m1:n1', 'm1:n2', 'm1:n3'])
+                notes, _ = document.review_notes(corrected.find('part/measure'))
+                self.assertEqual([(at, duration, node.findtext('type')) for node, at, duration in notes],
+                    ([(0, 2, 'half'), (2, 1, 'quarter')] if middle else [(0, 1, 'quarter'), (1, 2, 'half')])
+                    + [(0, 3, 'half')])
 
     def test_document_worker_replays_saved_pitch_without_writing_or_accepting_a_changed_export(self):
         with tempfile.TemporaryDirectory() as tmp:
