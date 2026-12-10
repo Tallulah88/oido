@@ -131,7 +131,7 @@ def reference_rasters(folder, scratch):
         raise ValueError('Cannot identify the reference noteheads on one rendered page')
     image = page_image(pdf, 200)
     truth = [((x * image.width, y * image.height), *oracle[key]) for key, x, y in heads]
-    return {'render-200': image, 'degraded-200': degraded_image(image)}, truth
+    return {'render-200': image, 'degraded-200': degraded_image(image), 'public-plain-native': image}, truth
 
 
 def diatonic(note):
@@ -144,37 +144,47 @@ def natural_pitch(ink, groups, heads, truth, baseline):
                      natural_errors=0, exact_diatonic_proposals=0, false_alerts=0,
                      wrong_proposals_on_errors=0, errors_with_no_action=0, no_support=0, ambiguous=0,
                      baseline_detected_errors=0, baseline_false_alerts=0, baseline_proposals=0)
+    by_position = {key: Counter(dict.fromkeys(result, 0)) for key in ('between', 'outside', 'unknown_system')}
     matches = [[i for i, (point, *_) in enumerate(truth) if dist(point, centre) <= 6] for centre, *_ in heads]
     occurrences = Counter(i for choices in matches for i in choices)
     for choices, (centre, exported_system, exported_pitch, source_id) in zip(matches, heads, strict=True):
-        if len(choices) != 1 or occurrences[choices[0]] != 1:
-            continue
-        expected_staff, expected_pitch, supported = truth[choices[0]][1:]
-        result['labelled'] += 1
-        if not supported:
-            result['unsupported_clef_or_octava'] += 1
-            continue
-        error = expected_pitch != exported_pitch
-        result['natural_errors'] += error
-        if finding := baseline.get(source_id):
-            result['baseline_detected_errors' if error else 'baseline_false_alerts'] += 1
-            result['baseline_proposals'] += 'proposal' in finding
         system = exported_system - 1
         nearby = [pair for pair in zip(groups[::2], groups[1::2])
                   if pair[0][0] - (pair[0][1] - pair[0][0]) * .75 <= centre[1]
                   <= pair[1][1] + (pair[1][1] - pair[1][0]) * .75]
-        options = candidates(ink, nearby[0], centre) if len(nearby) == 1 and groups[2 * system:2 * system + 2] == list(nearby[0]) else []
+        pair = nearby[0] if len(nearby) == 1 and groups[2 * system:2 * system + 2] == list(nearby[0]) else None
+        position = by_position['unknown_system' if pair is None else
+                               'between' if pair[0][1] < centre[1] < pair[1][0] else 'outside']
+
+        def count(key, amount=1):
+            result[key] += amount
+            position[key] += amount
+
+        position['linked'] += 1
+        if len(choices) != 1 or occurrences[choices[0]] != 1:
+            continue
+        expected_staff, expected_pitch, supported = truth[choices[0]][1:]
+        count('labelled')
+        if not supported:
+            count('unsupported_clef_or_octava')
+            continue
+        error = expected_pitch != exported_pitch
+        count('natural_errors', error)
+        if finding := baseline.get(source_id):
+            count('baseline_detected_errors' if error else 'baseline_false_alerts')
+            count('baseline_proposals', 'proposal' in finding)
+        options = candidates(ink, pair, centre) if pair is not None else []
         if len(options) != 1:
-            result['ambiguous' if options else 'no_support'] += 1
-            result['errors_with_no_action'] += error
+            count('ambiguous' if options else 'no_support')
+            count('errors_with_no_action', error)
         elif options[0][1] == exported_pitch:
-            result['errors_with_no_action'] += error
+            count('errors_with_no_action', error)
         elif not error:
-            result['false_alerts'] += 1
+            count('false_alerts')
         else:
-            result['exact_diatonic_proposals' if options[0] == (expected_staff, expected_pitch)
-                   else 'wrong_proposals_on_errors'] += 1
-    return result
+            count('exact_diatonic_proposals' if options[0] == (expected_staff, expected_pitch)
+                  else 'wrong_proposals_on_errors')
+    return {**result, 'by_position': by_position}
 
 
 def cached(folder, reference=None):
@@ -183,6 +193,8 @@ def cached(folder, reference=None):
     spec.loader.exec_module(verification)
     results = {}
     for path in sorted(folder.glob('*/page-001.png')):
+        if reference and path.parent.name not in reference[0]:
+            continue
         xml = path.with_suffix('.musicxml')
         root = importer.read_score(xml)
         part, = root.findall('part')
