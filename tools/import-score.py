@@ -38,7 +38,9 @@ PITCH = {-1: 'b', 0: '', 1: '#', 2: 'x'}
 DURATIONS = {F(n) * (F(2, 3) if triplet else 1) * (F(3, 2) if dot else 1):
              name + ('3' if triplet else '') + ('.' if dot else '')
              for n, name in [(4, 'w'), (2, 'h'), (1, 'q'), (F(1, 2), 'e'),
-                             (F(1, 4), 's'), (F(1, 8), 't')]
+                             (F(1, 4), 's'), (F(1, 8), 't'), (F(1, 16), 'u'),
+                             (F(1, 32), 'v'), (F(1, 64), 'a'), (F(1, 128), 'b'), (F(1, 256), 'c'),
+                             (8, 'd'), (16, 'l'), (32, 'm')]
              for triplet in (True, False) for dot in (True, False)}
 TEMPO = {'rit': 'rit', 'ritardando': 'rit', 'rall': 'rit', 'rallentando': 'rit',
          'accelerando': 'accel', 'accel': 'accel', 'rubato': 'rubato',
@@ -297,7 +299,9 @@ def spelling(key, spelling_note, up):
 
 
 def time_token(note, duration):
-    names = {'whole': 'w', 'half': 'h', 'quarter': 'q', 'eighth': 'e', '16th': 's', '32nd': 't'}
+    names = {'whole': 'w', 'half': 'h', 'quarter': 'q', 'eighth': 'e', '16th': 's', '32nd': 't',
+             '64th': 'u', '128th': 'v', '256th': 'a', '512th': 'b', '1024th': 'c',
+             'breve': 'd', 'long': 'l', 'maxima': 'm'}
     kind = names.get(note.findtext('type'))
     dots = len(note.findall('dot'))
     tuplet = note.find('time-modification')

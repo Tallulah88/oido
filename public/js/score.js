@@ -7,7 +7,8 @@ const STEP_PC = [0, 2, 4, 5, 7, 9, 11];
 const STEP_NAMES = { es: ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'], en: [...STEPS] };
 /** Name as written (B♭ stays B♭ even though it is the A♯ key). */
 export const spelled = (n, sys = 'es') => STEP_NAMES[sys][STEPS.indexOf(n.step)] + ({ 1: '♯', [-1]: '♭', 2: '𝄪', 0: '' }[n.alter]);
-export const DUR = { w: 4, h: 2, q: 1, e: 0.5, s: 0.25, t: 0.125 };
+export const DUR = { m: 32, l: 16, d: 8, w: 4, h: 2, q: 1, e: 0.5, s: 0.25, t: 0.125,
+  u: 1 / 16, v: 1 / 32, a: 1 / 64, b: 1 / 128, c: 1 / 256 };
 export const KEYS = { C: 0, G: 1, D: 2, A: 3, E: 4, F: -1, Bb: -2, Eb: -3, Ab: -4,
   Am: 0, Em: 1, Bm: 2, 'F#m': 3, 'C#m': 4, Dm: -1, Gm: -2, Cm: -3, Fm: -4,
   Db: -5, Gb: -6, Cb: -7, B: 5, 'F#': 6, 'C#': 7, Bbm: -5, Ebm: -6, Abm: -7, 'G#m': 5, 'D#m': 6, 'A#m': 7 };
@@ -33,10 +34,10 @@ export function parsePitch(text) {
   return { step: m[1], alter, octave, midi, d: 7 * octave + step };
 }
 
-// Duration: w h q e s t (thirty-second), then 2 for a duplet or 3 for a triplet, and . for a dot.
+// Duration: m l d w h q e s t u v a b c (maxima through 1024th), then 2/3 for tuplets and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)([23]?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent|space))?$/;
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))([mldwhqestuvabc])([23]?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent|space))?$/;
 const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
 export const DYNAMICS = { ppp: .38, pp: .49, p: .62, mp: .8, mf: 1, f: 1.17, ff: 1.31, fff: 1.39 };
 export function dynamicAt(c, hand, beat) {
@@ -521,7 +522,7 @@ const drawOf = (st, si) => st.draw ?? si;
 /** Written value of an event: base duration and dot (triplets keep the value they are written with). */
 const shapeOf = (e) => (e.base !== undefined ? { base: e.base, dotted: !!e.dotted }
   : [0.75, 1.5, 3].includes(e.dur) ? { base: e.dur / 1.5, dotted: true } : { base: e.dur, dotted: false });
-const beamLevels = (e) => { const b = shapeOf(e).base; return b <= 0.125 + EPS ? 3 : b <= 0.25 + EPS ? 2 : 1; };
+const beamLevels = (e) => Math.max(1, Math.round(Math.log2(1 / shapeOf(e).base)));
 
 /** Naturals that cancel the old signature (only when going to C or dropping accidentals of the same kind). */
 function keySigChange(from, to) {
@@ -924,9 +925,13 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         column = lastAccD - n.d < 6 ? column + 1 : 0; lastAccD = n.d;
         out += glyph(ACC[n.show], x - 19 - column * 14, ys[i]);
       }
-      const head = base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
+      const head = base >= 8 ? 0xe0a0 : base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
       e.notes.forEach((n, i) => {
-        out += glyph(head, x + shift[i], ys[i]) + hit(x + shift[i] - 3, ys[i] - 8, HEAD_W + 6, 16);
+        const nx = x + shift[i], ny = ys[i], width = base >= 32 ? 2 * HEAD_W : HEAD_W;
+        out += base >= 16
+          ? `<rect x="${nx}" y="${ny - 5}" width="${width}" height="10" fill="none" stroke="currentColor" stroke-width="2"/>${line(nx + width, ny - 5, nx + width, ny + 40, 2)}`
+          : glyph(head, nx, ny);
+        out += hit(nx - 3, ny - 8, width + 6, 16);
       });
       if (e.ornament?.kind === 'g') {
         const { note } = e.ornament, gx = x - (e.notes[0].show == null ? 24 : 44), gy = yOf(e, note, t);
@@ -960,7 +965,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         stemTip = tip;
         out += line(sx, from, sx, tip, 1.6);
         if (!tipOf.has(e) && base < 1) {
-          const flag = base <= 0.125 + EPS ? 0xe244 : base <= 0.25 + EPS ? 0xe242 : 0xe240;
+          const flag = 0xe240 + 2 * (beamLevels(e) - 1);
           out += glyph(flag + (dir < 0 ? 0 : 1), sx - 0.8, tip);
         }
       }
@@ -1220,8 +1225,9 @@ function beamGroups(events, c) {
 
 function restGlyph(e, x, t, clef) {
   const mid = t + 32, { base, dotted } = shapeOf(e);
-  const [code, y] = base >= 4 ? [0xe4e3, mid - 16] : base >= 2 ? [0xe4e4, mid] : base >= 1 ? [0xe4e5, mid] : base >= 0.5 ? [0xe4e6, mid]
-    : base >= 0.25 ? [0xe4e7, mid] : [0xe4e8, mid];
+  const [code, y] = base >= 32 ? [0xe4e0, mid] : base >= 16 ? [0xe4e1, mid] : base >= 8 ? [0xe4e2, mid]
+    : base >= 4 ? [0xe4e3, mid - 16] : base >= 2 ? [0xe4e4, mid] : base >= 1 ? [0xe4e5, mid]
+      : [0xe4e5 + beamLevels(e), mid];
   const fullBar = e.inBar === 0 && base >= 4;
   return `<g class="score-rest" data-bar="${e.bar + 1}">${glyph(code, x + (fullBar ? 4 : 2), y)}${dotted ? `<circle cx="${x + 24}" cy="${mid - 8}" r="2.8" fill="currentColor"/>` : ''}</g>`;
 }

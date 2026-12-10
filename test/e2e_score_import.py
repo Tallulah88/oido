@@ -374,6 +374,73 @@ def two_hands_fixture(work):
     return pdf, midi, right, left
 
 
+def run_standard_figures_workflow(url, work, headed, screenshots=None):
+    """Exact uncommon rests and dotted notes from an existing MusicXML, without optical rerecognition."""
+    from omr_reference_probe import render
+    source, pdf = work / 'standard-figures.musicxml', work / 'standard-figures.pdf'
+    header = ATTR.replace('<divisions>4</divisions>', '<divisions>16</divisions>').replace('<beats>2</beats>', '<beats>4</beats>')
+    rests = ''.join(f'<note><rest/><duration>{d}</duration><voice>1</voice><type>{t}</type><staff>1</staff></note>'
+                    for d, t in [(1, '64th'), (2, '32nd'), (4, '16th'), (1, '64th')])
+    upper = note('C5', 24, 'quarter', other='<dot/>') + rests + note('D5', 32, 'half')
+    lower = note('C3', 24, 'quarter', staff=2, other='<dot/>') + note('D3', 8, 'eighth', staff=2) + note('E3', 32, 'half', staff=2)
+    source.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                      f'</score-part></part-list><part id="P1"><measure number="17">{header}{upper}'
+                      f'<backup><duration>64</duration></backup>{lower}</measure></part></score-partwise>', encoding='utf-8')
+    assert render(source, pdf) == 1
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 900})
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.locator('[data-import-files]').set_input_files(str(source))
+        page.locator('[data-import-source]').select_option(label=source.name)
+        page.get_by_label('Título', exact=True).fill('Figuras estándar exactas')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text='Figuras estándar exactas')
+        expect(row.get_by_role('button', name='Revisar')).to_be_visible(timeout=60_000)
+        job = row.locator('[data-action="review"]').get_attribute('data-job')
+        data = page.request.get(url + f'/api/score-import/jobs/{job}/review').json()
+        assert data['draft']['rh'] == 'C5q. ru rt rs ru D5h', data['draft']
+        row.get_by_role('button', name='Revisar').click()
+        page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+        expect(page.locator('[data-voice="rh"]')).to_have_value('C5q. ru rt rs ru D5h')
+        expect(page.locator('[data-voice="lh"]')).to_have_value('C3q. D3e E3h')
+        toggle = page.locator('[data-review-document-toggle]')
+        expect(toggle).to_be_visible(timeout=30_000)
+        if toggle.get_attribute('aria-expanded') == 'false':
+            toggle.click()
+        expect(page.locator('[data-review-document-image] img')).to_be_visible(timeout=60_000)
+        page.get_by_role('button', name='Ver partitura de práctica').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        assert '\ue4e9' in page.locator('[data-review-score] svg').text_content()
+        assert '\ue4e8' in page.locator('[data-review-score] svg').text_content()
+        if screenshots:
+            screenshots.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=screenshots / 'oido-standard-figures.png', full_page=True)
+        page.get_by_role('button', name='Guardar borrador').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado')
+        persisted = page.request.get(url + f'/api/score-import/jobs/{job}/review').json()
+        assert persisted['draft']['rh'] == data['draft']['rh']
+        # A separate deliberately inconsistent fixture exercises the fallback view, not the faithful original.
+        blocked = work / 'standard-figures-blocked.musicxml'
+        blocked.write_text(source.read_text(encoding='utf-8').replace('<type>half</type>', '<type>quarter</type>', 1),
+                           encoding='utf-8')
+        page.get_by_role('button', name='Volver al lote').click()
+        page.locator('[data-import-files]').set_input_files(str(blocked))
+        page.locator('[data-import-source]').select_option(label=blocked.name)
+        page.get_by_label('Título', exact=True).fill('Figuras provisionales')
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        broken = page.locator('[data-import-jobs] li').filter(has_text='Figuras provisionales')
+        broken.get_by_role('button', name='Ver error').click(timeout=60_000)
+        expect(page.locator('.import-fragment')).to_contain_text('negra con puntillo')
+        expect(page.locator('.import-fragment')).to_contain_text('semifusa')
+        assert '\ue4e9' in page.locator('[data-review-provisional-score]').text_content()
+    print('STANDARD FIGURES E2E OK: existing MusicXML, exact 64th/32nd/16th rests, dotted quarters, Verovio, practice and saved draft')
+
+
 def run_two_hands_workflow(url, work, headed, screenshots=None):
     pdf, midi, right, left = two_hands_fixture(work)
     title = 'Dos manos en partes separadas'
@@ -2565,6 +2632,7 @@ if __name__ == '__main__':
                 saved = run_midi_assisted_workflow(url, work, args.headed, args.screenshots)
             elif args.two_hands:
                 run_two_hands_workflow(url, work, args.headed, args.screenshots)
+                run_standard_figures_workflow(url, work, args.headed, args.screenshots)
                 print('TWO HANDS E2E OK: Edge, automatic combination, multitrack MIDI, Verovio, practice and reusable part changes')
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)

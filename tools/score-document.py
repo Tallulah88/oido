@@ -352,7 +352,7 @@ def replay_voice_exchange(measures, index, nodes, exchange, suppressed):
         if follower is not None and follower.find('chord') is not None:
             return False
     events, _ = timeline(measure, entering_divisions(measures, index), strict=True)
-    expected = Fraction(exchange['at'], 48), Fraction(exchange['ticks'], 48)
+    expected = Fraction(str(exchange['at'])) / 48, Fraction(str(exchange['ticks'])) / 48
     if ([(at, length) for node, at, length in events if node in (note, rest)] != [expected, expected] or
             decimal(note.findtext('duration')) != decimal(rest.findtext('duration'))):
         return False
@@ -381,12 +381,14 @@ def replay_local_timing(measures, index, nodes, timing):
     original_times = {node: (at, length) for node, at, length in before}
     target_times, new_shapes = {}, {}
     total_delta = Fraction(0)
-    types = {'w': 'whole', 'h': 'half', 'q': 'quarter', 'e': 'eighth', 's': '16th', 't': '32nd'}
+    types = {'w': 'whole', 'h': 'half', 'q': 'quarter', 'e': 'eighth', 's': '16th', 't': '32nd',
+             'u': '64th', 'v': '128th', 'a': '256th', 'b': '512th', 'c': '1024th',
+             'd': 'breve', 'l': 'long', 'm': 'maxima'}
     for key, change in timing.items():
         node = nodes[key]
         previous, updated = change['before'], change['after']
         shape = types.get(updated['value'])
-        duration = Fraction(updated['ticks'], 48)
+        duration = Fraction(str(updated['ticks'])) / 48
         units = duration * divisions
         if (not shape or units.denominator != 1 or units <= 0 or node.find('duration') is None or
                 node.find('type') is None or any(node.find(tag) is not None for tag in
@@ -400,10 +402,10 @@ def replay_local_timing(measures, index, nodes, timing):
         if following is not None and following.find('chord') is not None:
             return False
         old_at, original = original_times[node]
-        if (old_at, original) != (Fraction(previous['at'], 48), Fraction(previous['ticks'], 48)):
+        if (old_at, original) != (Fraction(str(previous['at'])) / 48, Fraction(str(previous['ticks'])) / 48):
             return False
         total_delta += duration - original
-        target_times[node] = (Fraction(updated['at'], 48), duration)
+        target_times[node] = (Fraction(str(updated['at'])) / 48, duration)
         new_shapes[node] = (str(units), shape, updated['dotted'])
         copy_of[node].find('duration').text = str(units)
     if total_delta:
@@ -524,7 +526,9 @@ def interrupted_tie_candidates(measures, divisions, bar, suppressed=()):
     return {key: item for key, item in candidates.items() if counts[item['destination']] == 1}
 
 
-TYPES = {F(4): 'whole', F(2): 'half', F(1): 'quarter', F(1, 2): 'eighth', F(1, 4): '16th', F(1, 8): '32nd'}
+TYPES = {F(32): 'maxima', F(16): 'long', F(8): 'breve', F(4): 'whole', F(2): 'half',
+         F(1): 'quarter', F(1, 2): 'eighth', F(1, 4): '16th', F(1, 8): '32nd',
+         F(1, 16): '64th', F(1, 32): '128th', F(1, 64): '256th', F(1, 128): '512th', F(1, 256): '1024th'}
 
 
 def adopt_secondary_staff(measure, divisions, step, suppressed):
@@ -856,29 +860,31 @@ def measure_replacement(repair, expected_voices, beats, *, partial_voices=False)
                 raise ValueError
             at, figures, clefs = 0, [], {}
             for event in sequence['events']:
-                if type(event['at']) is not int or event['at'] != at:
+                if type(event['at']) not in (int, float) or F(str(event['at'])) != at:
                     raise ValueError
-                position = Fraction(at, 48)
+                position = F(at) / 48
                 if 'clef' in event:
                     if partial_voices or event['clef'] not in ('bass', 'treble'):
                         raise ValueError
                     clefs[position] = '{' + event['clef'] + '}'
                     continue
-                duration = dict(w=192, h=96, q=48, e=24, s=12, t=6)[event['value']]
+                duration = dict(m=F(1536), l=F(768), d=F(384), w=F(192), h=F(96), q=F(48),
+                                e=F(24), s=F(12), t=F(6), u=F(3), v=F(3, 2), a=F(3, 4),
+                                b=F(3, 8), c=F(3, 16))[event['value']]
                 if 'duplet' in event and type(event['duplet']) is not bool:
                     raise ValueError
                 if event.get('duplet'):
                     if event['triplet'] or event['dotted']:
                         raise ValueError
-                    duration = duration * 3 // 2
+                    duration = duration * 3 / 2
                 elif event['triplet']:
-                    duration = duration * 2 // 3
+                    duration = duration * 2 / 3
                 if event['dotted']:
-                    duration = duration * 3 // 2
-                if type(event['ticks']) is not int or event['ticks'] != duration:
+                    duration = duration * 3 / 2
+                if type(event['ticks']) not in (int, float) or F(str(event['ticks'])) != duration:
                     raise ValueError
                 notes = event['notes']
-                figures.append({'start': position, 'duration': Fraction(duration, 48),
+                figures.append({'start': position, 'duration': duration / 48,
                                 'token': event['value'] + ('2' if event.get('duplet') else '3' if event['triplet'] else '') +
                                 ('.' if event['dotted'] else ''),
                                 'notes': [spelling(n) for n in notes], 'rest': not notes,
@@ -890,7 +896,7 @@ def measure_replacement(repair, expected_voices, beats, *, partial_voices=False)
                                 **({'articulations': [event['articulation']], 'whole_figure_articulation': True}
                                    if 'articulation' in event else {})})
                 at += duration
-            if Fraction(at, 48) != beats:
+            if at / 48 != beats:
                 raise ValueError
             sequences[voice] = figures, clefs
         if set(sequences) != set(expected_voices):

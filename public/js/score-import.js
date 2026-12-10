@@ -11,7 +11,13 @@ const voiceFields = [
   ['rh', 'Pentagrama superior · voz de práctica 1'], ['rh2', 'Pentagrama superior · voz de práctica 2'],
   ['lh', 'Pentagrama inferior · voz de práctica 1'], ['lh2', 'Pentagrama inferior · voz de práctica 2'],
 ];
-const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
+const figures = { maxima: 'máxima', long: 'longa', breve: 'cuadrada', whole: 'redonda', half: 'blanca',
+  quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa', '64th': 'semifusa',
+  '128th': '128ª', '256th': '256ª', '512th': '512ª', '1024th': '1024ª' };
+const figureLabel = (note) => `${figures[note.type] ?? note.type ?? 'Figura'}${note.dots ? ` con ${note.dots > 1 ? `${note.dots} puntillos` : 'puntillo'}` : ''}`;
+const restSymbols = { maxima: 0xe4e0, long: 0xe4e1, breve: 0xe4e2, whole: 0xe4e3, half: 0xe4e4,
+  quarter: 0xe4e5, eighth: 0xe4e6, '16th': 0xe4e7, '32nd': 0xe4e8, '64th': 0xe4e9,
+  '128th': 0xe4ea, '256th': 0xe4eb, '512th': 0xe4ec, '1024th': 0xe4ed };
 function previewMidi(step, octave, alter) {
   if (octave == null || octave === '') return NaN;
   return (Number(octave) + 1) * 12 + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[step] + Number(alter ?? 0);
@@ -67,13 +73,16 @@ function draftStaff(notes, highlighted, editRests) {
     const ledger = (offset > 8 ? [10, 12, 14].filter((p) => p <= offset) : [-2, -4, -6, -8, -10, -12].filter((p) => p >= offset))
       .map((p) => `<line x1="${x - 9}" x2="${x + 9}" y1="${bottom - 4 * p}" y2="${bottom - 4 * p}"/>`).join('');
     const pitch = escape(writtenPitch(note));
-    const blank = note.type === 'half' || note.type === 'whole';
+    const blank = ['maxima', 'long', 'breve', 'half', 'whole'].includes(note.type);
+    const flagLevel = restSymbols[note.type] >= 0xe4e6 ? restSymbols[note.type] - 0xe4e5 : 0;
     return `<g ${canSelectProvisional(note, editRests) ? `role="button" tabindex="0" data-fragment-note="${i}" aria-pressed="false"` : ''}
       class="${highlighted.has(i) ? 'draft-issue' : ''}" aria-label="${pitch} · voz ${escape(note.voice)}">
-      <title>${pitch} · ${escape(figures[note.type] ?? note.type ?? 'Figura')} · voz ${escape(note.voice)}</title>
-      ${ledger}${note.rest ? `<path d="M${x - 4} ${y - 4}h8v6h-8z"/>` :
+      <title>${pitch} · ${escape(figureLabel(note))} · voz ${escape(note.voice)}</title>
+      ${ledger}${note.rest ? `<text class="draft-rest-symbol" x="${x - 4}" y="${y}" font-family="OidoMusic" font-size="32">${restSymbols[note.type] ? String.fromCodePoint(restSymbols[note.type]) : '?'}</text>` :
         `<ellipse cx="${x}" cy="${y}" rx="5.5" ry="3.6" ${blank ? 'class="draft-open"' : ''}/>
-        ${note.type !== 'whole' ? `<line x1="${x + 5}" x2="${x + 5}" y1="${y}" y2="${y - 22}"/>` : ''}`}
+        ${!['whole', 'breve'].includes(note.type) ? `<line x1="${x + 5}" x2="${x + 5}" y1="${y}" y2="${y - 22}"/>` : ''}
+        ${flagLevel ? `<text x="${x + 5}" y="${y - 22}" font-family="OidoMusic" font-size="32">${String.fromCodePoint(0xe240 + 2 * (flagLevel - 1))}</text>` : ''}`}
+      ${Array.from({ length: note.dots ?? 0 }, (_, dot) => `<circle cx="${x + 11 + 5 * dot}" cy="${y - 3}" r="1.7" fill="currentColor"/>`).join('')}
       ${highlighted.has(i) ? `<text x="${x}" y="${y + 14}" text-anchor="middle">${pitch}</text>` : ''}
       <rect x="${x - 10}" y="${y - 9}" width="20" height="19" class="draft-hit"/></g>`;
   }).join('');
@@ -314,14 +323,16 @@ export function bindScoreImport({ sound, midi, installed }) {
   }
   const reviewViews = new Map();
   const quarterNames = { 4: 'redonda', 3: 'blanca con puntillo', 2: 'blanca', 1.5: 'negra con puntillo', 1: 'negra',
-    .75: 'corchea con puntillo', .5: 'corchea', .25: 'semicorchea', .125: 'fusa' };
+    .75: 'corchea con puntillo', .5: 'corchea', .25: 'semicorchea', .125: 'fusa',
+    .0625: 'semifusa', .03125: '128ª', .015625: '256ª', .0078125: '512ª', .00390625: '1024ª',
+    8: 'cuadrada', 16: 'longa', 32: 'máxima' };
   const fraction = (text) => { const [n, d = 1] = String(text).split('/').map(Number); return n / d; };
   const readingLines = (events, marked) => events.map((e, i) => ({ e, marked: marked.includes(i), at: fraction(e.onset) }))
     .sort((a, b) => a.at - b.at || String(a.e.pitch).localeCompare(String(b.e.pitch)))
     .map(({ e, marked: flag, at }) => {
       const length = fraction(e.dur);
-      const name = quarterNames[length] ?? `${Number(length.toFixed(3))} negras`;
-      return `<li${flag ? ' class="import-diff"' : ''}>tiempo ${Number((at + 1).toFixed(3))} · ${e.rest ? 'silencio' : escape(e.pitch)} · ${name}</li>`;
+      const name = quarterNames[length] ?? `${escape(e.dur)} negras`;
+      return `<li${flag ? ' class="import-diff"' : ''}>tiempo ${at + 1} · ${e.rest ? 'silencio' : escape(e.pitch)} · ${name}</li>`;
     }).join('');
   async function renderReview(job, selectedBar) {
     await repairSave;
@@ -1478,7 +1489,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             if (note.superseded) return '';
             const marked = issues.some((issue) => issue.index === index && issue.event === i);
             return `<button type="button" data-fragment-note="${i}" data-problem="${marked}" aria-pressed="false"
-              ${canSelectProvisional(note, editRests) ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figures[note.type] ?? note.type ?? 'Figura')} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;
+              ${canSelectProvisional(note, editRests) ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figureLabel(note))} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;
           }).join('')}</div>` : '<p>No hay figuras reconocidas en este compás.</p>';
         fragment.onclick = (event) => {
           const button = event.target.closest('[data-fragment-note]');

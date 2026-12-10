@@ -314,3 +314,9 @@ El MIDI es evidencia de una interpretación, no una verdad de notación: no dete
 ## Varias partes de piano
 
 Si el reconocimiento produce varias partes (p. ej. P1 y P2, una por mano), Oído detecta si forman una misma interpretación de piano (mismos compases, claves y registros complementarios) y propone combinarlas como `P1+P2` en dos pentagramas. Puede confirmarlo, invertir el orden o elegir otras partes con «Crear revisión con estas partes»; se reutiliza el reconocimiento sin reprocesar el PDF y la revisión anterior se conserva. Si no hay evidencia suficiente (instrumentos distintos o longitudes diferentes) no se combinan automáticamente. HOMR y el MIDI (multipista o no) se comparan contra la parte combinada.
+
+## Figuras y duraciones exactas
+
+La importación, el editor y la práctica admiten notas y silencios desde máxima, longa y cuadrada hasta figuras de 1024ª, incluyendo semifusas. Los códigos de duración son `m l d w h q e s t u v a b c`; `u` representa 1/16 de negra (semifusa). El puntillo y los tresillos conservan sus duraciones exactas. La edición no redondea las figuras cortas a una rejilla de ticks enteros. Un desacuerdo real entre la duración temporal y la figura escrita sigue siendo una incidencia: no se simplifica ni se elimina la figura para ocultarlo.
+
+La vista provisional utiliza símbolos musicales para los silencios y muestra los puntillos en el dibujo y en el listado. Sigue siendo una ayuda de revisión, no un grabado documental equivalente a Verovio. Para una conversión anterior bloqueada, selecciona **Reinterpretar la última lectura si sigue vigente** al reintentar desde la revisión; no hace falta volver a reconocer el PDF. La revisión anterior y el reconocimiento original se conservan.

@@ -7,6 +7,28 @@ import { songPiece, validateSong } from '../public/js/songs.js';
 import { correctionToken, moveFigureToRest } from '../public/js/score-correction.js';
 import { measureEditorVoices, readMeasureSequence } from '../lib/score-measure-edit.mjs';
 
+test('standard short figures preserve exact timing through editing, engraving and playback', () => {
+  for (const [token, base, level] of [['u', 1 / 16, 4], ['v', 1 / 32, 5], ['a', 1 / 64, 6],
+    ['b', 1 / 128, 7], ['c', 1 / 256, 8]]) {
+    assert.equal(parseToken(`r${token}`).dur, base);
+    assert.equal(parseToken(`C4${token}.`).dur, base * 1.5);
+    assert.equal(correctionToken('C4q/3', { pitches: ['C4'], duration: token, dotted: true }), `C4${token}./3`);
+    const voice = Array(1 / base).fill(`C4${token} r${token} C4${token} r${token}`).join(' ');
+    const piece = songPiece(validateSong({ title: 'Short figures', key: 'C', time: [4, 4], bpm: 60, rh: voice }));
+    const c = compilePiece(piece);
+    assert.equal(c.staves[0].events[1].beat, base);
+    const svg = pieceSVG(c);
+    assert.ok(svg.includes(String.fromCodePoint(0xe4e5 + level)));
+    assert.equal(pieceScript(c, 60)[1].t - pieceScript(c, 60)[0].t, base * 2);
+    const sequence = readMeasureSequence(voice);
+    assert.equal(sequence[1].at, base * 48);
+    assert.equal(sequence[0].ticks, base * 48);
+  }
+  assert.equal(parseToken('rd').dur, 8);
+  assert.equal(parseToken('C4l').dur, 16);
+  assert.equal(parseToken('rm').dur, 32);
+});
+
 test('moves a marked figure only into a rest of matching onset and duration', () => {
   const voice = 'C4q {bass} [D4 F4]q!up E4h';
   assert.deepEqual(moveFigureToRest(voice, 2, 'G3q rq G3h'), ['C4q {bass} rq E4h', 'G3q [D4 F4]q!up G3h']);

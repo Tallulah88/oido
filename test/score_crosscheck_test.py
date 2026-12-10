@@ -40,6 +40,17 @@ TWO_STAVES = event('C5', 2) + event('D5', 2) + '<backup><duration>4</duration></
 
 
 class CrosscheckTests(unittest.TestCase):
+    def test_short_visible_rests_are_compared_exactly(self):
+        bar = event('C5', 24) + event(None, 1) + event(None, 2) + event(None, 4) + event(None, 1) + event('D5', 32)
+        first = score(bar, staves=1)
+        first.find('part/measure/attributes/divisions').text = '16'
+        second = ET.fromstring(ET.tostring(first))
+        self.assertEqual(crosscheck.crosscheck(first, second)['summary']['agree'], 1)
+        # Swapping 64th and 32nd rests keeps the bar length, but must not be reported as agreement.
+        rests = second.findall('part/measure/note')[1:3]
+        rests[0].find('duration').text, rests[1].find('duration').text = '2', '1'
+        self.assertEqual(crosscheck.crosscheck(first, second)['summary']['flagged'], 1)
+
     def test_agreement_is_only_provisional_and_hidden_rests_are_ignored(self):
         first = score(TWO_STAVES)
         second = score(event('C5', 2) + event('D5', 2) + event(None, 4, 1, hidden=True)

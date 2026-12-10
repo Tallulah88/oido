@@ -50,6 +50,28 @@ def score(*bars):
 
 
 class ScoreMidiTests(unittest.TestCase):
+    def test_128th_attacks_are_not_merged_by_the_multitrack_chord_tolerance(self):
+        root = score(''.join(event(step, 5, 1, extra='<type>128th</type>') for step in 'CDEFGAB'))
+        root.find('part/measure/attributes/divisions').text = '32'
+        parsed = midi.parse_midi(make_midi([(15 * i, pitch, 10) for i, pitch in enumerate([72, 74, 76, 77, 79, 81, 83])]))
+        result = midi.verify(root, parsed, 'P1')
+        self.assertEqual(result['status'], 'aligned')
+        self.assertEqual(result['matched_groups'], 7)
+        self.assertEqual(result['units'], [])
+
+    def test_short_written_rests_do_not_shift_the_midi_alignment(self):
+        bar = (event('C', 5, 24, extra='<type>quarter</type><dot/>')
+               + ''.join(f'<note><rest/><duration>{d}</duration><type>{t}</type><voice>1</voice></note>'
+                         for d, t in [(1, '64th'), (2, '32nd'), (4, '16th'), (1, '64th')])
+               + event('D', 5, 32, extra='<type>half</type>'))
+        root = score(bar, bar.replace('<step>C</step>', '<step>E</step>'))
+        root.find('part/measure/attributes/divisions').text = '16'
+        parsed = midi.parse_midi(make_midi([(0, 72, 600), (960, 74, 900), (1920, 76, 600), (2880, 74, 900)]))
+        result = midi.verify(root, parsed, 'P1')
+        self.assertEqual(result['status'], 'aligned')
+        self.assertEqual(result['matched_groups'], 4)
+        self.assertEqual(result['units'], [])
+
     def test_parser_reads_chords_tempo_and_tempo_scaled_file(self):
         parsed = midi.parse_midi(make_midi([(0, 60, 120), (0, 64, 120), (480, 67, 120)], tempo=400000))
         self.assertEqual(parsed['ppq'], 480)

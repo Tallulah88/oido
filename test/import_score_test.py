@@ -52,6 +52,48 @@ FIXTURE = f'''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class ImportScoreTests(unittest.TestCase):
+    def test_standard_short_notes_and_rests_have_exact_written_durations(self):
+        for figure, token, length in [('64th', 'u', Fraction(1, 16)), ('128th', 'v', Fraction(1, 32)),
+                                      ('256th', 'a', Fraction(1, 64)), ('512th', 'b', Fraction(1, 128)),
+                                      ('1024th', 'c', Fraction(1, 256)), ('breve', 'd', Fraction(8)),
+                                      ('long', 'l', Fraction(16)), ('maxima', 'm', Fraction(32))]:
+            for rest in (False, True):
+                for dotted in (False, True):
+                    with self.subTest(figure=figure, rest=rest, dotted=dotted):
+                        node = importer.ET.fromstring(f'<note>{"<rest/>" if rest else "<pitch><step>C</step><octave>4</octave></pitch>"}'
+                                                      f'<type>{figure}</type>{"<dot/>" if dotted else ""}</note>')
+                        duration = length * (Fraction(3, 2) if dotted else 1)
+                        self.assertEqual(importer.time_token(node, duration), token + ('.' if dotted else ''))
+                        self.assertIsNone(importer.time_token(node, duration + Fraction(1, 256)))
+
+    def test_64th_rests_and_dotted_quarter_compile_without_padding(self):
+        # Both staves fill 4/4 exactly; no implicit rest is necessary.
+        rests = ''.join(f'<note><rest/><duration>{d}</duration><voice>1</voice><type>{t}</type><staff>1</staff></note>'
+                        for d, t in [(1, '64th'), (2, '32nd'), (4, '16th'), (1, '64th')])
+        header = ATTR.replace('<divisions>4</divisions>', '<divisions>16</divisions>').replace('<beats>2</beats>', '<beats>4</beats>')
+        upper = note('C5', 24, 'quarter', other='<dot/>') + rests + note('D5', 32, 'half')
+        lower = note('C3', 24, 'quarter', staff=2, other='<dot/>') + note('D3', 8, 'eighth', staff=2) + note('E3', 32, 'half', staff=2)
+        root = importer.ET.fromstring(f'<score-partwise><part id="P1"><measure number="17">{header}{upper}'
+                                     f'<backup><duration>64</duration></backup>{lower}</measure></part></score-partwise>')
+        args = SimpleNamespace(part=None, title='Standard figures', level=1, **{name: None for name in
+            ('composer', 'meter', 'key', 'tempo', 'bpm', 'pickup', 'repairs', 'partials', 'note_edits')})
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(root, args, report)
+        self.assertEqual(song['rh'], 'C5q. ru rt rs ru D5h')
+        self.assertEqual(song['lh'], 'C3q. D3e E3h')
+        self.assertEqual(len(root.find('part/measure/note').findall('dot')), 1)
+
+    def test_measure_replacement_keeps_fractional_48_tick_durations_exact(self):
+        sequence = [{'at': i * 1.5, 'ticks': 1.5, 'value': 'v', 'dotted': False,
+                     'triplet': False, 'notes': []} for i in range(128)]
+        replacement = {'target': {'measure': '17'}, 'operation': {
+            'kind': 'replace-measure', 'version': 1, 'ticksPerQuarter': 48,
+            'sequences': [{'staff': '1', 'voice': '1', 'events': sequence}]}}
+        figures, _ = importer.document.measure_replacement(replacement, {'1:1'}, Fraction(4))['1:1']
+        self.assertEqual(figures[1]['start'], Fraction(1, 32))
+        self.assertEqual(figures[-1]['duration'], Fraction(1, 32))
+        self.assertEqual(sum(f['duration'] for f in figures), 4)
+
     def test_pdf_header_tempo_requires_one_explicit_metronome_mark(self):
         self.assertEqual(importer.header_tempo('Title 104\n♩ = 96')['bpm'], 96)
         self.assertEqual(importer.header_tempo('♪· = 120')['bpm'], 90)

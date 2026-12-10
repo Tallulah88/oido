@@ -209,10 +209,15 @@ def _score_groups(root, part_id):
     return groups
 
 
-def _midi_groups(midi):
+def _midi_groups(midi, score=None):
     groups = []
-    # Hands played from separate tracks are rarely tick-exact; attacks within a 1/24 quarter note form one chord.
+    # Tolerate inter-hand skew, but never let that tolerance absorb a short written attack interval.
     tolerance = max(1, midi.get('ppq', 480) // 24)
+    if score:
+        intervals = [b['onset'] - a['onset'] for a, b in zip(score, score[1:])
+                     if b['onset'] > a['onset']]
+        if intervals:
+            tolerance = min(tolerance, int(min(intervals) * midi.get('ppq', 480) / 3))
     for note in midi['notes']:
         if not groups or note['tick'] - groups[-1]['tick'] > tolerance:
             groups.append({'tick': note['tick'], 'pitches': []})
@@ -324,7 +329,7 @@ def verify(root, midi, part_id):
     score = _score_groups(root, part_id)
     if score is None:
         return {'version': VERSION, 'status': 'unavailable', 'reason': 'No single selected MusicXML part.'}
-    midi_groups = _midi_groups(midi)
+    midi_groups = _midi_groups(midi, score)
     aligned = _align(score, midi_groups)
     if aligned is None:
         return {'version': VERSION, 'status': 'unavailable', 'reason': 'The score is empty or too large to align safely.'}

@@ -1,8 +1,9 @@
 import { parseToken, spelled } from './score.js';
 
-const durations = { w: 'Redonda', h: 'Blanca', q: 'Negra', e: 'Corchea', s: 'Semicorchea', t: 'Fusa' };
+const durations = { m: 'Máxima', l: 'Longa', d: 'Cuadrada', w: 'Redonda', h: 'Blanca', q: 'Negra', e: 'Corchea',
+  s: 'Semicorchea', t: 'Fusa', u: 'Semifusa', v: '128ª', a: '256ª', b: '512ª', c: '1024ª' };
 const tokens = (text) => text.trim().match(/\[[^\]]*\]\S*|\S+/g) ?? [];
-const figure = /^(\[[^\]]+\]|[A-G](?:#|b|x)?-?\d|r)([whqest])([23]?)(\.?)(.*)$/;
+const figure = /^(\[[^\]]+\]|[A-G](?:#|b|x)?-?\d|r)([mldwhqestuvabc])([23]?)(\.?)(.*)$/;
 const pitch = /^([A-G])(#|b|x)?(-?\d)(~?)$/;
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const label = (match) => `${durations[match[2]]}${match[3] === '2' ? ' de dosillo' : match[3] === '3' ? ' de tresillo' : ''}${match[4] ? ' con puntillo' : ''}`;
