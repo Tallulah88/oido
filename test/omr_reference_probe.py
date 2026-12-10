@@ -15,7 +15,7 @@ import verovio
 from import_score_test import importer
 
 
-def render(reference, pdf, options=None, first_page_noteheads=None):
+def render(reference, pdf, options=None, first_page_noteheads=None, first_page_identified_heads=None):
     toolkit = verovio.toolkit()
     toolkit.setOptions({'pageWidth': 2100, 'pageHeight': 2970, 'scale': 42, **(options or {})})
     xml = importer.ET.tostring(importer.read_score(reference), encoding='unicode')
@@ -26,14 +26,19 @@ def render(reference, pdf, options=None, first_page_noteheads=None):
         page = browser.new_page()
         page.set_content('<style>@page{size:A4;margin:0}body{margin:0}section{break-after:page;height:296mm}'
                          'svg{display:block;width:210mm;height:296mm}</style>' + sheets)
-        if first_page_noteheads is not None:
-            first_page_noteheads.extend(page.locator('section').first.evaluate('''section => {
+        if first_page_noteheads is not None or first_page_identified_heads is not None:
+            heads = page.locator('section').first.evaluate('''section => {
               const page = section.querySelector('svg').getBoundingClientRect();
               return [...section.querySelectorAll('g.note .notehead')].map(head => {
                 const box = head.getBoundingClientRect();
-                return [(box.x + box.width / 2 - page.x) / page.width, (box.y + box.height / 2 - page.y) / page.height * 296 / 297];
+                return [head.closest('g.note').id,
+                  (box.x + box.width / 2 - page.x) / page.width, (box.y + box.height / 2 - page.y) / page.height * 296 / 297];
               });
-            }'''))
+            }''')
+            if first_page_noteheads is not None:
+                first_page_noteheads.extend([x, y] for _, x, y in heads)
+            if first_page_identified_heads is not None:
+                first_page_identified_heads.extend(heads)
         page.pdf(path=str(pdf), prefer_css_page_size=True)
     return toolkit.getPageCount()
 
