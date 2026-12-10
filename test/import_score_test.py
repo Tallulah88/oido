@@ -464,10 +464,30 @@ class ImportScoreTests(unittest.TestCase):
             with self.subTest(interruption=interruption):
                 xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{start}{interruption}</measure>'
                        f'<measure number="2">{stop}</measure></part></score-partwise>')
-                report = {'measures': [], 'warnings': []}
+                report = {'measures': [], 'warnings': [], 'musicxml_sha256': 'export'}
                 with self.assertRaisesRegex(importer.ImportError, 'intervalo sin nota después de una nota ligada'):
                     importer.convert(importer.xml_root(xml.encode()), args, report)
                 self.assertEqual(report['blocked_measure'], 0)
+                if '<rest' not in interruption:
+                    self.assertNotIn('interrupted_ties', report)
+                    continue
+                candidate, = report['interrupted_ties'].values()
+                target = {'sha256': 'export', 'part': 'P1', 'id': 'm1'}
+                operation = {'kind': 'unlink-interrupted-tie', 'version': 1, **candidate}
+                root = importer.xml_root(xml.encode())
+                before = importer.ET.tostring(root)
+                corrected, ids, pending, _ = importer.document.materialize_document(root, {'sha256': 'export', 'part': 'P1'},
+                    repairs={'0': {'target': target, 'operation': operation}})
+                self.assertEqual(importer.ET.tostring(root), before)
+                self.assertEqual(set(ids), {'m1:n1', 'm1:n2', 'm2:n1'})
+                self.assertEqual(pending, [])
+                self.assertFalse(corrected.findall('.//tie'))
+                self.assertEqual(corrected.findtext('part/measure/note[2]/duration'), '4')
+                self.assertEqual(importer.convert(corrected, args, {'measures': [], 'warnings': []})['rh'], 'C4q rq | C4h')
+                operation['destination'] = 'm2:n2'
+                with self.assertRaisesRegex(ValueError, 'no coincide'):
+                    importer.document.materialize_document(root, {'sha256': 'export', 'part': 'P1'},
+                        repairs={'0': {'target': target, 'operation': operation}})
 
     def test_document_bound_rhythm_adaptation_preserves_time_and_other_staff(self):
         start = '<attributes><measure-style number="1"><slash type="start"/></measure-style></attributes>'

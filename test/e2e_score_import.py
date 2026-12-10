@@ -1624,6 +1624,42 @@ def test_cross_staff_tie(page, data, screenshots):
     print('Cross-staff tie: engraved, installed and practised in Edge without a second C4 attack')
 
 
+def test_unlink_interrupted_tie(page, url, data):
+    start = note('C4', 4, 'quarter', other='<tie type="start"/><notations><tied type="start"/></notations>')
+    stop = note('C4', 8, 'half', other='<tie type="stop"/><notations><tied type="stop"/></notations>')
+    rest = '<note><rest/><duration>4</duration><type>quarter</type></note>'
+    xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
+           f'<part id="P1"><measure number="1">{ATTR}{start}{rest}</measure>'
+           f'<measure number="2">{stop}</measure></part></score-partwise>').encode()
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(
+        {'name': 'ligadura-interrumpida.musicxml', 'mimeType': 'application/xml', 'buffer': xml})
+    page.locator('[data-import-source]').select_option(label='ligadura-interrumpida.musicxml')
+    page.get_by_label('Título', exact=True).fill('Control de ligadura interrumpida')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    page.get_by_role('button', name='Convertir lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de ligadura interrumpida')
+    blocked = row.get_by_role('button', name='Ver error')
+    job_id = blocked.get_attribute('data-job')
+    blocked.click()
+    page.get_by_role('button', name='Quitar ligadura tras cotejar').click()
+    expect(page.locator('[data-review-form]')).to_be_visible(timeout=20_000)
+    base = url + f'/api/score-import/jobs/{job_id}'
+    review = page.request.get(base + '/review').json()
+    assert review['draft']['rh'] == 'C4q rq | C4h'
+    job = data / 'imports' / 'gui' / 'jobs' / job_id
+    state = json.loads((job / 'state.json').read_bytes())
+    assert (job / state['folder'] / review['report']['musicxml']).read_bytes() == xml
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    page.get_by_role('button', name='Deshacer cambio de compás').click()
+    expect(page.get_by_role('button', name='Quitar ligadura tras cotejar')).to_be_visible(timeout=20_000)
+    assert page.request.get(base + '/review').json()['draft'] is None
+    page.get_by_role('button', name='Rehacer cambio de compás').click()
+    expect(page.locator('[data-review-form]')).to_be_visible(timeout=20_000)
+    assert page.request.get(base + '/review').json()['draft']['rh'] == 'C4q rq | C4h'
+
+
 def test_unpitched_rhythm_policy(page, url, data):
     upper = note('C4', 4, 'quarter', other='<notehead>slash</notehead>') + note('D4', 4, 'quarter')
     xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
@@ -1675,6 +1711,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_mixed_chord(page, data, screenshots)
         test_document_chord_member(page, url, data)
         test_voice_transfer(page, data)
+        test_unlink_interrupted_tie(page, url, data)
         test_unpitched_rhythm_policy(page, url, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)

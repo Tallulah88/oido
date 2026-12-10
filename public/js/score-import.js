@@ -1000,7 +1000,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         previous.disabled = next.disabled = pending.length === 0;
         defer.disabled = saving || !issue;
         focusIssue.hidden = !Number.isInteger(issue?.event);
-        focusIssue.textContent = issue?.sourceFix === 'transfer' ? 'Ver nota y ligadura'
+        focusIssue.textContent = ['transfer', 'unlink'].includes(issue?.sourceFix) ? 'Ver nota y ligadura'
           : issue?.sourceFix === 'rest' ? 'Ver silencios superpuestos' : 'Ver esta figura';
         const related = relatedTo(issue);
         relatedIssue.hidden = related.length < 2;
@@ -1222,6 +1222,31 @@ export function bindScoreImport({ sound, midi, installed }) {
         const note = report.measures[index]?.notes?.[event];
         if (!note || note.rhythm_only) return;
         const linked = locateSourceNote(index, event);
+        const interrupted = index === report.blocked_measure && report.interrupted_ties?.[event];
+        if (interrupted) {
+          const destination = measures[index + 1]?.notes?.findIndex(({ id }) => id === interrupted.destination);
+          editor.innerHTML = `<p>El MusicXML enlaza esta nota con otra del compás ${index + 2}, pero hay un silencio entre ellas.
+            Quita la ligadura solo si en el original las notas se tocan por separado. No se cambiarán el silencio ni las duraciones.</p>
+            ${original && destination >= 0 ? `<div class="import-actions"><button type="button" data-tie-anchor="start">Ver inicio en el PDF</button>
+              <button type="button" data-tie-anchor="end">Ver destino en el PDF</button></div>` : ''}
+            <div class="import-actions"><button type="button" data-edit-tie-pitch>Editar altura</button>
+              <button type="button" data-unlink-tie ${pendingRepair ? 'disabled' : ''}>Quitar ligadura tras cotejar</button></div>`;
+          for (const anchor of editor.querySelectorAll('[data-tie-anchor]')) anchor.onclick = () => {
+            const end = anchor.dataset.tieAnchor === 'end', bar = end ? index + 1 : index;
+            followPage(measures[bar]);
+            if (!locateSourceNote(bar, end ? destination : event)) locateMeasure(bar);
+          };
+          editor.querySelector('[data-edit-tie-pitch]').onclick = () => editNote(index, event, linked);
+          const submit = editor.querySelector('[data-unlink-tie]');
+          submit.onclick = act(async () => {
+            if (submit.disabled || pendingNote) return;
+            submit.disabled = true;
+            try { await recheckSource('save-repair', { index, unlinkTie: event, confirmed: true }); }
+            finally { submit.disabled = false; }
+          });
+          selectMark(event);
+          return;
+        }
         if (repairEditor && index === repair.index && !note.grace) {
           const transfer = repair.tiedTransfers?.[event];
           const overlap = repair.overlappingRests?.[event];
@@ -1311,7 +1336,11 @@ export function bindScoreImport({ sound, midi, installed }) {
         };
         const issue = issues.find((item) => item.index === index);
         if (issue) editNote(index, issue.event);
-        else locateMeasure(index);
+        else {
+          const ties = Object.keys(index === report.blocked_measure ? report.interrupted_ties ?? {} : {});
+          if (ties.length === 1) selectFigure(index, Number(ties[0]));
+          else locateMeasure(index);
+        }
       }
       activeDocumentMeasure = () => measures[Number(selected?.value)] ?? { index: 0 };
       documentSelection = (measure, source) => {

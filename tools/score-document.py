@@ -96,7 +96,7 @@ def validate_measure_edits(measures, records, current_source):
             raise ValueError('La corrección de compás pertenece a otro MusicXML, parte o compás. No se aplicó.') from None
 
 
-SOURCE_REPAIR_KINDS = {'transfer-tied-note', 'remove-overlapping-rest', 'source-measure-edits'}
+SOURCE_REPAIR_KINDS = {'transfer-tied-note', 'remove-overlapping-rest', 'unlink-interrupted-tie', 'source-measure-edits'}
 
 
 def replay_source_edits(measures, repairs, edits, bound_source, identity):
@@ -350,6 +350,42 @@ def overlapping_rest_candidates(measure, divisions, bar, suppressed=()):
     return candidates
 
 
+def interrupted_tie_candidates(measures, divisions, bar, suppressed=()):
+    if bar + 1 >= len(measures):
+        return {}
+    entries, next_divisions = review_notes(measures[bar], divisions)
+    following, _ = review_notes(measures[bar + 1], next_divisions)
+
+    def track(note):
+        return note.findtext('staff', '1'), note.findtext('voice', '1')
+
+    def endpoint(note, kind):
+        sound = note.findall('tie')
+        written = note.findall('notations/tied')
+        return (len(sound) == 1 and len(written) <= 1 and
+                all(mark.get('type') == kind and mark.get('time-only') is None for mark in sound + written) and
+                note.find('grace') is None and note.find('cue') is None)
+
+    candidates = {}
+    for i, (note, at, duration) in enumerate(entries):
+        if note in suppressed or at < 0 or duration <= 0 or not endpoint(note, 'start'):
+            continue
+        pitch = pitch_coordinates(note)
+        if pitch is None:
+            continue
+        end_at = at + duration
+        tail = [(n, start) for n, start, length in entries if n not in suppressed and
+                track(n) == track(note) and start >= end_at and length > 0 and n.find('grace') is None]
+        if len(tail) != 1 or tail[0][1] != end_at or tail[0][0].find('rest') is None:
+            continue
+        stops = [j for j, (n, start, length) in enumerate(following) if n not in suppressed and start == 0 and
+                 length > 0 and track(n) == track(note) and pitch_coordinates(n) == pitch and endpoint(n, 'stop')]
+        if len(stops) == 1:
+            candidates[str(i)] = {'note': event_id(bar, i), 'destination': event_id(bar + 1, stops[0])}
+    counts = Counter(item['destination'] for item in candidates.values())
+    return {key: item for key, item in candidates.items() if counts[item['destination']] == 1}
+
+
 def apply_source_measure_edits(measures, repairs):
     """Apply confirmed operations without moving XML nodes or renumbering notes."""
     if not repairs:
@@ -370,6 +406,8 @@ def apply_source_measure_edits(measures, repairs):
                     candidates = tied_transfer_candidates(measure, divisions, bar, suppressed)
                 elif kind == 'remove-overlapping-rest':
                     candidates = overlapping_rest_candidates(measure, divisions, bar, suppressed)
+                elif kind == 'unlink-interrupted-tie':
+                    candidates = interrupted_tie_candidates(measures, divisions, bar, suppressed)
                 else:
                     raise ValueError('Operación puntual de compás no válida.')
                 selected = [c for c in candidates.values() if step == {'kind': kind, 'version': 1, **c}]
@@ -379,6 +417,17 @@ def apply_source_measure_edits(measures, repairs):
                 note = nodes[candidate['note']]
                 if kind == 'remove-overlapping-rest':
                     suppressed.add(note)
+                    continue
+                if kind == 'unlink-interrupted-tie':
+                    destination = next(n for i, n in enumerate(measures[bar + 1].findall('note'))
+                                       if event_id(bar + 1, i) == candidate['destination'])
+                    for anchor in (note, destination):
+                        anchor.remove(anchor.find('tie'))
+                        for notation in anchor.findall('notations'):
+                            for tied in notation.findall('tied'):
+                                notation.remove(tied)
+                            if not len(notation) and not notation.attrib:
+                                anchor.remove(notation)
                     continue
                 previous = nodes[candidate['previous']]
                 voice = note.find('voice')

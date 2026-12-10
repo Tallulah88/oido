@@ -45,6 +45,10 @@ class ImportError(ValueError):
     pass
 
 
+class InterruptedTie(ImportError):
+    pass
+
+
 def meter_override(value):
     return list(map(int, value.split('/'))) if isinstance(value, str) else [value, 4]
 
@@ -1192,6 +1196,9 @@ def convert(root, args, report):
             info['oido'] = number
         except (ValueError, TypeError, ZeroDivisionError) as exc:
             report['blocked_measure'] = i
+            if isinstance(exc, InterruptedTie) and review_source and identity['sha256']:
+                if candidates := document.interrupted_tie_candidates(measures, initial_divisions, i, suppressed_rests):
+                    report['interrupted_ties'] = candidates
             raise ImportError(f'Compás MusicXML {label}: {exc}') from exc
 
     if repairs or confirmed_partials:
@@ -1339,7 +1346,7 @@ def render_voice(events, length, directives, warn, trace=None, *, spacer=False):
         next_attack = following['start'] if following is not None else length
         if any(n.endswith('~') for n in notes) and (event['start'] + dur < next_attack or
                                                      (following is not None and following['rest'])):
-            raise ImportError('Hay un intervalo sin nota después de una nota ligada. Coteja la duración y el destino de la ligadura.')
+            raise InterruptedTie('Hay un intervalo sin nota después de una nota ligada. Coteja la duración y el destino de la ligadura.')
         ordinals = event.get('source_notes', [])
         source = ordinals[0] if len(ordinals) == 1 else ordinals or None
         if event['rest'] and not token:
