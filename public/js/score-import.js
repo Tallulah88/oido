@@ -1096,8 +1096,23 @@ export function bindScoreImport({ sound, midi, installed }) {
       function renderDiscrepancy(issue) {
         const unit = issue?.crosscheck;
         const midiUnit = issue?.cause === 'midi' ? issue.midi : null;
-        box.hidden = !unit && !midiUnit;
-        if (midiUnit) {
+        const tempoEvidence = issue?.cause === 'tempo' ? issue.tempo : null, zone = issue?.cause === 'cobertura' ? issue.coverage : null;
+        box.hidden = !unit && !midiUnit && !tempoEvidence && !zone;
+        if (zone) {
+          box.innerHTML = `<p class="small"><strong>Zona sin segunda lectura.</strong> ${escape(issue.message)}</p>
+            <p class="small muted">No es una discrepancia: HOMR no aporta datos aquí, así que estos compases no están cotejados entre motores${report.midi_verification?.status === 'aligned' ? ' y el MIDI tampoco los confirma' : ''}. Revísalos como en una importación con un solo lector.</p>`;
+          return;
+        }
+        if (tempoEvidence) {
+          const slow = tempoEvidence.midi?.slowdowns?.length
+            ? ` El MIDI incluye ${tempoEvidence.midi.slowdowns.length} ralentizaciones breves (probables calderones) que no se tratan como cambios de tempo.` : '';
+          box.innerHTML = `<p class="small"><strong>Tempo.</strong> ${escape(issue.message)}</p>
+            <p>Escrito: ${tempoEvidence.written ? `${Math.round(tempoEvidence.written)} BPM` : 'no reconocido'} · Interpretado en el MIDI: ${tempoEvidence.proposal} BPM · Práctica actual: ${Math.round(tempoEvidence.practice)} BPM</p>
+            <p class="small muted">El tempo del MIDI es el de esa interpretación, no necesariamente el marcado. Cotéjalo con la cabecera del PDF.${escape(slow)}</p>
+            <div class="import-actions"><button type="button" data-use-midi-tempo>Usar ${tempoEvidence.proposal} BPM tras cotejar</button></div>`;
+          box.querySelector('[data-use-midi-tempo]').onclick = () => prepareTempo(tempoEvidence.proposal);
+          return;
+        }        if (midiUnit) {
           const listed = (notes) => notes?.length
             ? notes.map((note) => `${escape(midiPitchName(note.pitch))}${Number.isInteger(note.staff) ? ` · pentagrama ${note.staff}` : ''}`).join(', ')
             : 'ninguna';

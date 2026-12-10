@@ -660,6 +660,22 @@ def recheck_selection(root, report, workspace):
         report['warnings'].append({'message': f'No se pudo comparar la partitura combinada con la segunda lectura: {exc}'})
 
 
+def tempo_evidence(report, midi, chosen):
+    """Keeps printed, performed (MIDI) and practice tempo apart. Nothing here changes the song's tempo."""
+    profile = score_midi.tempo_profile(midi) if midi else None
+    written = report.get('written_tempo')
+    if not profile and written is None:
+        return
+    performed = profile['integer'] if profile else None
+    if written is not None and performed is not None:
+        status = 'confirmed' if abs(written - performed) <= max(1, performed * .03) else 'conflict'
+    else:
+        status = 'written-only' if written is not None else 'midi-only' if performed is not None else 'midi-irregular'
+    report['tempo_evidence'] = {
+        'written': written, 'midi': profile, 'status': status, 'practice': chosen or written or 80,
+        'proposal': performed if status in ('midi-only', 'conflict') and chosen != performed else None}
+
+
 def convert(root, args, report):
     root = deepcopy(root)
     parts = root.findall('part')
@@ -1350,6 +1366,7 @@ def convert(root, args, report):
         song['repeats'] = repeats
         report['warnings'].append({'message': 'Coteja las pasadas del modelo con el original. La práctica recorre los compases escritos una sola vez.'})
     initial = tempi.pop((0, F(0)), None)
+    report['written_tempo'] = float(initial) if initial is not None else None
     song['bpm'] = args.tempo or initial or 80
     if initial is None and args.tempo is None:
         report['warnings'].append({'message': 'No se reconoció un tempo inicial: 80 BPM es una sugerencia de práctica.'})
@@ -1811,6 +1828,7 @@ def make_draft(source, args, workspace):
         recheck_selection(root, report, workspace)
         if getattr(args, 'compare_engine', None) == 'homr':
             homr_header_measures(root, report, getattr(args, 'homr_header_confirmed', False))
+        midi = None
         if midi_file := getattr(args, 'midi_file', None):
             try:
                 midi = score_midi.parse_midi(Path(midi_file).read_bytes())
@@ -1819,14 +1837,17 @@ def make_draft(source, args, workspace):
                     parts = root.findall('part')
                 if len(parts) == 1:
                     report['midi_verification'] = score_midi.verify(root, midi, parts[0].get('id'))
+                    score_midi.corroborate(report.get('crosscheck'), report['midi_verification'])
                 else:
                     report['midi_verification'] = {'version': score_midi.VERSION, 'status': 'unavailable',
                         'reason': 'Selecciona una única parte musical antes de comparar el MIDI.'}
             except (OSError, ValueError) as exc:
                 report['midi_verification'] = {'version': score_midi.VERSION, 'status': 'unavailable',
                                                 'reason': str(exc)}
+                midi = None
                 report['warnings'].append({'message': f'No se pudo verificar el MIDI asociado: {exc}'})
         song = convert(root, args, report)
+        tempo_evidence(report, midi, getattr(args, 'tempo', None))
         if report.get('issues'):
             issue = report['issues'][0]
             report['blocked_measure'] = issue['index']

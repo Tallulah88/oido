@@ -150,6 +150,34 @@ class CrosscheckTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             document.apply_source_measure_edits(measures, {'0': {'target': {'id': 'm1'}, 'operation': bad}})
 
+    def test_staves_serialised_as_separate_systems_are_regrouped_not_reported_missing(self):
+        high = [event('C5', 4, 1), event('D5', 4, 1), event('E5', 4, 1), event('F5', 4, 1)]
+        low = [event('C3', 4, 1), event('D3', 4, 1), event('E3', 4, 1), event('F3', 4, 1)]
+        first = score(*[h + '<backup><duration>4</duration></backup>' + event(l.split('<step>')[1][0] + '3', 4, 2)
+                        for h, l in zip(high, low)])
+        flat = score(*(high + low), staves=1)
+        for index, measure in enumerate(flat.findall('part/measure')):
+            if index in (0, 4):
+                measure.insert(0, ET.fromstring('<print new-system="yes"/>'))
+        report = crosscheck.crosscheck(first, flat)
+        self.assertEqual(report['layout'], {'regrouped_systems': 1, 'secondary_bars': 8})
+        self.assertEqual(report['summary']['flagged'], 0)
+        self.assertEqual(report['coverage'], [])
+
+    def test_a_second_reader_without_a_staff_is_one_coverage_zone(self):
+        first = score(*[TWO_STAVES] * 4)
+        second = score(*[event('C5', 2) + event('D5', 2)] * 4, staves=1)
+        report = crosscheck.crosscheck(first, second)
+        self.assertEqual(report['coverage'], [{'staff': 2, 'bars': [0, 1, 2, 3], 'reason': 'no-events'}])
+        self.assertEqual(report['summary']['flagged'], 0)
+
+    def test_events_beyond_the_bar_are_never_adoptable(self):
+        first = score(event('C5', 4, 1) + '<backup><duration>4</duration></backup>' + event('C3', 4, 2))
+        second = score(event('C5', 4, 1) + event('E2', 2, 1) + '<backup><duration>6</duration></backup>' + event('C3', 4, 2))
+        unit = next(u for u in crosscheck.crosscheck(first, second)['units'] if u['status'] == 'differ')
+        self.assertNotIn('adopt', unit)
+        self.assertEqual(unit['secondary_invalid'], 'overflow')
+
 
 if __name__ == '__main__':
     unittest.main()

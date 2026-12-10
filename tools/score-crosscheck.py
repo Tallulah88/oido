@@ -20,7 +20,7 @@ def extract(root):
     """Events per bar index. Parts are stacked as consecutive staves. Grace, cue and unpitched figures are skipped."""
     bars, offset = [], 0
     for part in root.findall('part'):
-        divisions, staves, fifths = F(1), 1, 0
+        divisions, staves, fifths, meter = F(1), 1, 0, F(4)
         for i, measure in enumerate(part.findall('measure')):
             while len(bars) <= i:
                 bars.append([])
@@ -32,6 +32,11 @@ def extract(root):
                     divisions = _number(el.findtext('divisions'), divisions) or divisions
                     staves = int(el.findtext('staves') or staves)
                     fifths = int(el.findtext('key/fifths') or fifths)
+                    if (time := el.find('time')) is not None:
+                        try:
+                            meter = sum((F(b.text) * 4 / F(t.text) for b, t in zip(time.findall('beats'), time.findall('beat-type'))), F(0))
+                        except (ValueError, TypeError, ZeroDivisionError):
+                            pass
                 elif el.tag in ('backup', 'forward'):
                     delta = _number(el.findtext('duration')) / divisions
                     cursor += delta if el.tag == 'forward' else -delta
@@ -53,7 +58,7 @@ def extract(root):
                     bars[i].append({'bar': i, 'ordinal': ordinal, 'onset': onset, 'dur': length,
                                     'staff': offset + int(el.findtext('staff') or 1), 'rest': rest,
                                     'hidden': el.get('print-object') == 'no', 'pitch': pitch,
-                                    'key_fifths': fifths, 'accidental': el.find('accidental') is not None,
+                                    'key_fifths': fifths, 'meter': meter, 'accidental': el.find('accidental') is not None,
                                     'tie': bool(el.findall('tie') or el.findall('notations/tied'))})
             safe_natural = (not any(note.find('accidental') is not None or
                                      (note.findtext('pitch/alter') and F(note.findtext('pitch/alter')) != 0)
@@ -193,6 +198,8 @@ def adoptable(events):
     """
     if not events or any(e['dur'] <= 0 or e['staff'] not in (1, 2) for e in events):
         return None
+    if any(e['onset'] < 0 or e['onset'] + e['dur'] > e['meter'] for e in events):
+        return None
     slots = {}
     for e in events:
         slots.setdefault((e['onset'], e['dur']), []).append(e)
@@ -209,9 +216,80 @@ def adoptable(events):
     return {'staff': events[0]['staff'], 'events': result}
 
 
+def regroup_serialized(root, bars, wanted):
+    """Some readers emit each staff of a grand staff as its own one-staff system, one after the other.
+
+    Consecutive one-staff systems of equal length are stacked as staves 1..wanted of one system. This is only a
+    hypothesis about the layout: the caller keeps it only if it makes the two readings agree on more units.
+    """
+    parts = root.findall('part')
+    if len(parts) != 1 or wanted < 2:
+        return None
+    measures = parts[0].findall('measure')
+    starts = [i for i, m in enumerate(measures)
+              if i == 0 or any(p.get('new-system') == 'yes' or p.get('new-page') == 'yes' for p in m.findall('print'))]
+    runs = [(a, b) for a, b in zip(starts, starts[1:] + [len(bars)])]
+    single = [all(e['staff'] == 1 for bar in bars[a:b] for e in bar) and any(bars[a:b]) for a, b in runs]
+    result, merged, k = [], 0, 0
+    while k < len(runs):
+        a, b = runs[k]
+        group = [runs[k]]
+        if single[k]:
+            while (len(group) < wanted and k + len(group) < len(runs) and single[k + len(group)] and
+                   runs[k + len(group)][1] - runs[k + len(group)][0] == b - a):
+                group.append(runs[k + len(group)])
+        if len(group) > 1:
+            for offset in range(b - a):
+                bar = []
+                for staff, (ga, _) in enumerate(group, 1):
+                    bar += [{**e, 'staff': staff, 'bar': len(result)} for e in bars[ga + offset]]
+                result.append(bar)
+            merged += 1
+        else:
+            for bar in bars[a:b]:
+                result.append([{**e, 'bar': len(result)} for e in bar])
+        k += len(group)
+    return (result, merged) if merged else None
+
+
+def _agreeing(first, second):
+    mapping = align(first, second)
+    total = 0
+    for i, j in mapping.items():
+        for staff in {e['staff'] for e in first[i] + second[j]}:
+            mine = [e for e in first[i] if e['staff'] == staff and not (e['rest'] and e['hidden'])]
+            theirs = [e for e in second[j] if e['staff'] == staff and not (e['rest'] and e['hidden'])]
+            total += bool(mine) and Counter(_key(e) for e in mine) == Counter(_key(e) for e in theirs)
+    return total
+
+
+def _coverage(units, first, second):
+    """Collapses missing-staff and unpaired units into one record per staff.
+
+    A reader that does not see a staff says nothing about its notes: those bars are unverified, not independent errors.
+    """
+    gaps = {}
+    for unit in units:
+        if unit['status'] != 'agree' and unit.get('kind') in ('missing-staff', 'unpaired-bar'):
+            gaps.setdefault((unit['staff'], 'secondary' if unit['primary'] else 'primary'), []).append(unit)
+    collapsed, coverage = set(), []
+    for (staff, side), items in sorted(gaps.items()):
+        bars = sorted({u['bar'] for u in items if u['bar'] is not None})
+        if side != 'secondary' or len(bars) < 3 or any(u['secondary'] for u in items):
+            continue
+        collapsed.update(id(u) for u in items)
+        coverage.append({'staff': staff, 'bars': bars, 'reason': 'no-events'})
+    kept = [u for u in units if id(u) not in collapsed]
+    return kept, coverage
+
+
 def crosscheck(primary, secondary, *, primary_sha=None, secondary_sha=None):
     """Compares two MusicXML roots. Returns a JSON-ready report ordered by bar then staff."""
     first, second = extract(primary), extract(secondary)
+    layout = None
+    if regrouped := regroup_serialized(secondary, second, max((e['staff'] for bar in first for e in bar), default=1)):
+        if _agreeing(first, regrouped[0]) > _agreeing(first, second):
+            second, layout = regrouped[0], {'regrouped_systems': regrouped[1], 'secondary_bars': len(extract(secondary))}
     mapping = align(first, second)
     paired = set(mapping.values())
     staves = sorted({e['staff'] for bar in first + second for e in bar})
@@ -237,6 +315,8 @@ def crosscheck(primary, secondary, *, primary_sha=None, secondary_sha=None):
                     unit['patches'] = patches
                 if theirs and (adopt := adoptable(theirs)):
                     unit['adopt'] = adopt
+                if any(e['onset'] < 0 or e['onset'] + e['dur'] > e['meter'] for e in theirs):
+                    unit['secondary_invalid'] = 'overflow'
             units.append(unit)
     for j, bar in enumerate(second):
         if j not in paired and any(not (e['rest'] and e['hidden']) for e in bar):
@@ -247,9 +327,11 @@ def crosscheck(primary, secondary, *, primary_sha=None, secondary_sha=None):
             for staff, events in sorted(by_staff.items()):
                 units.append({'bar': None, 'staff': staff, 'secondary_bar': j, 'status': 'unpaired',
                               'kind': 'unpaired-bar', 'primary': [], 'secondary': events, 'differences': [[], []]})
+    units, coverage = _coverage(units, first, second)
     flagged = [u for u in units if u['status'] != 'agree']
     return {'version': VERSION, 'primary_sha256': primary_sha, 'secondary_sha256': secondary_sha,
-            'bars': [len(first), len(second), len(mapping)], 'units': units,
+            'bars': [len(first), len(second), len(mapping)], 'units': units, 'coverage': coverage,
+            **({'layout': layout} if layout else {}),
             'summary': {'units': len(units), 'agree': len(units) - len(flagged), 'flagged': len(flagged),
                         'kinds': dict(Counter(u['kind'] for u in flagged))}}
 

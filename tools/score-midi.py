@@ -303,6 +303,15 @@ def _patch(score_notes, midi_pitches):
             'step': step, 'alter': 0, 'octave': octave}
 
 
+def _merge_unisons(expected, observed):
+    """A pitch written once per hand at the same instant may be played, or exported, as a single MIDI note."""
+    adjusted = Counter(expected)
+    for pitch, count in expected.items():
+        if count > 1 and 0 < observed[pitch] < count:
+            adjusted[pitch] = observed[pitch]
+    return adjusted
+
+
 def _timing_suspicions(score, midi, pairs, ppq):
     if len(pairs) < 7:
         return []
@@ -353,8 +362,8 @@ def verify(root, midi, part_id):
     matched_midi = {b for _, b in aligned['pairs']}
     for score_index, midi_index in aligned['pairs']:
         written, played = score[score_index], midi_groups[midi_index]
-        expected = Counter(note['pitch'] for note in written['notes'])
         observed = Counter(played['pitches'])
+        expected = _merge_unisons(Counter(note['pitch'] for note in written['notes']), observed)
         if expected == observed:
             continue
         bar = written['bar']
@@ -410,3 +419,84 @@ def verify(root, midi, part_id):
             'tempo_events': len(midi['tempi']), 'midi_sha256': midi['sha256'],
             'units': ordered,
             'notes': 'Pitch and attack comparison only. MIDI note-off lengths are performance data, not proof of written duration.'}
+
+
+def tempo_profile(midi):
+    """Interpreted tempo from the MIDI tempo map: the dominant tempo plus short slowdowns (fermatas, ritardandi).
+
+    This is the performance tempo of that file, not proof of the printed marking.
+    """
+    tempi = midi.get('tempi') or []
+    ppq = midi.get('ppq') or 480
+    if not tempi:
+        return None
+    end = max([note['tick'] for note in midi['notes']] + [tempi[-1][0]])
+    spans = [(start, (tempi[i + 1][0] if i + 1 < len(tempi) else end), 60_000_000 / micros)
+             for i, (start, micros) in enumerate(tempi) if micros > 0]
+    weight = defaultdict(int)
+    for start, stop, bpm in spans:
+        weight[round(bpm, 1)] += max(0, stop - start)
+    if not weight or not sum(weight.values()):
+        return {'bpm': round(60_000_000 / tempi[0][1], 1), 'slowdowns': [], 'changes': []}
+    base = max(weight, key=weight.get)
+    slowdowns, changes = [], []
+    for start, stop, bpm in spans:
+        if abs(bpm - base) / base <= .03 or stop <= start:
+            continue
+        item = {'tick': start, 'beats': round((stop - start) / ppq, 2), 'bpm': round(bpm, 1)}
+        (slowdowns if bpm < base * .7 and stop - start <= 4 * ppq else changes).append(item)
+    return {'bpm': base, 'integer': round(base) if abs(base - round(base)) <= .15 else None,
+            'slowdowns': slowdowns, 'changes': changes}
+
+
+def _spelled_midi(text):
+    if not text or len(text) < 2 or text[0] not in PITCH_CLASS:
+        return None
+    body = text[1:]
+    accidental = {'': 0, '#': 1, 'b': -1, '##': 2, 'bb': -2}
+    for length in (2, 1, 0):
+        sign, octave = body[:length], body[length:]
+        if sign in accidental and octave.lstrip('-').isdigit() and len(sign) == length:
+            return (int(octave) + 1) * 12 + PITCH_CLASS[text[0]] + accidental[sign]
+    return None
+
+
+def corroborate(crosscheck, verification):
+    """Relates each two-reader discrepancy to the MIDI pitch evidence of the same bar.
+
+    The MIDI can side with one reading only about attacks and pitches; it never says what duration was written.
+    """
+    if not crosscheck or not verification or verification.get('status') != 'aligned':
+        return
+    by_bar = {unit['bar']: unit for unit in verification.get('units', [])}
+    explained = set()
+    for unit in crosscheck.get('units', []):
+        if unit.get('status') != 'differ' or unit.get('bar') is None:
+            continue
+        mine = Counter(p for e in unit['primary'] if not e['rest'] and (p := _spelled_midi(e['pitch'])) is not None)
+        theirs = Counter(p for e in unit['secondary'] if not e['rest'] and (p := _spelled_midi(e['pitch'])) is not None)
+        only_primary, only_secondary = mine - theirs, theirs - mine
+        if not only_primary and not only_secondary:
+            unit['midi_support'] = {'verdict': 'neutral',
+                                    'note': 'La diferencia no afecta a las alturas: el MIDI no decide duraciones escritas.'}
+            continue
+        midi_unit = by_bar.get(unit['bar'])
+        extra = Counter(midi_unit['extra']) - Counter(midi_unit['missing']) if midi_unit else Counter()
+        missing = Counter(midi_unit['missing']) - Counter(midi_unit['extra']) if midi_unit else Counter()
+        if midi_unit is None:
+            unit['midi_support'] = {'verdict': 'primary', 'confirmed': sorted(only_primary.elements()),
+                                    'unconfirmed': sorted(only_secondary.elements())}
+            continue
+        confirmed = only_secondary & extra
+        wrong = only_primary & missing
+        if confirmed + wrong:
+            verdict = 'secondary' if confirmed == only_secondary and wrong == only_primary else 'partial'
+        else:
+            verdict = 'neither'
+        unit['midi_support'] = {'verdict': verdict, 'confirmed': sorted((confirmed + wrong).elements()),
+                                'unconfirmed': sorted(((only_secondary - confirmed) + (only_primary - wrong)).elements())}
+        if extra <= only_secondary and missing <= only_primary:
+            explained.add(unit['bar'])
+    for unit in verification.get('units', []):
+        if unit['bar'] in explained:
+            unit['explained_by_crosscheck'] = True

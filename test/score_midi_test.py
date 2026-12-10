@@ -135,6 +135,36 @@ class ScoreMidiTests(unittest.TestCase):
         self.assertEqual(result['status'], 'ambiguous')
         self.assertNotIn('units', result)
 
+    def test_tempo_profile_separates_the_base_tempo_from_brief_slowdowns(self):
+        notes = [{'tick': t} for t in range(0, 9000, 480)]
+        mid = {'ppq': 480, 'notes': notes, 'tempi': [(0, 810813), (1000, 4054065), (1240, 810813), (6000, 1620000)]}
+        profile = midi.tempo_profile(mid)
+        self.assertEqual(profile['integer'], 74)
+        self.assertEqual([s['tick'] for s in profile['slowdowns']], [1000])
+        self.assertEqual([c['tick'] for c in profile['changes']], [6000])
+
+    def test_a_unison_written_in_both_hands_is_not_a_missing_midi_note(self):
+        unison = event('C', 5, 4) + '<backup><duration>4</duration></backup>' + event('C', 5, 4, staff=2)
+        others = [event(step, 5, 4) for step in 'DEFGA']
+        root = score(unison, *others)
+        attacks = [(0, 72, 1800)] + [(1920 * (i + 1), pitch, 1800) for i, pitch in enumerate([74, 76, 77, 79, 81])]
+        result = midi.verify(root, midi.parse_midi(make_midi(attacks)), 'P1')
+        self.assertEqual(result['status'], 'aligned')
+        self.assertEqual(result['units'], [])
+    def test_midi_corroborates_only_pitches_never_written_durations(self):
+        root = score(event('C', 5, 4), event('D', 5, 4))
+        result = midi.verify(root, midi.parse_midi(make_midi([(0, 72, 900), (1920, 74, 900), (1920, 76, 900)])), 'P1')
+        mine = {'pitch': 'D5', 'rest': False}
+        cross = {'units': [
+            {'status': 'differ', 'bar': 1, 'staff': 1, 'kind': 'count', 'primary': [mine],
+             'secondary': [mine, {'pitch': 'E5', 'rest': False}]},
+            {'status': 'differ', 'bar': 0, 'staff': 1, 'kind': 'timing', 'primary': [{'pitch': 'C5', 'rest': False}],
+             'secondary': [{'pitch': 'C5', 'rest': False}]}]}
+        midi.corroborate(cross, result)
+        self.assertEqual(cross['units'][0]['midi_support']['verdict'], 'secondary')
+        self.assertEqual(cross['units'][1]['midi_support']['verdict'], 'neutral')
+        self.assertTrue(all(u.get('explained_by_crosscheck') for u in result['units'] if u['bar'] == 1))
+
 
 if __name__ == '__main__':
     unittest.main()
