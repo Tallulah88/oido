@@ -428,6 +428,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <div id="import-repair-editor" data-repair-fields hidden>
           <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
           ${repair.overlap ? '<p>En las voces con figuras solapadas se conservan las figuras consecutivas del inicio, hasta el primer conflicto o hueco. El detalle del compás muestra también las figuras restantes; compáralas con el PDF antes de recuperarlas en el editor.</p>' : ''}
+          ${repair.partialVoices ? '<p>Aquí solo se editan las voces solapadas. Las demás figuras y sus ligaduras se conservan.</p>' : ''}
           <div data-correction></div>
           <details><summary>Editar voces como texto</summary>
           <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>

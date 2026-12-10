@@ -202,11 +202,12 @@ def legacy_measure_voices(voices, expected_voices):
     raise ValueError('Las voces de la corrección no coinciden con el MusicXML.')
 
 
-def measure_replacement(repair, expected_voices, beats):
-    """Read a whole-measure edit in document coordinates, without assigning hands or practice lanes."""
+def measure_replacement(repair, expected_voices, beats, *, partial_voices=False):
+    """Read a measure edit in document coordinates, without assigning hands or practice lanes."""
     operation = repair.get('operation')
     try:
-        if (operation['kind'], operation['version'], operation['ticksPerQuarter']) != ('replace-measure', 1, 48) or not repair.get('target'):
+        kind = 'replace-overlapping-voices' if partial_voices else 'replace-measure'
+        if (operation['kind'], operation['version'], operation['ticksPerQuarter']) != (kind, 1, 48) or not repair.get('target'):
             raise ValueError
         sequences = {}
         def spelling(pitch):
@@ -225,7 +226,7 @@ def measure_replacement(repair, expected_voices, beats):
                     raise ValueError
                 position = Fraction(at, 48)
                 if 'clef' in event:
-                    if event['clef'] not in ('bass', 'treble'):
+                    if partial_voices or event['clef'] not in ('bass', 'treble'):
                         raise ValueError
                     clefs[position] = '{' + event['clef'] + '}'
                     continue

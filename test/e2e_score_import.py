@@ -390,9 +390,14 @@ def test_duration_repair(page, data):
 
 def test_overlap_repair(page, screenshots=None):
     chord = note('E4', 4, 'quarter').replace('<note>', '<note><chord/>')
+    tied_bass = (note('C3', 4, 'quarter', staff=2, voice=5,
+                      other='<tie type="start"/><notations><slur type="start"/></notations>') +
+                 note('C3', 4, 'quarter', staff=2, voice=5,
+                      other='<tie type="stop"/><notations><slur type="stop"/></notations>'))
     xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
            f'<sound dacapo="yes"/></measure><measure number="2">{note("G4", 4, "quarter")}{note("C4", 4, "quarter")}'
-           f'<backup><duration>4</duration></backup>{note("D4", 4, "quarter")}{chord}</measure></part></score-partwise>')
+           f'<backup><duration>4</duration></backup>{note("D4", 4, "quarter")}{chord}'
+           f'<backup><duration>8</duration></backup>{tied_bass}</measure></part></score-partwise>')
     page.get_by_role('button', name='Volver al lote').click()
     page.locator('[data-import-files]').set_input_files(
         {'name': 'solapamiento.musicxml', 'mimeType': 'application/xml', 'buffer': xml.encode()})
@@ -443,6 +448,12 @@ def test_overlap_repair(page, screenshots=None):
     expect(status).to_contain_text('Bloqueo · Compás 2')
     page.get_by_role('button', name='Corregir compás 2', exact=True).click()
     expect(choice).to_have_value('1 · Sol4 · Negra')
+    jobs_url = page.url.rstrip('/') + '/api/score-import/jobs'
+    attempt = next(entry['folder'] for entry in page.request.get(jobs_url).json() if entry['id'] == job_id)
+    repair_url = f'{jobs_url}/{job_id}/save-repair'
+    unsafe = {'attempt': attempt, 'index': 1, 'confirmed': True}
+    assert page.request.post(repair_url, data={**unsafe, 'voices': {'1:1': 'G4q [D4 E4]q', '2:5': 'C3h'}}).status == 400
+    assert page.request.post(repair_url, data={**unsafe, 'voices': {'1:1': '{bass} G4q [D4 E4]q'}}).status == 400
     page.locator('[data-repair-confirm]').check()
     page.get_by_role('button', name='Guardar corrección del compás').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
@@ -450,6 +461,7 @@ def test_overlap_repair(page, screenshots=None):
                  if entry['id'] == job_id)
     operation = state['options']['repairs']['1']
     assert 'voices' not in operation and operation['target']['id'] == 'm2'
+    assert operation['operation']['kind'] == 'replace-overlapping-voices'
     sequence, = operation['operation']['sequences']
     prefix, figure = sequence['events']
     assert (sequence['staff'], sequence['voice'], figure['at'], figure['ticks']) == (1, '1', 48, 48)
@@ -471,8 +483,11 @@ def test_overlap_repair(page, screenshots=None):
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
     assert review['draft']['rh'] == 'C4h | G4q [D4 E4]q'
+    assert review['draft']['lh'] == 'rh | C3q~ C3q'
+    slur, = review['draft']['slurs']
+    assert slur['hand'] == 'left' and slur['start'] == {'bar': 2, 'beat': 1}
     assert review['report']['reused_musicxml'] is True
-    print('Overlap correction: 2 actions to recover the written chord, then confirmation and revalidation')
+    print('Overlap correction: recovered the written chord while keeping the unedited bass tie through undo and redo')
 
 
 def test_contrast_retry(page, url, pdf):

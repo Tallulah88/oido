@@ -952,12 +952,17 @@ def convert(root, args, report):
             if overlapping or end != length or length <= 0:
                 reason = ('Dos notas se solapan dentro de la misma voz.' if overlapping else
                           f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.')
-                tied_notes = any(n.find('tie') is not None or n.find('notations/tied') is not None
-                                 for n in measure.findall('note'))
+                tied_tracks = entering_ties | {track for track, pending in ties.items() if pending} | {
+                    (int(n.findtext('staff', '1')), n.findtext('voice', '1')) for n in measure.findall('note')
+                    if n.find('tie') is not None or n.find('notations/tied') is not None}
+                phrased_tracks = {(s, v) for s, v, _ in open_slurs} | {
+                    track for track, _, stop, _, _ in slurs if stop[0] == i}
+                partial_repair = bool(overlapping and tied_tracks and end == length and
+                                      not set(overlapping).intersection(tied_tracks | phrased_tracks))
                 empty = (not streams and not len(measure.findall('note')) and not any(clef_marks.values()) and
                          getattr(args, 'compare_engine', None) != 'homr')
                 can_repair = (getattr(args, 'review_source', False) and (streams or empty) and length > 0 and
-                              not auxiliary and not tied_notes and not any(ties.values()) and
+                              not auxiliary and (not tied_tracks or partial_repair) and
                               not any(pos for positions in clef_marks.values() for pos in positions) and
                               not any(bar == i and offset for bar, offset in tempi) and
                               all(sum(s == staff for s, _ in streams) <= 2 for staff in (1, 2)))
@@ -966,6 +971,8 @@ def convert(root, args, report):
                 try:
                     recognized = {}
                     for (s, v), events in sorted(streams.items(), key=lambda item: (item[0][0], voice_order(item[0][1]))):
+                        if partial_repair and (s, v) not in overlapping:
+                            continue
                         if (s, v) in overlapping:
                             # Stop before the first ambiguous figure or unwritten gap.
                             end_of_prefix = F(0)
@@ -989,7 +996,9 @@ def convert(root, args, report):
                 repair = repairs.pop(str(i), None)
                 if not repair:
                     candidates = {}
-                    for events in streams.values():
+                    for track, events in streams.items():
+                        if partial_repair and track not in overlapping:
+                            continue
                         for event in events:
                             if not event['token'] or not event.get('source_notes'):
                                 continue
@@ -999,20 +1008,33 @@ def convert(root, args, report):
                                     candidates[str(ordinal)] = token
                     report['repair'] = {'index': i, 'part': part_id, 'label': label, 'beats': float(length),
                                         'voices': recognized, 'figures': candidates,
+                                        **({'partialVoices': True} if partial_repair else {}),
                                         **({'overlap': True} if overlapping else {})}
                     raise ImportError(reason)
                 if (repair['part'], repair['label'], repair['beats']) != (part_id, label, float(length)):
                     raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')
                 if 'operation' in repair:
-                    replacement_sequences = document.measure_replacement(repair, recognized, length)
+                    replacement_sequences = document.measure_replacement(repair, recognized, length,
+                                                                         partial_voices=partial_repair)
+                elif partial_repair:
+                    raise ImportError('La corrección debe conservar las voces ligadas de este compás.')
                 else:
                     corrected = document.legacy_measure_voices(repair['voices'], recognized)
                 if empty:
                     for voice in recognized:
                         staff, voice = voice.split(':', 1)
                         streams[int(staff), voice] = []
-                repaired_bars.add(i)
-                warn('Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
+                if partial_repair:
+                    affected = {note_ordinals[n] for n in measure.findall('note') if n in note_ordinals and
+                                (int(n.findtext('staff', '1')), n.findtext('voice', '1')) in overlapping}
+                    for field in ('issues', 'pitch_suspicions'):
+                        if field in report:
+                            report[field] = [finding for finding in report[field]
+                                             if (finding['index'] != i or finding.get('event') not in affected)]
+                else:
+                    repaired_bars.add(i)
+                warn('Voces solapadas corregidas; las demás voces y sus ligaduras se conservan.' if partial_repair else
+                     'Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
             number = i + (0 if pick else 1)
             for dynamic_key in [k for k in dynamics if k[0] == i and not 0 <= k[1] < length]:
                 _, element = dynamics.pop(dynamic_key)
@@ -1061,7 +1083,7 @@ def convert(root, args, report):
                                                                       'hand': None}
                     directives = clef_marks[staff] if j == 0 else {}
                     voice_id = f'{staff}:{voice}'
-                    if replacement_sequences is not None:
+                    if replacement_sequences is not None and voice_id in replacement_sequences:
                         events, edited_clefs = replacement_sequences[voice_id]
                         if edited_clefs and j != 0:
                             raise ImportError('Una clave cambia el pentagrama completo, no una voz secundaria.')
