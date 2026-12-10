@@ -393,6 +393,28 @@ class ImportScoreTests(unittest.TestCase):
         args.repairs = {'0': {**report['repair'], 'voices': {'1:1': 'C4q E4q', '2:1': 'C3h'}}}
         corrected = importer.convert(importer.xml_root(xml), args, {'measures': [], 'warnings': []})
         self.assertEqual(corrected['rh'], 'C4q E4q')
+        def event(at, ticks, value, step, octave, **marks):
+            return {'at': at, 'ticks': ticks, 'value': value, 'dotted': False, 'triplet': False,
+                    'notes': [{'step': step, 'octave': octave, 'alter': 0}], **marks}
+        upper = [event(0, 48, 'q', 'C', 4, articulation='accent'), {'at': 48, 'clef': 'bass'},
+                 event(48, 48, 'q', 'E', 4)]
+        lower = [event(0, 96, 'h', 'C', 3)]
+        legacy = args.repairs['0']
+        args.repairs['0'] = {k: legacy[k] for k in ('part', 'label', 'beats')}
+        args.repairs['0'].update(target={'sha256': 'reading', 'part': 'P1', 'id': 'm1'},
+                                operation={'kind': 'replace-measure', 'version': 1, 'ticksPerQuarter': 48,
+                                           'sequences': [{'staff': 1, 'voice': '1', 'events': upper},
+                                                         {'staff': 2, 'voice': '1', 'events': lower}]})
+        def convert():
+            replay = {'measures': [], 'warnings': [], 'musicxml_sha256': 'reading'}
+            return importer.convert(importer.xml_root(xml), args, replay), replay
+        corrected, replay = convert()
+        self.assertEqual(corrected['rh'], 'C4q%accent {bass} E4q')
+        self.assertEqual(corrected['lh'], 'C3h')
+        self.assertEqual(replay['measures'][0]['practice_lanes']['lh'], {'staff': 2, 'voice': '1', 'hand': None})
+        upper[-1]['at'] = 47
+        with self.assertRaisesRegex(importer.ImportError, 'operación musical'):
+            convert()
 
     def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)

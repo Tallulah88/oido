@@ -446,6 +446,14 @@ def test_overlap_repair(page, screenshots=None):
     page.locator('[data-repair-confirm]').check()
     page.get_by_role('button', name='Guardar corrección del compás').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
+    state = next(entry for entry in page.request.get(page.url.rstrip('/') + '/api/score-import/jobs').json()
+                 if entry['id'] == job_id)
+    operation = state['options']['repairs']['1']
+    assert 'voices' not in operation and operation['target']['id'] == 'm2'
+    sequence, = operation['operation']['sequences']
+    figure, = sequence['events']
+    assert (sequence['staff'], sequence['voice'], figure['at'], figure['ticks']) == (1, '1', 0, 96)
+    assert [pitch['step'] for pitch in figure['notes']] == ['D', 'E']
     page.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click()
     restored = page.get_by_role('button', name='Recuperar pospuestas')
@@ -794,7 +802,10 @@ def run_comparison(url, pdf, data, headed, screenshots=None):
         assert len({s['source'] for s in states}) == 1
         copisteria = next(s for s in candidates if s['compare']['engine'] == 'copisteria')
         assert copisteria['compare']['activeSeconds'] >= 1
-        assert copisteria['compare']['corrections'] == 1 and copisteria['options']['repairs']['0']['voices']['2:6'] == 'C4h C4h'
+        assert copisteria['compare']['corrections'] == 1
+        sequences = copisteria['options']['repairs']['0']['operation']['sequences']
+        bass = next(s for s in sequences if s['staff'] == 2 and s['voice'] == '6')
+        assert [(e['at'], e['ticks'], e['notes'][0]['step']) for e in bass['events']] == [(0, 96, 'C'), (96, 96, 'C')]
         assert all(not s['options'].get('repairs') for s in states if s['id'] != copisteria['id'])
         reports = [json.loads((jobs / s['id'] / s['folder'] / 'revision.json').read_text(encoding='utf-8'))
                    for s in candidates]

@@ -186,6 +186,66 @@ def apply_pitch_edits(measures, edits, bound_source, current_source):
     return set(plan)
 
 
+def measure_replacement(repair, expected_voices, beats):
+    """Read a whole-measure edit in document coordinates, without assigning hands or practice lanes."""
+    operation = repair.get('operation')
+    if operation is None:
+        if set(repair['voices']) != set(expected_voices):
+            raise ValueError('Las voces de la corrección no coinciden con el MusicXML.')
+        return None
+    try:
+        if (operation['kind'], operation['version'], operation['ticksPerQuarter']) != ('replace-measure', 1, 48) or not repair.get('target'):
+            raise ValueError
+        sequences = {}
+        def spelling(pitch):
+            step, alter, octave = pitch['step'], pitch['alter'], pitch['octave']
+            if type(octave) is not int or not 21 <= 12 * (octave + 1) + SEMITONES[step] + alter <= 108:
+                raise ValueError
+            return step + {-1: 'b', 0: '', 1: '#', 2: 'x'}[alter] + str(octave)
+
+        for sequence in operation['sequences']:
+            voice = f"{sequence['staff']}:{sequence['voice']}"
+            if voice not in expected_voices or voice in sequences:
+                raise ValueError
+            at, figures, clefs = 0, [], {}
+            for event in sequence['events']:
+                if type(event['at']) is not int or event['at'] != at:
+                    raise ValueError
+                position = Fraction(at, 48)
+                if 'clef' in event:
+                    if event['clef'] not in ('bass', 'treble'):
+                        raise ValueError
+                    clefs[position] = '{' + event['clef'] + '}'
+                    continue
+                duration = dict(w=192, h=96, q=48, e=24, s=12, t=6)[event['value']]
+                if event['triplet']:
+                    duration = duration * 2 // 3
+                if event['dotted']:
+                    duration = duration * 3 // 2
+                if type(event['ticks']) is not int or event['ticks'] != duration:
+                    raise ValueError
+                notes = event['notes']
+                figures.append({'start': position, 'duration': Fraction(duration, 48),
+                                'token': event['value'] + ('3' if event['triplet'] else '') + ('.' if event['dotted'] else ''),
+                                'notes': [spelling(n) for n in notes], 'rest': not notes,
+                                'fermata': event.get('fermata', False),
+                                'arpeggio': {None: '', 'plain': '!', 'up': '!up', 'down': '!down'}[event.get('arpeggio')],
+                                'ornament': ('@' + event['ornament']['kind'] + spelling(event['ornament']['pitch'])
+                                             if 'ornament' in event else ''),
+                                'fingers': {spelling(n): str(n['finger']) for n in notes if 'finger' in n},
+                                **({'articulations': [event['articulation']], 'whole_figure_articulation': True}
+                                   if 'articulation' in event else {})})
+                at += duration
+            if Fraction(at, 48) != beats:
+                raise ValueError
+            sequences[voice] = figures, clefs
+        if set(sequences) != set(expected_voices):
+            raise ValueError
+        return sequences
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ValueError('La operación musical del compás no es válida para esta lectura.') from None
+
+
 def pitch_coordinates(element):
     """MusicXML pitch is the performed value before any instrument transpose."""
     pitch = element.find('pitch')
