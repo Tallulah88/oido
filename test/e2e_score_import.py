@@ -1348,6 +1348,17 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         page.get_by_role('button', name='Guardar borrador', exact=True).click()
         expect(edit_status).to_be_visible()
         expect(edit_status).to_have_attribute('data-state', 'saved')
+        notation = page.locator('[data-review-score]')
+        original_svg = notation.inner_html()
+        page.get_by_role('button', name='Ver documento guardado').click()
+        expect(notation).to_be_hidden()
+        image = page.locator('[data-review-document-image] img')
+        expect(image).to_be_visible()
+        page.wait_for_function('() => document.querySelector("[data-review-document-image] img")?.naturalWidth > 0')
+        expect(page.locator('[data-review-document-status]')).to_contain_text('no incorpora todos los ajustes')
+        page.get_by_role('button', name='Así se practica').click()
+        expect(notation).to_be_visible()
+        assert notation.inner_html() == original_svg
         with browser.new_context() as reopened:
             fresh = reopened.new_page()
             fresh.goto(url)

@@ -25,7 +25,7 @@ def run(action, directory, value):
         return comparison_module().capabilities(importer)
     if action == 'legacy-pitches':
         return legacy_pitches(directory, Path(value))
-    if action == 'corrected-document':
+    if action in ('corrected-document', 'engrave-document'):
         state = json.loads((directory.parent / 'state.json').read_text(encoding='utf-8'))
         report = json.loads((directory / 'revision.json').read_text(encoding='utf-8'))
         if directory.name != state['folder']:
@@ -44,11 +44,15 @@ def run(action, directory, value):
         options = state['options']
         corrected, ids, deferred = importer.document.materialize_document(importer.read_score(export), identity,
             repairs=options.get('repairs'), edits=options.get('note_edits'), bound_source=options.get('note_edit_source'))
-        return {'source': identity, 'xml': importer.ET.tostring(corrected, encoding='unicode'), 'noteIds': ids,
-                'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
-                'hasProjectionEdits': bool(state.get('figureEdits') or state.get('pendingFigures') or state.get('pendingRepair')
-                                           or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
-                                           or set(state.get('edits') or {}) - {'title', 'composer', 'level'})}
+        xml = importer.ET.tostring(corrected, encoding='unicode')
+        scope = {'source': identity,
+                 'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
+                 'hasProjectionEdits': bool(state.get('figureEdits') or state.get('pendingFigures') or state.get('pendingRepair')
+                                            or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
+                                            or set(state.get('edits') or {}) - {'title', 'composer', 'level'})}
+        if action == 'engrave-document':
+            return {**scope, **engrave_document(xml, ids, int(value))}
+        return {**scope, 'xml': xml, 'noteIds': ids}
     if action == 'legacy-preview':
         report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
         parts = importer.read_score(directory).findall('part')
@@ -115,6 +119,28 @@ def run(action, directory, value):
         options.compare_recognize = lambda *arguments: comparison.recognize(importer, *arguments)
     importer.make_draft(source, options, workspace)
     return {}
+
+
+def engrave_document(xml, note_ids, measure):
+    try:
+        import verovio
+    except ModuleNotFoundError as exc:
+        if exc.name != 'verovio':
+            raise
+        raise ValueError('Falta Verovio en el entorno local de importación.') from exc
+    toolkit = verovio.toolkit()
+    toolkit.setOptions({'breaks': 'auto', 'scale': 45, 'pageWidth': 1800, 'adjustPageHeight': True})
+    if not toolkit.loadData(xml):
+        raise ValueError('Verovio no pudo interpretar este MusicXML.')
+    prefix = importer.document.measure_id(measure) + ':'
+    pages = {toolkit.getPageWithElement(xml_id) for key, xml_id in note_ids.items() if key.startswith(prefix)} - {0}
+    if len(pages) != 1:
+        raise ValueError('No se pudo localizar este compás en el grabado del documento.')
+    page = pages.pop()
+    svg = toolkit.renderToSVG(page)
+    if not svg:
+        raise ValueError('No se pudo grabar la página del documento.')
+    return {'svg': svg, 'page': page, 'warnings': bool(toolkit.getLog().strip())}
 
 
 def legacy_pitches(directory, source_folder):

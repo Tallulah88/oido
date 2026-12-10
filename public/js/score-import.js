@@ -367,6 +367,12 @@ export function bindScoreImport({ sound, midi, installed }) {
             <button type="button" data-review-verify-bar>Confirmar cotejo del compás</button>
             <button type="button" data-review-play>Escuchar fragmento</button><button type="button" data-review-stop>Detener</button></div>
             <p class="small muted" data-review-coverage aria-live="polite"></p>
+            ${report.review_document ? `<div class="import-actions">
+              <button type="button" data-review-document-toggle aria-expanded="false" aria-controls="import-document-preview">Ver documento guardado</button>
+            </div><div id="import-document-preview" data-review-document hidden>
+              <p class="small muted" data-review-document-status role="status"></p>
+              <div class="import-pdf-scroll" data-review-document-image></div>
+            </div>` : ''}
             <div class="notation import-score" data-review-score></div><div data-correction></div>
             <div class="import-actions" data-figure-history-controls hidden>
               <button type="button" data-figure-history="undo">Deshacer edición de figuras</button>
@@ -1651,6 +1657,50 @@ export function bindScoreImport({ sound, midi, installed }) {
       void persistEdits(edits).then(() => notify('Borrador guardado automáticamente. Falta el cotejo musical.'))
         .catch((error) => { if (pane.contains(form)) message(`No se guardó el borrador: ${error.message}`); });
     }, message);
+    const documentToggle = q('[data-review-document-toggle]');
+    const documentPane = q('[data-review-document]');
+    const documentStatus = q('[data-review-document-status]');
+    const documentImage = q('[data-review-document-image]');
+    let documentRequest = 0;
+    async function showDocument() {
+      const request = ++documentRequest;
+      const isCurrent = () => request === documentRequest && pane.contains(form) && !documentPane.hidden;
+      documentImage.replaceChildren();
+      documentStatus.textContent = 'Grabando el MusicXML guardado…';
+      try {
+        const measure = report.measures?.find((m) => m.oido === firstBar + current);
+        if (!Number.isInteger(measure?.index)) throw new Error('Este compás no tiene un vínculo con el MusicXML.');
+        const params = new URLSearchParams({ attempt: job.folder, measure: measure.index });
+        const result = await api(`jobs/${job.id}/engraving?${params}`);
+        if (!isCurrent()) return;
+        const blob = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
+        const img = document.createElement('img');
+        img.alt = `Página ${result.page} del MusicXML guardado`;
+        img.addEventListener('load', () => URL.revokeObjectURL(blob), { once: true });
+        img.addEventListener('error', () => {
+          URL.revokeObjectURL(blob);
+          if (isCurrent()) documentStatus.textContent = 'No se pudo mostrar el grabado. La vista de práctica sigue disponible.';
+        }, { once: true });
+        documentStatus.textContent = result.unmaterializedMeasures.length || result.hasProjectionEdits
+          ? 'El documento no incorpora todos los ajustes de práctica o las correcciones en curso.'
+          : result.warnings ? 'El grabador comunicó incidencias. Coteja este documento con el original.'
+            : 'MusicXML guardado. Usa la vista de práctica para editar o escuchar.';
+        img.src = blob;
+        documentImage.replaceChildren(img);
+      } catch (error) {
+        if (isCurrent()) documentStatus.textContent = error.message;
+      }
+    }
+    if (documentToggle) documentToggle.onclick = () => {
+      documentPane.hidden = !documentPane.hidden;
+      documentToggle.setAttribute('aria-expanded', String(!documentPane.hidden));
+      documentToggle.textContent = documentPane.hidden ? 'Ver documento guardado' : 'Así se practica';
+      q('[data-review-score]').hidden = !documentPane.hidden;
+      if (documentPane.hidden) {
+        documentRequest++;
+        documentImage.replaceChildren();
+      } else void showDocument();
+    };
     function updateScore() {
       editableFragment = null;
       showOriginal(current);
@@ -1661,6 +1711,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       const notation = barExtract(compiled, current, current, { restartTies: true });
       q('[data-review-score]').innerHTML = pieceSVG(notation, { width: 640, maxBars: 1, editEvents: true });
       editableFragment = notation;
+      if (documentPane && !documentPane.hidden) void showDocument();
       return cut;
     }
     q('[data-review-score]').onclick = act((event) => {
@@ -1748,6 +1799,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         updateScore();
         showSaveStatus('saving', 'Guardando borrador…');
         await persistEdits(changes());
+        if (documentPane && !documentPane.hidden) void showDocument();
         showSaveStatus('saved', formRevision === revision ? 'Borrador guardado. No se ha añadido a la biblioteca.'
           : 'Borrador guardado. Hay cambios más recientes sin guardar.');
       } catch (error) {
