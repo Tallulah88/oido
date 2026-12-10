@@ -1223,19 +1223,25 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (!note || note.rhythm_only) return;
         const linked = locateSourceNote(index, event);
         const interrupted = index === report.blocked_measure && report.interrupted_ties?.[event];
-        if (interrupted) {
-          const destination = measures[index + 1]?.notes?.findIndex(({ id }) => id === interrupted.destination);
-          editor.innerHTML = `<p>El MusicXML enlaza esta nota con otra del compás ${index + 2}, pero hay un silencio entre ellas.
-            Quita la ligadura solo si en el original las notas se tocan por separado. No se cambiarán el silencio ni las duraciones.</p>
-            ${original && destination >= 0 ? `<div class="import-actions"><button type="button" data-tie-anchor="start">Ver inicio en el PDF</button>
-              <button type="button" data-tie-anchor="end">Ver destino en el PDF</button></div>` : ''}
-            <div class="import-actions"><button type="button" data-edit-tie-pitch>Editar altura</button>
-              <button type="button" data-unlink-tie ${pendingRepair ? 'disabled' : ''}>Quitar ligadura tras cotejar</button></div>`;
+        const destination = measures[index + 1]?.notes?.findIndex(({ id }) =>
+          id === (interrupted?.destination ?? note.delayed_tie_stop));
+        const bindTieAnchors = () => {
           for (const anchor of editor.querySelectorAll('[data-tie-anchor]')) anchor.onclick = () => {
             const end = anchor.dataset.tieAnchor === 'end', bar = end ? index + 1 : index;
             followPage(measures[bar]);
             if (!locateSourceNote(bar, end ? destination : event)) locateMeasure(bar);
           };
+        };
+        const tieAnchors = original && destination >= 0 ? `<div class="import-actions">
+          <button type="button" data-tie-anchor="start">Ver inicio en el PDF</button>
+          <button type="button" data-tie-anchor="end">Ver ${interrupted ? '' : 'posible '}destino en el PDF</button></div>` : '';
+        if (interrupted) {
+          editor.innerHTML = `<p>El MusicXML enlaza esta nota con otra del compás ${index + 2}, pero hay un silencio entre ellas.
+            Quita la ligadura solo si en el original las notas se tocan por separado. No se cambiarán el silencio ni las duraciones.</p>
+            ${tieAnchors}
+            <div class="import-actions"><button type="button" data-edit-tie-pitch>Editar altura</button>
+              <button type="button" data-unlink-tie ${pendingRepair ? 'disabled' : ''}>Quitar ligadura tras cotejar</button></div>`;
+          bindTieAnchors();
           editor.querySelector('[data-edit-tie-pitch]').onclick = () => editNote(index, event, linked);
           const submit = editor.querySelector('[data-unlink-tie]');
           submit.onclick = act(async () => {
@@ -1286,7 +1292,8 @@ export function bindScoreImport({ sound, midi, installed }) {
             Math.abs(item.dur - note.duration) < 1e-8 &&
             (note.rest ? item.rest : item.notes.some((pitch) => pitch.midi === midi)));
           if (found) {
-            editor.replaceChildren();
+            editor.innerHTML = tieAnchors;
+            bindTieAnchors();
             selectMark(event);
             return;
           }
@@ -1311,6 +1318,10 @@ export function bindScoreImport({ sound, midi, installed }) {
           showRepair(wasOpen);
         }
         editNote(index, event, linked);
+        if (tieAnchors) {
+          editor.insertAdjacentHTML('afterbegin', tieAnchors);
+          bindTieAnchors();
+        }
       }
       function showFragment(index) {
         const notes = report.measures[index]?.notes ?? [];

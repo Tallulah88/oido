@@ -1660,6 +1660,34 @@ def test_unlink_interrupted_tie(page, url, data):
     assert page.request.get(base + '/review').json()['draft']['rh'] == 'C4q rq | C4h'
 
 
+def test_locate_delayed_tie(page, url):
+    start = note('C4', 8, 'half', other='<tie type="start"/>')
+    stop = note('C4', 4, 'quarter', other='<tie type="stop"/>')
+    xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
+           f'<part id="P1"><measure number="1">{ATTR}{start}</measure>'
+           f'<measure number="2">{note("D4", 2, "eighth")}{stop}{note("E4", 2, "eighth")}</measure>'
+           '</part></score-partwise>').encode()
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(
+        {'name': 'ligadura-desplazada.musicxml', 'mimeType': 'application/xml', 'buffer': xml})
+    page.locator('[data-import-source]').select_option(label='ligadura-desplazada.musicxml')
+    page.get_by_label('Título', exact=True).fill('Control de ligadura desplazada')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    page.get_by_role('button', name='Convertir lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de ligadura desplazada')
+    blocked = row.get_by_role('button', name='Ver error')
+    job_id = blocked.get_attribute('data-job')
+    blocked.click()
+    review = page.request.get(url + f'/api/score-import/jobs/{job_id}/review').json()
+    findings = [i for i in review['report']['warnings'] if 'posible destino de la ligadura' in i['message']]
+    assert [(i['index'], i['event']) for i in findings] == [(0, 0)]
+    assert review['report']['measures'][0]['notes'][0]['delayed_tie_stop'] == 'm2:n2'
+    page.get_by_role('button', name='Siguiente incidencia').click()
+    expect(page.get_by_role('group', name='Navegación de incidencias')).to_contain_text('El posible destino de la ligadura')
+    expect(page.get_by_role('combobox', name='Compás reconocido')).to_have_value('0')
+    expect(page.get_by_role('button', name='Quitar ligadura tras cotejar')).to_have_count(0)
+
+
 def test_unpitched_rhythm_policy(page, url, data):
     upper = note('C4', 4, 'quarter', other='<notehead>slash</notehead>') + note('D4', 4, 'quarter')
     xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
@@ -1712,6 +1740,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_document_chord_member(page, url, data)
         test_voice_transfer(page, data)
         test_unlink_interrupted_tie(page, url, data)
+        test_locate_delayed_tie(page, url)
         test_unpitched_rhythm_policy(page, url, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)

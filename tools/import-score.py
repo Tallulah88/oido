@@ -606,7 +606,8 @@ def convert(root, args, report):
         raise ImportError(str(exc)) from exc
     for bar in source_repaired_bars:
         repairs.pop(str(bar))
-    tie_links = document.tie_links(measures)
+    delayed_ties = {} if review_source else None
+    tie_links = document.tie_links(measures, delayed_ties)
     bridges = {}
     page_ordinals = defaultdict(int)
     system = 0
@@ -636,6 +637,11 @@ def convert(root, args, report):
             info.update(preview)
             for note, element in zip(info['notes'], measure.findall('note')):
                 note.update(tie_links.get((i, note['index']), {}))
+                if target := delayed_ties.get((i, note['index'])):
+                    note['delayed_tie_stop'] = target
+                    report['warnings'].append({'index': i, 'event': note['index'], 'measure': info['source'],
+                        'message': 'El posible destino de la ligadura llega después de otro ataque en la misma voz. '
+                                   'Coteja ambos compases en el original.'})
                 if element in suppressed_rests:
                     note['superseded'] = True
             issues.extend({'index': i, 'event': note['index'], 'message': reason}

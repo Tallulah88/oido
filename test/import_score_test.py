@@ -489,6 +489,32 @@ class ImportScoreTests(unittest.TestCase):
                     importer.document.materialize_document(root, {'sha256': 'export', 'part': 'P1'},
                         repairs={'0': {'target': target, 'operation': operation}})
 
+    def test_delayed_cross_bar_tie_is_located_but_not_linked_or_repaired(self):
+        start = note('C4', 8, 'half', other='<tie type="start"/>')
+        stop = note('C4', 4, 'quarter', other='<tie type="stop"/>')
+        opening = note('D4', 2, 'eighth')
+
+        def score(next_notes):
+            return importer.xml_root((f'<score-partwise><part id="P1"><measure>{ATTR}{start}</measure>'
+                                      f'<measure>{next_notes}</measure></part></score-partwise>').encode())
+
+        root = score(opening + stop + note('E4', 2, 'eighth'))
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        draft = importer.convert(root, args, report)
+        self.assertEqual(draft['rh'], 'C4h~ | D4e C4q E4e')
+        note_report = report['measures'][0]['notes'][0]
+        self.assertEqual(note_report['delayed_tie_stop'], 'm2:n2')
+        self.assertNotIn('tie_next', note_report)
+        warning, = [w for w in report['warnings'] if 'posible destino' in w['message']]
+        self.assertEqual((warning['index'], warning['event']), (0, 0))
+        for next_notes in (stop + opening, opening + stop + stop,
+                           '<forward><duration>2</duration></forward>' + stop):
+            delayed = {}
+            importer.document.tie_links(score(next_notes).findall('part/measure'), delayed)
+            self.assertEqual(delayed, {})
+
     def test_document_bound_rhythm_adaptation_preserves_time_and_other_staff(self):
         start = '<attributes><measure-style number="1"><slash type="start"/></measure-style></attributes>'
         stop = '<attributes><measure-style number="1"><slash type="stop"/></measure-style></attributes>'

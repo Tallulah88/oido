@@ -456,11 +456,12 @@ def apply_source_measure_edits(measures, repairs):
     return suppressed, changed
 
 
-def tie_links(measures):
+def tie_links(measures, delayed=None):
     """Link explicit, adjacent tie endpoints without using staff as voice identity."""
     if not any(m.find('note/tie') is not None or m.find('note/notations/tied') is not None for m in measures):
         return {}
     starts, stops = defaultdict(list), defaultdict(list)
+    entries, later_stops = defaultdict(set), defaultdict(list)
     divisions, bar_length = 1, None
     for bar, measure in enumerate(measures):
         notes, divisions = review_notes(measure, divisions)
@@ -478,17 +479,24 @@ def tie_links(measures):
                         if measure.find('forward') is None else None)
         for ordinal, (element, attack, duration) in enumerate(notes):
             marks = element.findall('tie') + element.findall('notations/tied')
-            if not marks or any(mark.get('time-only') for mark in marks) or duration <= 0 or attack < 0:
+            if (not marks and (delayed is None or attack != 0)) or duration <= 0 or attack < 0:
                 continue
             if element.find('grace') is not None:
                 continue
             voice, pitch = element.findtext('voice'), pitch_coordinates(element)
             if not voice or pitch is None:
                 continue
+            staff = element.findtext('staff', '1')
+            if delayed is not None and attack == 0 and element.find('cue') is None:
+                entries[bar, voice, staff].add(pitch)
+            if not marks or any(mark.get('time-only') for mark in marks):
+                continue
             types = {mark.get('type') for mark in marks}
-            endpoint = ((bar, ordinal), element.findtext('staff', '1'))
+            endpoint = ((bar, ordinal), staff)
             if types & {'stop', 'continue'}:
                 stops[bar, attack, voice, pitch].append(endpoint)
+                if delayed is not None and attack > 0 and types == {'stop'} and element.find('cue') is None:
+                    later_stops[bar, voice, staff, pitch].append(endpoint[0])
             if types & {'start', 'continue'}:
                 end = attack + duration
                 target = (bar + 1, Fraction(0)) if boundary == end else (bar, end)
@@ -502,6 +510,18 @@ def tie_links(measures):
             cross_staff = source_staff != target_staff
             links[source]['tie_next'] = {'id': event_id(*target), 'cross_staff': cross_staff}
             links[target]['tie_previous'] = {'id': event_id(*source), 'cross_staff': cross_staff}
+    if delayed is not None:
+        for key, sources in starts.items():
+            bar, attack, voice, pitch = key
+            if attack != 0 or len(sources) != 1 or stops.get(key):
+                continue
+            (source, staff), = sources
+            opening = entries[bar, voice, staff]
+            if source[0] != bar - 1 or not opening or pitch in opening:
+                continue
+            candidates = later_stops.get((bar, voice, staff, pitch), ())
+            if len(candidates) == 1 and 'tie_previous' not in links.get(candidates[0], {}):
+                delayed[source] = event_id(*candidates[0])
     return links
 
 
