@@ -197,10 +197,20 @@ def apply_source_measure_edits(measures, repairs):
                 previous = nodes[candidate['previous']]
                 voice = note.find('voice')
                 if voice is None:
-                    voice = ET.SubElement(note, 'voice')
+                    voice = ET.Element('voice')
+                    preceding = {'duration', 'tie', 'instrument', 'footnote', 'level'}
+                    index = max(i for i, child in enumerate(note) if child.tag in preceding) + 1
+                    note.insert(index, voice)
                 voice.text = candidate['voice']
                 for anchor, tie in ((note, 'stop'), (previous, 'start')):
                     anchor.insert(list(anchor).index(anchor.find('duration')) + 1, ET.Element('tie', type=tie))
+                    notations = anchor.find('notations')
+                    if notations is None:
+                        index = next((i for i, child in enumerate(anchor) if child.tag in ('lyric', 'play', 'listen')),
+                                     len(anchor))
+                        notations = ET.Element('notations')
+                        anchor.insert(index, notations)
+                    ET.SubElement(notations, 'tied', type=tie)
                 if candidate['rest']:
                     suppressed.add(nodes[candidate['rest']])
             changed.add(bar)

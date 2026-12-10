@@ -448,6 +448,14 @@ class ImportScoreTests(unittest.TestCase):
             document.apply_source_measure_edits([hidden], {'0': {'target': {'id': 'm1'}, 'operation': {
                 'kind': 'transfer-tied-note', 'version': 1, **candidate, 'previous': 'm1:n3'}}})
         self.assertEqual(importer.ET.tostring(hidden), before)
+        before_notes = hidden.findall('note')
+        suppressed, changed = document.apply_source_measure_edits([hidden], {'0': {'target': {'id': 'm1'},
+            'operation': {'kind': 'transfer-tied-note', 'version': 1, **candidate}}})
+        self.assertEqual(hidden.findall('note'), before_notes)
+        self.assertEqual((suppressed, changed), ({before_notes[1]}, {0}))
+        for anchor, direction in [(before_notes[0], 'start'), (before_notes[3], 'stop')]:
+            self.assertIsNotNone(anchor.find(f"tie[@type='{direction}']"))
+            self.assertIsNotNone(anchor.find(f"notations/tied[@type='{direction}']"))
 
     def test_overlapping_rest_removal_requires_a_longer_plain_rest_in_the_same_voice(self):
         def candidates(second_duration, second_voice, marks=''):
