@@ -1,4 +1,4 @@
-"""Offline staff/ledger geometry probe. No OMR execution or production proposals."""
+"""Offline staff/ledger geometry probe. OMR runs only on the opt-in synthetic control."""
 import argparse
 from collections import Counter
 from importlib.util import module_from_spec, spec_from_file_location
@@ -238,10 +238,46 @@ def cached(folder, reference=None):
     return results
 
 
+def cross_staff_control(scratch):
+    from import_score_test import ATTR
+    from omr_raster_probe import omr
+
+    folder = scratch / 'cross-staff'
+    folder.mkdir()
+    bars = []
+    patterns = ('B3 D4 C4 E4', 'A3 C4 D4 F4', 'E4 G3 C4 B3')
+    for k in range(12):
+        staves = (1, 2, 2, 1) if k % 2 else (2, 1, 1, 2)
+        beams = ('begin', 'continue', 'continue', 'end')
+        notes = []
+        for pitch, staff, beam in zip(patterns[k % 3].split(), staves, beams, strict=True):
+            stem = 'up' if staff == 2 else 'down'
+            notes.append(f'<note><pitch><step>{pitch[0]}</step><octave>{pitch[1]}</octave></pitch>'
+                         f'<duration>2</duration><voice>1</voice><type>eighth</type><stem>{stem}</stem>'
+                         f'<staff>{staff}</staff><beam number="1">{beam}</beam></note>')
+        bars.append(f'<measure number="{k + 1}">' + (ATTR if k == 0 else '') + ''.join(notes) + '</measure>')
+    source = folder / 'public.musicxml'
+    source.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                      '</score-part></part-list><part id="P1">' + ''.join(bars) + '</part></score-partwise>',
+                      encoding='utf-8')
+    images, truth = reference_rasters(folder, scratch)
+    reference = importer.read_score(source)
+    timings = {}
+    for name in ('render-200', 'degraded-200'):
+        result, _ = omr(images[name], folder / name, reference)
+        timings[name] = result['recognition_s']
+    result = cached(folder, (images, truth))
+    for name, seconds in timings.items():
+        result[name]['recognition_s'] = seconds
+    return result
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cached', type=Path, nargs='+', help='Existing authorized exports with */page-001.png and MusicXML')
     parser.add_argument('--label-reference', action='store_true', help='Re-render the authorized reference and label only pixel-identical pages')
+    parser.add_argument('--cross-staff-control', action='store_true',
+                        help='Run local Copisteria on two 200-DPI versions of one synthetic cross-staff page')
     args = parser.parse_args()
     with TemporaryDirectory(prefix='oido-staff-probe-') as tmp:
         scratch = Path(tmp)
@@ -249,4 +285,6 @@ if __name__ == '__main__':
         if args.cached:
             results['cached'] = {path.name: cached(path, reference_rasters(path, scratch) if args.label_reference else None)
                                  for path in args.cached}
+        if args.cross_staff_control:
+            results['cross_staff_control'] = cross_staff_control(scratch)
     print(json.dumps(results, indent=2))
