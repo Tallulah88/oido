@@ -514,14 +514,11 @@ def test_tied_transfer(page):
     error = row.get_by_role('button', name='Ver error')
     job_id = error.get_attribute('data-job')
     error.click()
-    fragment = page.locator('.import-fragment')
-    fragment.locator('[data-fragment-note="4"]').click()
+    page.get_by_role('button', name='Ver nota y ligadura').click()
+    expect(page.locator('.import-fragment [data-fragment-note="4"]').first).to_have_attribute('aria-pressed', 'true')
     expect(page.get_by_text('Se sustituirá el silencio invisible', exact=False)).to_be_visible()
     page.get_by_role('button', name='Confirmar traslado y ligadura').click()
-    expect(page.locator('[data-import-message]')).to_contain_text('Traslado guardado')
-    page.get_by_role('button', name='Reintentar conversión').click()
-    row.get_by_role('button', name='Revisar').click()
-    expect(page.locator('[data-review-score] svg')).to_be_visible()
+    expect(page.locator('[data-review-score] svg')).to_be_visible(timeout=15000)
     page.get_by_role('button', name='Deshacer cambio de compás').click()
     expect(page.locator('[data-review-partial]')).to_be_visible()
     page.get_by_role('button', name='Rehacer cambio de compás').click()
@@ -529,6 +526,7 @@ def test_tied_transfer(page):
     review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
     assert {review['draft']['lh'], review['draft']['lh2']} == {'C3h', 'E4q~ E4q'}
     assert len(review['draft']['slurs']) == 1
+    assert review['report']['reused_musicxml'] is True
     notes = review['report']['measures'][0]['notes']
     assert notes[2]['superseded'] and notes[4]['id'] == 'm1:n5' and notes[4]['voice'] == '5'
     assert notes[4]['tie_previous']['id'] == 'm1:n2'

@@ -964,6 +964,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         previous.disabled = next.disabled = pending.length === 0;
         defer.disabled = saving || !issue;
         focusIssue.hidden = !Number.isInteger(issue?.event);
+        focusIssue.textContent = issue?.transfer ? 'Ver nota y ligadura' : 'Ver esta figura';
         const related = relatedTo(issue);
         relatedIssue.hidden = related.length < 2;
         proposal.hidden = !issue?.proposal || !canPatchPitch || !!referencePdf;
@@ -1154,20 +1155,25 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (repairEditor && index === repair.index && !note.grace) {
           const transfer = repair.tiedTransfers?.[event];
           if (transfer && !unsavedRepair) {
+            const previous = report.measures[index].notes.find((item) => item.id === transfer.previous);
             editor.innerHTML = `<p>La nota se solapa en su voz y coincide en altura con la figura anterior de la voz ${escape(transfer.voice)}.
               Comprueba en el original que las dos notas están ligadas: la segunda no debe volver a sonar.
               ${transfer.rest ? 'Se sustituirá el silencio invisible que ocupa ese intervalo.' : ''}</p>
               <button type="button" data-confirm-transfer>Confirmar traslado y ligadura</button>
+              ${previous && original ? '<button type="button" data-show-transfer-start>Localizar primera nota</button>' : ''}
               <button type="button" data-edit-transfer-pitch>Corregir altura en su lugar</button>`;
-            editor.querySelector('[data-confirm-transfer]').onclick = act(async () => {
-              await repairSave;
-              if (unsavedRepair) throw new Error('Aplica o descarta primero el borrador en curso.');
-              await api(`jobs/${job.id}/save-repair`, 'POST', { attempt: job.folder, index, transfer: event, confirmed: true });
-              await refreshJobs();
-              editor.querySelector('[data-confirm-transfer]')?.setAttribute('disabled', '');
-              syncMeasureHistory(jobs.find((row) => row.id === job.id));
-              message('Traslado guardado. Reintenta para comprobar toda la partitura.');
+            const submit = editor.querySelector('[data-confirm-transfer]');
+            submit.onclick = act(async () => {
+              if (submit.disabled || pendingNote) return;
+              submit.disabled = true;
+              try {
+                await repairSave;
+                if (unsavedRepair) throw new Error('Aplica o descarta primero el borrador en curso.');
+                await recheckSource('save-repair', { index, transfer: event, confirmed: true });
+              } finally { submit.disabled = false; }
             });
+            const start = editor.querySelector('[data-show-transfer-start]');
+            if (start) start.onclick = () => locateSourceNote(index, previous.index);
             editor.querySelector('[data-edit-transfer-pitch]').onclick = () => editNote(index, event, linked);
             selectMark(event);
             return;
