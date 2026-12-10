@@ -328,7 +328,96 @@ test('GET /api/songs reads data/songs/*.json, validates each file and reports th
     assert.deepEqual(lib.songs.map((s) => s.file), ['b-buena.json']);
     assert.equal(lib.songs[0].song.title, 'Noche');
     assert.deepEqual(lib.errors.map((e) => e.file), ['a-rota.json', 'c-mal-compas.json']);
-    assert.match(lib.errors[0].error, /JSON no válido/);
+    assert.match(lib.errors[0].error, /no es JSON válido \(línea 1, columna \d+\)/);
+  } finally {
+    proc.kill();
+    await new Promise((r) => proc.once('exit', r));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('song library API: batch check, duplicates, safe update keeping the id, attachments, undo and the AI kit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-lib-')), songsDir = path.join(dir, 'songs');
+  fs.mkdirSync(songsDir, { recursive: true });
+  const base = { title: 'Noche de paz', composer: 'Gruber', arranger: 'Ana', key: 'C', time: [3, 4], bpm: 75, rh: 'G4h. | E4h.', lh: 'C3h. | C3h.' };
+  fs.writeFileSync(path.join(songsDir, 'noche.json'), JSON.stringify(base));
+  fs.writeFileSync(path.join(songsDir, 'otra.json'), JSON.stringify({ ...base, id: 4242, title: 'Otra', rh: 'C5h. | C5h.' }));
+  const proc = spawn(process.execPath, [path.join(root, 'server.mjs'), '--port', '0', '--no-pianoteq', '--data-dir', dir], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const url = await new Promise((resolve, reject) => {
+      let text = '';
+      const timeout = setTimeout(() => reject(new Error('Server startup timed out')), 10000);
+      proc.stdout.on('data', (s) => { text += s; const m = text.match(/Oído at http:\/\/localhost:(\d+)/); if (m) { clearTimeout(timeout); resolve(`http://127.0.0.1:${m[1]}`); } });
+    });
+    const post = async (op, body, raw) => {
+      const res = await fetch(`${url}/api/song-library/${op}`, { method: 'POST', body: raw ?? JSON.stringify(body), headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' } });
+      return { status: res.status, body: await res.json() };
+    };
+    const files = [
+      { name: 'identica.json', text: JSON.stringify({ ...base, notes: 'otra nota' }) },
+      { name: 'version.json', text: '```json\n' + JSON.stringify({ ...base, rh: 'G4h. | F4h.' }) + '\n```' },
+      { name: 'arreglo.json', text: JSON.stringify({ ...base, arranger: 'Luis', rh: 'E4h. | C4h.' }) },
+      { name: 'rota.json', text: '{"title": "x",' },
+      { name: 'mala.json', text: JSON.stringify({ ...base, rh: 'G4q | E4h.' }) },
+      { name: 'nueva.json', text: JSON.stringify({ format: 2, id: 4242, title: 'Nueva', key: 'C', time: [4, 4], bpm: 90, rh: '(C4)w', lh: 'C3w' }) },
+    ];
+    const { body: { files: checked } } = await post('check', { files });
+    assert.deepEqual(checked.map((f) => [f.name, f.ok, f.proposal?.action ?? null]), [
+      ['identica.json', true, 'skip'], ['version.json', true, 'update'], ['arreglo.json', true, 'new'],
+      ['rota.json', false, null], ['mala.json', false, null], ['nueva.json', true, 'new']]);
+    assert.equal(checked[1].matches[0].relation, 'version');
+    assert.equal(checked[1].compatibility.keepsProgress, true);
+    assert.ok(checked[1].warnings.some((w) => /```/.test(w.message)));
+    assert.equal(checked[2].matches[0].relation, 'arrangement');
+    assert.match(checked[3].error.message, /línea 1, columna/);
+    assert.equal(checked[4].error.bar, 1);
+
+    const pdf = await post('upload?kind=pdf&name=original.pdf', null, '%PDF-1.4 prueba');
+    assert.equal(pdf.status, 200);
+    assert.equal((await post('upload?kind=pdf&name=falso.pdf', null, 'no soy un pdf')).status, 400);
+    const { body: done } = await post('install', { items: [
+      { name: 'version.json', text: files[1].text, action: 'update', target: 'noche.json', assets: { pdf: pdf.body.token, pdfName: 'Noche.pdf', pages: '3-4' } },
+      { name: 'nueva.json', text: files[5].text, action: 'new' },
+      { name: 'mala.json', text: files[4].text, action: 'new' },
+    ] });
+    assert.deepEqual(done.results.map((r) => r.ok), [true, true, false]);
+    assert.equal(done.results[0].file, 'noche.json');
+    assert.ok(done.results[1].notes.some((n) => /4242/.test(n)), 'a colliding id is dropped, not shared');
+    assert.equal(done.undo.count, 2);
+    const updated = JSON.parse(fs.readFileSync(path.join(songsDir, 'noche.json'), 'utf8'));
+    assert.equal(updated.rh, 'G4h. | F4h.');
+    assert.equal(updated.id, undefined, 'the file name, hence the progress id, is unchanged');
+    const created = done.results[1].file;
+    assert.equal(JSON.parse(fs.readFileSync(path.join(songsDir, created), 'utf8')).id, undefined);
+
+    const lib = await (await fetch(url + '/api/songs')).json();
+    const noche = lib.songs.find((s) => s.file === 'noche.json');
+    assert.deepEqual([noche.assets.pdf, noche.assets.pages], [true, '3-4']);
+    const original = await fetch(`${url}/api/song-library/asset?file=noche.json&kind=pdf`);
+    assert.equal(original.headers.get('content-type'), 'application/pdf');
+    assert.equal(await original.text(), '%PDF-1.4 prueba');
+    assert.equal((await fetch(`${url}/api/song-library/asset?file=..%2Fsettings.json&kind=pdf`)).status, 400);
+
+    const undo = await post('undo', { id: done.undo.id });
+    assert.equal(undo.status, 200);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(songsDir, 'noche.json'), 'utf8')), base);
+    assert.equal(fs.existsSync(path.join(songsDir, created)), false);
+    assert.equal(fs.existsSync(path.join(dir, 'song-assets', 'noche')), false);
+    assert.equal((await post('undo', { id: done.undo.id })).status, 404);
+
+    // An undo never discards a later manual edit.
+    const again = (await post('install', { items: [{ name: 'nueva.json', text: files[5].text, action: 'new' }] })).body;
+    fs.appendFileSync(path.join(songsDir, again.results[0].file), '\n');
+    const kept = await post('undo', { id: again.undo.id });
+    assert.match(kept.body.report[0], /ha cambiado/);
+    assert.equal(fs.existsSync(path.join(songsDir, again.results[0].file)), true);
+
+    const kit = await fetch(url + '/api/ai-kit');
+    assert.equal(kit.status, 200);
+    assert.equal(kit.headers.get('content-type'), 'application/zip');
+    assert.match(kit.headers.get('content-disposition'), /Oido-kit-transcripcion-IA-\d{4}-\d\d-\d\d\.zip/);
+    const zipped = Buffer.from(await kit.arrayBuffer());
+    assert.equal(zipped.readUInt32LE(0), 0x04034b50);
   } finally {
     proc.kill();
     await new Promise((r) => proc.once('exit', r));

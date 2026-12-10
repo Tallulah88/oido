@@ -71,7 +71,7 @@ test('simple repeat visits the same written bars and cuts ties at the jump but n
   assert.equal(c.bars, 5);
   assert.match(pieceSVG(c), /class="repeat-start"/);
   assert.match(pieceSVG(c), /class="repeat-end"/);
-  assert.deepEqual(barExtract(c, 1, 2).repeats, [{ from: 0, to: 1, times: 3, explicitStart: true }]);
+  assert.deepEqual(barExtract(c, 1, 2).repeats, [{ from: 0, to: 1, end: 1, times: 3, explicitStart: true }]);
   assert.doesNotMatch(pieceSVG(barExtract(c, 2, 4)), /class="repeat-(?:start|end)"/);
   assert.throws(() => validateSong({ ...song, repeats: [...song.repeats, { from: 3, to: 4, times: 2, explicitStart: true }] }),
     /no solaparse/);

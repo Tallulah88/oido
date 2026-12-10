@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows, dynamicAt } from './score.js';
+import { pieceScript, spelled, keyName, barNo, barLabel, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows, dynamicAt, performanceOrder, hasForm } from './score.js';
 import { noteName } from './theory.js';
 import { TEMPO_RANGE } from './performance.js';
 
@@ -120,7 +120,7 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   if (trackScore) {
     const written = c.barStarts.map((beatAt) => offset + clock(heldBeat(c, Math.max(0, beatAt)) * beat));
     const barTimes = [], barOrder = [];
-    if (c.repeats?.length) {
+    if (hasForm(c)) {
       const original = notes, writtenEnd = end;
       notes = [];
       end = offset;
@@ -136,21 +136,14 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
         }
         end += stop - start;
       };
-      let from = 0;
-      for (const repeat of c.repeats) {
-        if (repeat.firstEnding != null) {
-          append(from, repeat.to + 1);
-          append(repeat.from, repeat.firstEnding);
-          from = repeat.to + 1;
-          continue;
-        }
-        // Keep the last pass continuous with the music that follows, including outgoing ties.
-        for (let pass = 1; pass < repeat.times; pass++) {
-          append(from, repeat.to + 1);
-          from = repeat.from;
-        }
+      // Contiguous runs of the performance order; a run that reaches the written end keeps its outgoing sound.
+      const order = performanceOrder(c);
+      for (let k = 0; k < order.length;) {
+        let j = k;
+        while (j + 1 < order.length && order[j + 1].bar === order[j].bar + 1) j++;
+        append(order[k].bar, order[j].bar + 1);
+        k = j + 1;
       }
-      append(from, c.bars);
     }
     demonstration = { notes, barTimes: barTimes.length ? barTimes : written, barOrder };
   }
@@ -188,7 +181,7 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
       const start = Math.max(base, h.beat), end = Math.min(base + totalBeats, h.end);
       return { beat: start - base, end: end - base, extra: h.extra * (end - start) / (h.end - h.beat) };
     });
-  const perf = indexAttacks(staves, holds);
+  const perf = indexAttacks(staves, holds, compiled.optionalNotes);
   const chords = (compiled.chords ?? []).filter(inRange).map((ch) => ({ ...ch, bar: ch.bar - from, beat: ch.beat - base }));
   const expression = compiled.expression?.filter((x) => x.from <= to && x.to >= from)
     .map((x) => ({ ...x, from: Math.max(x.from, from) - from, to: Math.min(x.to, to) - from }));
@@ -210,14 +203,28 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   const wedgePlayback = Object.fromEntries(['left', 'right'].map((hand) => [hand, (compiled.wedgePlayback?.[hand] ?? [])
     .filter((m) => m.from < base + totalBeats && m.to > base).map((m) => ({ ...m, from: m.from - base, to: m.to - base }))]));
   const partialBars = compiled.partialBars?.filter(inRange).map((m) => ({ ...m, bar: m.bar - from }));
-  const repeats = compiled.repeats?.filter((m) => m.from >= from && (m.secondEndingEnd ?? m.to) <= to)
-    .map((m) => ({ ...m, from: m.from - from, to: m.to - from, ...(m.firstEnding != null &&
-      { firstEnding: m.firstEnding - from, secondEndingEnd: m.secondEndingEnd - from }) }));
+  const repeats = compiled.repeats?.filter((m) => m.from >= from && (m.end ?? m.secondEndingEnd ?? m.to) <= to)
+    .map((m) => ({ ...m, from: m.from - from, to: m.to - from, ...(m.end != null && { end: m.end - from }),
+      ...(m.firstEnding != null && { firstEnding: m.firstEnding - from, secondEndingEnd: m.secondEndingEnd - from }),
+      ...(m.endings && { endings: m.endings.map((x) => ({ ...x, from: x.from - from, to: x.to - from })) }) }));
+  const pedal = compiled.pedal?.filter((m) => m.start.beat < base + totalBeats - 1e-9 && m.end.beat > base + 1e-9)
+    .map((m) => ({ start: { ...m.start, bar: Math.max(0, m.start.bar - from), beat: Math.max(0, m.start.beat - base), open: m.start.beat < base - 1e-9 },
+      end: { ...m.end, bar: Math.min(to - from, m.end.bar - from), beat: Math.min(totalBeats, m.end.beat - base), open: m.end.beat > base + totalBeats + 1e-9 } }));
+  if (tempo && compiled.tempo?.ramps) {
+    // A ramp cut by the excerpt keeps the tempo it had reached at the cut.
+    const ramps = compiled.tempo.ramps.filter((r) => r.end > base + 1e-9 && r.start < base + totalBeats - 1e-9).map((r) => {
+      const f = (beat) => r.f0 + (r.f1 - r.f0) * (beat - r.start) / (r.end - r.start);
+      const start = Math.max(r.start, base), end = Math.min(r.end, base + totalBeats);
+      return { start: start - base, end: end - base, f0: f(start), f1: f(end) };
+    });
+    if (ramps.length) tempo.ramps = ramps;
+  }
   const initialDynamics = Object.fromEntries(['left', 'right'].map((hand) => [hand, dynamicAt(compiled, hand, base - 1e-6)]));
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
-  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, partialBars, repeats, initialDynamics, uncertainTempoAtStart,
+  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, partialBars, repeats, pedal, markers: [], jumps: [], initialDynamics, uncertainTempoAtStart,
+    ...(compiled.barNumbers ? { barNumbers: slice(compiled.barNumbers), barPasses: slice(compiled.barPasses) } : {}),
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from], time: barTime(compiled, from), timeBars: slice(compiled.timeBars),
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
@@ -257,12 +264,12 @@ export function beatLabel(inBar) {
 }
 const where = (c, bar, inBar) => {
   const pulse = barPulse(c, bar);
-  if (pulse === 1) return `compás ${barNo(c, bar)}, ${beatLabel(inBar)}`;
+  if (pulse === 1) return `compás ${barLabel(c, bar)}, ${beatLabel(inBar)}`;
   const beat = Math.floor((inBar + 1e-9) / pulse), offset = inBar - beat * pulse;
   const subdivision = Math.round(offset * 2);
   const detail = offset < 1e-9 ? '' : Math.abs(offset - subdivision / 2) < 0.002
     ? `, ${subdivision + 1}.ª corchea` : `, ${Math.round(offset * 1000) / 1000} negras desde el pulso`;
-  return `compás ${barNo(c, bar)}, pulso ${beat + 1}${detail}`;
+  return `compás ${barLabel(c, bar)}, pulso ${beat + 1}${detail}`;
 };
 
 /** Written names of an expected attack (as spelled in the score, so B♭ stays B♭). */
@@ -344,8 +351,8 @@ export function pieceFeedback(result, q, sys = 'es') {
     kind = focusBar === null ? 'listen' : 'bar';
     action = focusBar === null ? 'Lee las indicaciones de tempo y vuelve a tocar la frase buscando un pulso reconocible entre ellas.'
       : problems.some((p) => p.kind !== 'timing')
-        ? `Revisa las notas del compás ${barNo(c, focusBar)} a tu ritmo y vuelve a tocar la frase.`
-        : `Prueba el compás ${barNo(c, focusBar)} contando su subdivisión y vuelve a incorporarlo a la frase.`;
+        ? `Revisa las notas del compás ${barLabel(c, focusBar)} a tu ritmo y vuelve a tocar la frase.`
+        : `Prueba el compás ${barLabel(c, focusBar)} contando su subdivisión y vuelve a incorporarlo a la frase.`;
     problems.sort((a, b) => Number(a.kind === 'timing') - Number(b.kind === 'timing'));
   }
   else if (result.stops) {
@@ -358,10 +365,10 @@ export function pieceFeedback(result, q, sys = 'es') {
     action = `Escucha otra vez la entrada y cuenta un compás entero antes de empezar; mantén ${q.bpm} ${tempoUnit(c)}.`;
   } else if (focusBar !== null && (counts.timing ?? 0) + (counts.extra ?? 0) + (q.wildcard ? counts.missed ?? 0 : 0) >= (counts.pitch ?? 0) + (q.wildcard ? 0 : counts.missed ?? 0)) {
     kind = 'bar';
-    action = `Repite el compás ${barNo(c, focusBar)} contando la subdivisión en voz alta («1 y 2 y…») y después toda la frase.`;
+    action = `Repite el compás ${barLabel(c, focusBar)} contando la subdivisión en voz alta («1 y 2 y…») y después toda la frase.`;
   } else if (focusBar !== null) {
     kind = 'bar';
-    action = `Practica el compás ${barNo(c, focusBar)} a tempo libre${c.fifths ? ` (armadura de ${keyName(c.key)})` : ''} y vuelve a tocar la frase entera.`;
+    action = `Practica el compás ${barLabel(c, focusBar)} a tempo libre${c.fifths ? ` (armadura de ${keyName(c.key)})` : ''} y vuelve a tocar la frase entera.`;
   } else { kind = 'next'; action = result.pass ? 'Sigue con una pieza nueva.' : 'Repite la frase entera una vez más.'; }
   return { scores, tempo, problems, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action, kind, focusBar, counts, advisory };
 }
@@ -371,8 +378,8 @@ export function studyFeedback(follower, q) {
   const bars = follower.barsWithErrors();
   const pct = Math.round(follower.firstTry * 100);
   return { firstTry: follower.firstTry, bars,
-    text: `${pct} % de los ataques a la primera${bars.length ? ` · revisa ${bars.length === 1 ? 'el compás' : 'los compases'} ${bars.map((b) => barNo(q.compiled, b)).join(', ')}` : ''}`,
-    action: bars.length ? `Toca otra vez ${bars.length === 1 ? `el compás ${barNo(q.compiled, bars[0])}` : `los compases ${bars.map((b) => barNo(q.compiled, b)).join(', ')}`} mirando antes de tocar, y luego prueba la pieza a tempo.`
+    text: `${pct} % de los ataques a la primera${bars.length ? ` · revisa ${bars.length === 1 ? 'el compás' : 'los compases'} ${bars.map((b) => barLabel(q.compiled, b)).join(', ')}` : ''}`,
+    action: bars.length ? `Toca otra vez ${bars.length === 1 ? `el compás ${barLabel(q.compiled, bars[0])}` : `los compases ${bars.map((b) => barLabel(q.compiled, b)).join(', ')}`} mirando antes de tocar, y luego prueba la pieza a tempo.`
       : !follower.done ? 'Quedaron notas sin tocar. Repite la toma o elige una sección más corta.'
         : q.mode === 'study' ? 'Lectura limpia. Prueba ahora la lectura continua a tempo.' : '' };
 }

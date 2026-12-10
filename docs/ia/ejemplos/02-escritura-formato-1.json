@@ -1,0 +1,20 @@
+{
+  "title": "Estudio de escritura",
+  "composer": "Ejemplo del kit de Oído",
+  "notes": "Formato 1: anacrusa, segunda voz, tresillos, ligaduras, cambio de clave y de 8va, cambios de armadura y de compás, dinámicas, reguladores, calderón y adornos.",
+  "level": 3,
+  "key": "G",
+  "time": [3, 4],
+  "bpm": 92,
+  "pickup": 1,
+  "openingTempoText": "Andante",
+  "rh": "D5q | G5q.~/5 G5e F#5e E5e | D5h B4q | C5e3 D5e3 C5e3 B4q A4q@gB4 | G4h.^ | {8va} G5q A5q B5q | C6h {loco} rq | E5q D5q C5q | B4h.",
+  "rh2": "rq | B4h. | G4h G4q | E4h F#4q | D4h. | rh. | rh. | G4h. | G4h.",
+  "lh": "rq | G2h. | G3h D3q | C3q E3q D3q | G2h.^ | {treble} G4h. | E4h {bass} rq | C3q D3q D3q | G2h.",
+  "changes": [{ "bar": 5, "key": "C" }, { "bar": 7, "time": [3, 4], "key": "G" }],
+  "slurs": [{ "hand": "right", "voice": 1, "start": { "bar": 1, "beat": 1 }, "end": { "bar": 2, "beat": 3 } }],
+  "dynamics": [{ "bar": 0, "beat": 3, "kind": "p" }, { "bar": 5, "beat": 1, "kind": "mf" }],
+  "wedges": [{ "kind": "crescendo", "start": { "bar": 3, "beat": 1 }, "end": { "bar": 4, "beat": 1 } }],
+  "tempoDirections": [{ "bar": 7, "kind": "rit" }],
+  "expression": [{ "kind": "rit", "from": 7, "to": 8 }]
+}

@@ -14,6 +14,7 @@ export const DEFAULTS = {
   exactOctave: false, exactInversion: false, intervalMode: 'ascending', inversions: 'root', pedalControls: true,
   readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80, readingMode: 'study', readingBpm: 60,
   song: 0, songMode: 'study', songTempo: 100, songHand: 'both', songSection: 'all', songClick: true, songAccomp: true, songGuide: false,
+  songRepeats: 'auto', songOptional: 'free', // repeats played as written ('auto' follows the song format) and parenthesised notes
   pianoteqPreset: null, // {name, bank} chosen in Sonido for the standalone engine; null = the default SK-EX Warm
   latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
 };
@@ -83,6 +84,7 @@ export function normalizeProgress(raw) {
     range: ['narrow', 'wide'], intervalMode: ['ascending', 'descending', 'harmonic'], inversions: ['root', 'mixed'],
     readingClef: ['treble', 'bass', 'mixed'], rhythmMode: ['ear', 'read'], readingMode: ['study', 'tempo'],
     songMode: ['study', 'tempo'], songHand: ['right', 'left', 'both'], songTempo: [50, 60, 70, 80, 90, 100, 110, 125],
+    songRepeats: ['auto', 'expand', 'written'], songOptional: ['free', 'required'],
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
@@ -91,7 +93,7 @@ export function normalizeProgress(raw) {
   }
   s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';
   s.song = Number.isInteger(s.song) && s.song >= 0 && s.song < 1e6 ? s.song : DEFAULTS.song;
-  s.songSection = typeof s.songSection === 'string' && /^(all|\d{1,2})$/.test(s.songSection) ? s.songSection : 'all';
+  s.songSection = typeof s.songSection === 'string' && /^(all|x?\d{1,2})$/.test(s.songSection) ? s.songSection : 'all';
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
   s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));

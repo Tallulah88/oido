@@ -1,7 +1,7 @@
 import { EXERCISES, TONICS } from './exercises.js';
 import { noteName, pcName, pc, median } from './theory.js';
 import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, keyName, barNo, heldBeat, pacedBeat, writtenBeat, spelled, tempoUnit } from './score.js';
+import { pieceSVG, pieceScript, keyName, barNo, barLabel, heldBeat, pacedBeat, writtenBeat, spelled, tempoUnit } from './score.js';
 import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, songTiming, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
@@ -17,6 +17,7 @@ import { parseWav, analyzeIr, irWarnings } from './ir-analysis.js';
 import { ProgressStore } from './store.js';
 import { bindProgressRestore } from './progress-restore.js';
 import { bindScoreImport } from './score-import.js';
+import { bindSongImport } from './song-import.js';
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -384,7 +385,7 @@ function songRecord(es, song) {
 function songSetup(es) {
   syncSongLevel();
   const s = S(), song = currentSong(s);
-  const { hands, sections, section, compiled, click, accomp } = songMaterial(song, s);
+  const { hands, sections, section, compiled, click, accomp, playback } = songMaterial(song, s);
   const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
   const select = (key, label, options, attrs = '', value = s[key]) => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(value) === String(v))).join('')}</select></label>`;
   const groups = SONG_LEVELS.map((name, level) => {
@@ -399,6 +400,8 @@ function songSetup(es) {
     ? select('songHand', 'Pentagramas', [['both', 'Ambos'], ['right', 'Superior'], ['left', 'Inferior']])
     : select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
   if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name]), '', section.id));
+  if (playback.form) controls.push(select('songRepeats', 'Repeticiones', [['expand', 'Tocarlas como en la partitura'], ['written', 'Una pasada por compás']], '', playback.unfold ? 'expand' : 'written'));
+  if (playback.hasOptional) controls.push(select('songOptional', 'Notas entre paréntesis', [['free', 'Opcionales (tocar u omitir)'], ['required', 'Tocarlas siempre']], '', playback.optional));
   const check = (key, label) => `<label class="card-option check"><input type="checkbox" data-practice-setting="${key}" data-bool ${s[key] ? 'checked' : ''}> ${label}</label>`;
   if (s.songMode === 'study') controls.push(check('songGuide', 'Mostrar notas y teclas'));
   else {
@@ -417,9 +420,29 @@ function songSetup(es) {
   return `<div class="card-setup">${controls.join('')}</div>
     <p class="small muted">${modeHelp}</p>
     <p class="small muted level-detail">${escapeHtml(`${keyName(song.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
-    <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${errors}
-    <button type="button" data-score-import>Importar partituras</button>`;
+    <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${originals(song)}${errors}
+    <div class="song-library-actions">
+      <button type="button" data-song-import title="Archivos JSON de Oído, por ejemplo transcritos por una IA. También puedes soltarlos sobre esta pantalla.">Importar canciones (JSON)</button>
+      <a class="button" href="/api/ai-kit" download title="Especificación, validador, prompt y ejemplos para pedir a una IA la transcripción de un PDF">Kit de transcripción para IA</a>
+      <button type="button" class="ghost" data-score-import title="Alternativa: importar MusicXML o reconocer un PDF automáticamente">MusicXML o reconocer PDF</button>
+    </div>`;
 }
+/** Links to the original PDF (at its first page) and the AI report saved with a library song. */
+function originals(song) {
+  const a = song.assets;
+  if (!a?.pdf && !a?.report) return '';
+  const file = encodeURIComponent(song.file), first = /^\d+/.exec(a.pages ?? '')?.[0];
+  return `<p class="small song-originals">${a.pdf ? `<a href="/api/song-library/asset?file=${file}&amp;kind=pdf${first ? `#page=${first}` : ''}" target="_blank" rel="noopener">Partitura original${a.pages ? ` (págs. ${escapeHtml(a.pages)})` : ''}</a>` : ''}${a.pdf && a.report ? ' · ' : ''}${a.report ? `<a href="/api/song-library/asset?file=${file}&amp;kind=report" target="_blank" rel="noopener">Informe de transcripción</a>` : ''}</p>`;
+}
+
+bindSongImport({ sound,
+  installed: async () => { await loadSongLibrary(); renderHome(); return allSongs(); },
+  practice: (id) => {
+    if (!songById(id)) return;
+    S().song = id; S().songSection = 'all'; syncSongLevel(); store.save(true); renderHome();
+    $('#card-songs')?.scrollIntoView({ block: 'center' });
+    $('[data-song]')?.focus({ preventScroll: true });
+  } });
 
 bindScoreImport({ sound, midi, installed: async (id) => {
   await loadSongLibrary();
@@ -1224,7 +1247,7 @@ const trainer = {
       : take.timing?.manualFinish ? `Al acabar, pulsa Enter${S().pedalControls ? ' o mantén el pedal central' : ''}`
         : take.song ? 'Toca a tempo sin detenerte · Enter termina la toma'
         : take.visualOnly ? 'Toca a tempo sin detenerte · se corrige solo al terminar' : 'Repite lo que has oído · se corrige solo al terminar');
-    this.setPrompt(take.compiled.repeats?.length ? `${prompt} · Una pasada por compás` : prompt);
+    this.setPrompt(take.compiled.repeats?.length || take.compiled.jumps?.length ? `${prompt} · Sin repeticiones: una pasada por compás` : prompt);
     if (document.hidden) this.pause('La ventana dejó de estar visible.');
   },
 
@@ -1304,7 +1327,7 @@ const trainer = {
       for (let i = f.i; i < t.compiled.perf.length; i++) t.statuses[i] = 'missed';
       ok = completed && fb.firstTry >= STUDY_PASS;
       t.barMarks = Object.fromEntries(fb.bars.map((b) => [b, 'focus']));
-      const problems = fb.bars.map((b) => ({ text: `compás ${barNo(t.compiled, b)}: hizo falta más de un intento` }));
+      const problems = fb.bars.map((b) => ({ text: `compás ${barLabel(t.compiled, b)}: hizo falta más de un intento` }));
       rep = { ok, scores: [{ label: 'A la primera', value: fb.firstTry }], tempo: completed ? 'Tempo libre' : 'Tempo libre · terminada antes del final',
         problems, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action: fb.action, focusBar: fb.bars[0] ?? null };
       score = { mode: this.session.placement ? 'placement' : 'study', firstTry: fb.firstTry, pass: ok, delayed: !!q.delayed,
@@ -1337,7 +1360,7 @@ const trainer = {
     const q = this.q, el = $('#p-report'), esc = escapeHtml;
     const v = (x) => (x === null || x === undefined ? '–' : `${Math.round(x * 100)} %`);
     const buttons = this.reportButtons(rep, t);
-    const title = rep.advisory ? 'Revisión de la toma' : !t.scored ? (t.purpose === 'bar' ? `Compás ${barNo(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
+    const title = rep.advisory ? 'Revisión de la toma' : !t.scored ? (t.purpose === 'bar' ? `Compás ${barLabel(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
       : rep.ok ? '✓ Superada' : 'Todavía no';
     el.innerHTML = `<h3>${esc(title)}${t.scored && q.assisted ? ' <span class="muted small">· con ayuda</span>' : ''}</h3>
       <div class="report-kpis">${rep.scores.map((s) => `<div class="kpi"><b>${v(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div>
@@ -1360,7 +1383,7 @@ const trainer = {
     // Offered whenever a bar is located, so the suggested next action always has its control; it leads only on a failed take.
     const practise = bar !== null && bar !== undefined && t.compiled.bars > 1
       && barExtract(t.compiled, bar, bar, { restartTies: !!t.song }).perf.length
-      ? { label: barNo(t.compiled, bar) === 0 ? 'Practicar anacrusa' : `Practicar compás ${barNo(t.compiled, bar)}`, fn: () => this.practiceBar(bar) } : null;
+      ? { label: barNo(t.compiled, bar) === 0 ? 'Practicar anacrusa' : `Practicar compás ${barLabel(t.compiled, bar)}`, fn: () => this.practiceBar(bar) } : null;
     let list;
     if (t.purpose === 'bar') {
       list = [{ label: 'Otra vez', fn: () => this.runTake(this.retake(t)), primary: !rep.ok },
@@ -1415,7 +1438,7 @@ const trainer = {
     const bpm = main.mode === 'study' ? Math.round(localBpm) : Math.max(main.song ? 12 : 40, Math.round(localBpm * 0.8));
     this.runTake(this.makeTake({ ...main, compiled, bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
       ...(main.song ? { accomp: main.accomp ? cut(main.accomp) : null, model: cut(this.q.material.model) } : {}),
-      context: `Compás ${barNo(src, bar)} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,
+      context: `Compás ${barLabel(src, bar)} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,
       prompt: main.mode === 'study' ? 'Mira el compás entero antes de tocar' : 'Cuenta la subdivisión en voz alta y toca el compás' }));
   },
 

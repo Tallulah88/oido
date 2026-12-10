@@ -17,7 +17,9 @@ export function groupOnsets(notes, gap = CHORD_MS) {
 }
 
 const setDiff = (a, b) => a.filter((x) => !b.includes(x));
-const allowedPitch = (e, midi) => e.freeEnding ? e.freeEnding.pitchClasses.includes(midi % 12) : e.notes.includes(midi);
+// Optional (parenthesised) notes and an optional-only attack just before are accepted but never required.
+const tolerated = (e, midi) => e.optional?.includes(midi) || e.optionalBefore?.includes(midi);
+const allowedPitch = (e, midi) => e.freeEnding ? e.freeEnding.pitchClasses.includes(midi % 12) : e.notes.includes(midi) || tolerated(e, midi);
 
 function pitchCost(e, played, wildcard = false) {
   if (wildcard) return 0;
@@ -26,8 +28,9 @@ function pitchCost(e, played, wildcard = false) {
     const missing = Math.max(0, e.freeEnding.needed - (classes.length - extra));
     return (missing + extra) / (e.freeEnding.needed + classes.length);
   }
-  const missing = setDiff(e.notes, played).length, extra = setDiff(played, e.notes).length;
-  return (missing + extra) / (e.notes.length + played.length); // a wrong single note costs 1, less than missing + extra (2)
+  const counted = e.optional || e.optionalBefore ? played.filter((m) => !tolerated(e, m)) : played;
+  const missing = setDiff(e.notes, counted).length, extra = setDiff(counted, e.notes).length;
+  return (missing + extra) / (e.notes.length + counted.length || 1); // a wrong single note costs 1, less than missing + extra (2)
 }
 
 /** Timing cost of playing beat interval db as dt ms at the assumed tempo. A long gap is a stop, not a misplaced note. */
@@ -251,6 +254,9 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
   for (const g of P) {
     if (usedP.has(g.j)) continue;
     const prev = pairs.filter(([, j]) => j < g.j).at(-1);
+    const following = pairs.find(([, j]) => j > g.j);
+    // An attack written only with optional notes was not expected, but playing it is not an extra key.
+    if (!wildcard && following && g.raw.every((x) => E[following[0]].optionalBefore?.includes(x))) continue;
     if (!wildcard && prev) {
       const ev = events[prev[0]], gp = P[prev[1]];
       const expected = E[ev.i];

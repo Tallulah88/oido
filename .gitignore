@@ -12,3 +12,4 @@ warm-state-*.bin
 warm-snapshot.json
 *.vstpreset
 *.log
+dist/

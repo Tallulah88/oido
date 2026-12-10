@@ -1,0 +1,13 @@
+{
+  "format": 2,
+  "title": "Manos, voces y pentagramas",
+  "composer": "Ejemplo del kit de Oído",
+  "notes": "Formato 2: notas escritas en el pentagrama superior pero tocadas por la mano izquierda (:lh), una nota de acorde de la otra mano (G3:lh dentro del acorde), y corcheas de la mano izquierda dibujadas en el pentagrama superior (:up) con barra compartida entre pentagramas. Al practicar «Mano derecha» se tocan solo las notas de la mano derecha, estén en el pentagrama que estén.",
+  "level": 2,
+  "key": "C",
+  "time": [4, 4],
+  "bpm": 72,
+  "rh": "E5q/5 D5q C5h/3 | [G3:lh C4 E4]h [B3 D4 G4]h/124 | rh C5e G4e E4e C4e | G4w",
+  "rh2": "rh G4q:lh F4q:lh | rw | rw | rw",
+  "lh": "C3w | rw | C3e C4e:up G3e E4e:up rh | G3w"
+}

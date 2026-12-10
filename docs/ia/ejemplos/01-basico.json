@@ -1,0 +1,18 @@
+{
+  "title": "Au clair de la lune",
+  "composer": "Tradicional francesa",
+  "arranger": "Ejemplo del kit de Oído",
+  "source": "Melodía de dominio público; acompañamiento escrito para este ejemplo",
+  "notes": "Ejemplo básico (formato 1): melodía con digitación en la mano derecha, bajos en la izquierda y cifrado.",
+  "level": 0,
+  "key": "C",
+  "time": [4, 4],
+  "bpm": 84,
+  "rh": "C4q/1 C4q C4q D4q/2 | E4h/3 D4h/2 | C4q/1 E4q/3 D4q/2 D4q | C4w/1 | C4q/1 C4q C4q D4q/2 | E4h/3 D4h/2 | C4q/1 E4q/3 D4q/2 D4q | C4w/1",
+  "lh": "C3h/5 G2h/5 | C3h E3h/3 | G2h/5 G2h | C3w | C3h G2h | C3h E3h/3 | G2h/5 G2h | [C3 G3]w/51",
+  "chords": "C | C | G | C | C | C | G | C",
+  "sections": [
+    { "name": "Primera frase", "from": 1, "to": 4 },
+    { "name": "Segunda frase", "from": 5, "to": 8 }
+  ]
+}

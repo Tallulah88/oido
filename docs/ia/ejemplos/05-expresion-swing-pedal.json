@@ -1,0 +1,26 @@
+{
+  "format": 2,
+  "title": "Expresión, swing y pedal",
+  "composer": "Ejemplo del kit de Oído",
+  "notes": "Formato 2: swing de corcheas (se escriben corcheas iguales y suenan en tresillo), pedal con cambios, arpegio conjunto que abarca los dos pentagramas, nota opcional entre paréntesis, digitación parcial de acordes (x = dedo no escrito), cifrados complejos, articulaciones, adorno, rit. desde el pulso 3 hasta 0,7 del tempo y a tempo en el pulso 3 del compás 7.",
+  "level": 3,
+  "key": "C",
+  "time": [4, 4],
+  "bpm": 112,
+  "openingTempoText": "Medium swing",
+  "rh": "G4e%staccato A4e B4e%accent C5e [E4 G4 B4 D5]h/x2x5 | C5q%tenuto (E5)q D5q@pE5 C5q | [C4 E4 G4]h!up [D4 F4 A4 C5]h/1xx5 | [E4 G4 C5]w! | G4e A4e B4e C5e D5q E5q | F5q E5q D5q B4q | C5h rh | [E4 G4 C5]w^",
+  "lh": "C3h G2h | A2h F2h | C3h F2h | [C2 G2]w! | C3h G2h | D3h G2h | C3h G2h | C2w^",
+  "chords": "C Cmaj9 | Am F6/9 | Csus4(add9) Fmaj7(#11) | C | C G7(b9) | Dm7 G13sus4 | C G7(#5) | C",
+  "swing": { "unit": "e", "ratio": "triplet" },
+  "pedal": [
+    { "start": { "bar": 3, "beat": 1 }, "end": { "bar": 3, "beat": 3 } },
+    { "start": { "bar": 3, "beat": 3 }, "end": { "bar": 4, "beat": 5 } },
+    { "start": { "bar": 8, "beat": 1 }, "end": { "bar": 8, "beat": 5 } }
+  ],
+  "jointArpeggios": [{ "bar": 4, "beat": 1, "direction": "up" }],
+  "dynamics": [{ "bar": 1, "kind": "mf" }, { "bar": 5, "kind": "p" }],
+  "wedges": [{ "kind": "crescendo", "start": { "bar": 5, "beat": 1 }, "end": { "bar": 6, "beat": 4 } }],
+  "expression": [{ "kind": "rit", "from": 6, "to": 7, "fromBeat": 3, "toBeat": 3, "target": 0.7 }],
+  "tempoDirections": [{ "bar": 6, "kind": "rit", "beat": 3 }, { "bar": 7, "kind": "aTempo", "beat": 3 }],
+  "sections": [{ "name": "Tema", "from": 1, "to": 4 }, { "name": "Final", "from": 5, "to": 8 }]
+}

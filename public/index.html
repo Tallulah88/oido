@@ -182,9 +182,43 @@
     </section>
   </main>
 
+  <dialog id="song-import" aria-labelledby="song-import-title">
+    <header class="import-header">
+      <div><h2 id="song-import-title">Importar canciones</h2>
+        <p class="muted small">Archivos JSON de Oído, por ejemplo transcritos con una IA a partir de un PDF. Se comprueban antes de guardar nada y todo se queda en este equipo.</p></div>
+      <button type="button" data-song-import-close>Cerrar</button>
+    </header>
+    <div class="song-import-drop" data-song-import-drop>
+      <p><b>Arrastra aquí</b> uno o varios archivos <code>.json</code>; puedes soltar con ellos el PDF original y el informe de la IA.</p>
+      <div class="song-import-row">
+        <button type="button" class="primary" data-song-import-pick>Elegir archivos…</button>
+        <input type="file" multiple accept=".json,.pdf,.md,.txt,application/json" data-song-import-files hidden>
+        <details data-song-import-paste-box><summary>Pegar el JSON</summary>
+          <textarea data-song-import-paste rows="6" aria-label="JSON de la canción" placeholder='{ "title": "…", "rh": "…", "lh": "…" }'></textarea>
+          <button type="button" data-song-import-paste-add>Comprobar</button>
+        </details>
+      </div>
+    </div>
+    <p data-song-import-message role="status" aria-live="polite"></p>
+    <div data-song-import-intro class="song-import-intro">
+      <ol>
+        <li><a href="/api/ai-kit" download>Descarga el kit de transcripción para IA</a>: especificación, validador, prompt y ejemplos.</li>
+        <li>Dale a la IA el PDF de la partitura y el contenido del kit, y pídele el JSON.</li>
+        <li>Suelta aquí el JSON: lo verás, lo escucharás y decidirás antes de añadirlo.</li>
+      </ol>
+      <p class="small muted">¿Tienes un MusicXML o prefieres el reconocimiento automático del PDF? <button type="button" class="link" data-song-import-omr>Usar el importador de partituras</button></p>
+    </div>
+    <ol class="song-import-list" data-song-import-list aria-label="Archivos para importar"></ol>
+    <footer class="song-import-footer" data-song-import-footer hidden>
+      <span data-song-import-count class="small"></span>
+      <span class="small muted">Válido para Oído no significa fiel a la partitura: escúchala y cotéjala.</span>
+      <button type="button" class="primary" data-song-import-install disabled>Importar</button>
+    </footer>
+  </dialog>
+
   <dialog id="score-import" aria-labelledby="score-import-title">
     <header class="import-header">
-      <div><h2 id="score-import-title">Importar partituras</h2><p class="muted small">Selecciona, convierte y revisa. Los archivos se quedan en este equipo.</p></div>
+      <div><h2 id="score-import-title">Importar MusicXML o reconocer PDF</h2><p class="muted small">Alternativa al JSON: convierte, revisa y corrige. Los archivos se quedan en este equipo.</p></div>
       <button type="button" data-import-close>Cerrar</button>
     </header>
     <p data-import-message role="status" aria-live="polite"></p>
