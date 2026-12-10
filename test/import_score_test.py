@@ -416,6 +416,19 @@ class ImportScoreTests(unittest.TestCase):
         with self.assertRaisesRegex(importer.ImportError, 'operación musical'):
             convert()
 
+    def test_musicxml_duplet_preserves_written_shape_and_exact_timing(self):
+        ratio = '<time-modification><actual-notes>2</actual-notes><normal-notes>3</normal-notes></time-modification>'
+        xml = (f'<score-partwise><part id="P1"><measure>{ATTR}{note("C4", 3, "eighth", other=ratio)}'
+               f'{note("D4", 3, "eighth", other=ratio)}{note("E4", 2, "eighth")}{BACK}'
+               f'{note("C3", 8, "half", staff=2)}</measure></part></score-partwise>')
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        corrected = importer.convert(importer.xml_root(xml.encode()), args, report)
+        self.assertEqual(corrected['rh'], 'C4e2 D4e2 E4e')
+        notes = report['measures'][0]['notes']
+        self.assertEqual([n['ratio'] for n in notes[:2]], [['2', '3'], ['2', '3']])
+
     def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)
         report = {'measures': [], 'warnings': []}

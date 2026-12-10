@@ -231,7 +231,13 @@ def measure_replacement(repair, expected_voices, beats, *, partial_voices=False)
                     clefs[position] = '{' + event['clef'] + '}'
                     continue
                 duration = dict(w=192, h=96, q=48, e=24, s=12, t=6)[event['value']]
-                if event['triplet']:
+                if 'duplet' in event and type(event['duplet']) is not bool:
+                    raise ValueError
+                if event.get('duplet'):
+                    if event['triplet'] or event['dotted']:
+                        raise ValueError
+                    duration = duration * 3 // 2
+                elif event['triplet']:
                     duration = duration * 2 // 3
                 if event['dotted']:
                     duration = duration * 3 // 2
@@ -239,7 +245,8 @@ def measure_replacement(repair, expected_voices, beats, *, partial_voices=False)
                     raise ValueError
                 notes = event['notes']
                 figures.append({'start': position, 'duration': Fraction(duration, 48),
-                                'token': event['value'] + ('3' if event['triplet'] else '') + ('.' if event['dotted'] else ''),
+                                'token': event['value'] + ('2' if event.get('duplet') else '3' if event['triplet'] else '') +
+                                ('.' if event['dotted'] else ''),
                                 'notes': [spelling(n) for n in notes], 'rest': not notes,
                                 'fermata': event.get('fermata', False),
                                 'arpeggio': {None: '', 'plain': '!', 'up': '!up', 'down': '!down'}[event.get('arpeggio')],

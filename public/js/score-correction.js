@@ -2,13 +2,13 @@ import { parseToken, spelled } from './score.js';
 
 const durations = { w: 'Redonda', h: 'Blanca', q: 'Negra', e: 'Corchea', s: 'Semicorchea', t: 'Fusa' };
 const tokens = (text) => text.trim().match(/\[[^\]]*\]\S*|\S+/g) ?? [];
-const figure = /^(\[[^\]]+\]|[A-G](?:#|b|x)?-?\d|r)([whqest])(3?)(\.?)(.*)$/;
+const figure = /^(\[[^\]]+\]|[A-G](?:#|b|x)?-?\d|r)([whqest])([23]?)(\.?)(.*)$/;
 const pitch = /^([A-G])(#|b|x)?(-?\d)(~?)$/;
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const label = (match) => `${durations[match[2]]}${match[3] ? ' de tresillo' : ''}${match[4] ? ' con puntillo' : ''}`;
+const label = (match) => `${durations[match[2]]}${match[3] === '2' ? ' de dosillo' : match[3] === '3' ? ' de tresillo' : ''}${match[4] ? ' con puntillo' : ''}`;
 const figureMarks = /(?:!(up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent))?$/;
 
-export function correctionToken(source, { pitches, duration, triplet, dotted, rest = false, marks }) {
+export function correctionToken(source, { pitches, duration, tuplet = '', dotted, rest = false, marks }) {
   const old = figure.exec(source);
   const head = rest ? 'r' : pitches.length === 1 ? pitches[0] : `[${pitches.join(' ')}]`;
   // Signs attached to the old figure may not apply after replacing it with a rest.
@@ -19,7 +19,7 @@ export function correctionToken(source, { pitches, duration, triplet, dotted, re
     if (marks.ornament) tail += `@${marks.ornament}${marks.auxiliary}`;
     if (marks.articulation) tail += `%${marks.articulation}`;
   }
-  const result = `${head}${duration}${triplet ? '3' : ''}${dotted ? '.' : ''}${tail}`;
+  const result = `${head}${duration}${tuplet}${dotted ? '.' : ''}${tail}`;
   parseToken(result);
   return result;
 }
@@ -41,8 +41,8 @@ export function moveFigureToRest(source, index, destination) {
     Math.abs(beat - entry.beat) < 1e-8 && Math.abs(event.dur - entry.event.dur) < 1e-8);
   if (!rest) return null;
   const from = tokens(source), to = tokens(destination);
-  const [, , duration, triplet, dotted] = figure.exec(entry.token);
-  from[entry.index] = `r${duration}${triplet}${dotted}`;
+  const [, , duration, tuplet, dotted] = figure.exec(entry.token);
+  from[entry.index] = `r${duration}${tuplet}${dotted}`;
   to[rest.index] = entry.token;
   return [from.join(' '), to.join(' ')];
 }
@@ -79,7 +79,9 @@ export function mountCorrection(root, fields, commit, reportError) {
     const marksOpen = q('marks')?.open;
     detail.innerHTML = `<div class="import-actions"><label>Tipo <select data-kind><option value="note">Nota o acorde</option><option value="rest">Silencio</option></select></label>
       <label>Duración <select aria-label="Duración" data-duration>${Object.entries(durations).map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></label>
-      <label><input type="checkbox" data-dotted> Puntillo</label><label><input type="checkbox" data-triplet> Tresillo</label></div>
+      <label><input type="checkbox" data-dotted> Puntillo</label><label>Grupo rítmico <select data-tuplet>
+        <option value="">Normal</option><option value="2">Dosillo (2 en 3)</option><option value="3">Tresillo (3 en 2)</option>
+      </select></label></div>
       <div data-pitches><div data-pitch-rows></div><div class="import-actions"><button type="button" data-add-pitch>Añadir nota al acorde</button>
       <button type="button" data-figure-midi aria-pressed="false">Tomar altura del piano MIDI</button><span class="small muted" data-midi-status aria-live="polite"></span></div></div>
       <details data-marks ${marksOpen ? 'open' : ''}><summary>Articulación, arpegio y adorno</summary>
@@ -161,7 +163,14 @@ export function mountCorrection(root, fields, commit, reportError) {
     kind.onchange();
     q('duration').value = match[2];
     q('dotted').checked = !!match[4];
-    q('triplet').checked = !!match[3];
+    q('tuplet').value = match[3];
+    const syncDot = () => {
+      const duplet = q('tuplet').value === '2';
+      if (duplet) q('dotted').checked = false;
+      q('dotted').disabled = duplet;
+    };
+    q('tuplet').onchange = syncDot;
+    syncDot();
     q('figure-remove').disabled = !item;
     q('figure-apply').disabled = !item;
     q('figure-undo').disabled = !past.length;
@@ -216,7 +225,7 @@ export function mountCorrection(root, fields, commit, reportError) {
         const pitches = [...q('pitch-rows').children].map((row) => [...row.querySelectorAll('select')].map((s) => s.value).join('') +
           (mode === 'apply' && q('pitch-rows').children.length > 1 ? row.dataset.tie : ''));
         const next = correctionToken(mode === 'apply' ? item.token : '', { pitches, duration: q('duration').value,
-          triplet: q('triplet').checked, dotted: q('dotted').checked, rest: q('kind').value === 'rest',
+          tuplet: q('tuplet').value, dotted: q('dotted').checked, rest: q('kind').value === 'rest',
           marks: { articulation: q('articulation').value, arpeggio: pitches.length > 1 ? q('arpeggio').value : '',
             ornament: pitches.length === 1 ? q('ornament').value : '',
             auxiliary: ['step', 'alter', 'octave'].map((key) => q(`auxiliary-${key}`).value).join('') } });

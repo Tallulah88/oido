@@ -5,6 +5,7 @@ import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/perfo
 import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
 import { songPiece, validateSong } from '../public/js/songs.js';
 import { correctionToken, moveFigureToRest } from '../public/js/score-correction.js';
+import { measureEditorVoices, readMeasureSequence } from '../lib/score-measure-edit.mjs';
 
 test('moves a marked figure only into a rest of matching onset and duration', () => {
   const voice = 'C4q {bass} [D4 F4]q!up E4h';
@@ -348,6 +349,20 @@ const ADV = { key: 'D', time: [3, 4], pickup: 1, changes: [{ bar: 3, key: 'F', t
   { clef: 'treble', hand: 'right', voice: 'A4q | D5e3 E5e3 F#5e3 G5h | [A4~ C#5]h. | A4q. Bb4t A4t G4s F4h | {8va} C6w' },
   { clef: 'treble', hand: 'right', layer: 2, voice: 'rq | rh. | rh. | D4w | rw' },
   { clef: 'bass', hand: 'left', voice: 'rq | D3h. | {treble} A4h. | {bass} D3w | {8vb} C2w' }] };
+
+test('duplets retain written eighths, playback timing and their figure correction', () => {
+  const voice = `${correctionToken('D4e2', { pitches: ['E4'], duration: 'e', tuplet: '2' })} F4e2 G4q.`;
+  const compiled = compilePiece({ key: 'C', time: [6, 8], staves: [{ clef: 'treble', hand: 'right', voice }] });
+  assert.deepEqual(compiled.perf.map((event) => event.beat), [0, 0.75, 1.5]);
+  assert.deepEqual(compiled.staves[0].events.map(({ base, dotted }) => [base, dotted]),
+    [[0.5, false], [0.5, false], [1, true]]);
+  assert.match(pieceSVG(compiled), /class="tuplet"[^>]*>2<\/text>/);
+  const events = readMeasureSequence(voice, 3);
+  assert.deepEqual(events.slice(0, 2).map(({ at, ticks, duplet }) => [at, ticks, duplet]),
+    [[0, 36, true], [36, 36, true]]);
+  assert.deepEqual(measureEditorVoices({ operation: { sequences: [{ staff: 1, voice: '1', events }] } }),
+    { '1:1': 'E4e2 F4e2 G4q.' });
+});
 
 test('song notation: tuplets, 32nds, metre and key changes, a second voice, clef and octave directives', () => {
   const t = parseToken('D5e3');

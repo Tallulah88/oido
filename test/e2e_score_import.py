@@ -394,7 +394,9 @@ def test_overlap_repair(page, screenshots=None):
                       other='<tie type="start"/><notations><slur type="start"/></notations>') +
                  note('C3', 4, 'quarter', staff=2, voice=5,
                       other='<tie type="stop"/><notations><slur type="stop"/></notations>'))
-    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
+    ratio = '<time-modification><actual-notes>2</actual-notes><normal-notes>3</normal-notes></time-modification>'
+    duplet = note('C4', 3, 'eighth', other=ratio) + note('D4', 3, 'eighth', other=ratio) + note('E4', 2, 'eighth')
+    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{duplet}'
            f'<sound dacapo="yes"/></measure><measure number="2">{note("G4", 4, "quarter")}{note("C4", 4, "quarter")}'
            f'<backup><duration>4</duration></backup>{note("D4", 4, "quarter")}{chord}'
            f'<backup><duration>8</duration></backup>{tied_bass}</measure></part></score-partwise>')
@@ -477,12 +479,15 @@ def test_overlap_repair(page, screenshots=None):
     expect(page.locator('[data-review-issue-status]')).to_contain_text('Aviso · Compás 1')
     page.get_by_role('button', name='Siguiente compás').click()
     expect(page.locator('[data-review-score] [data-notes="62 64"]')).to_have_count(1)
+    page.locator('[data-review-bar]').select_option('0')
+    expect(page.locator('[data-review-score] .tuplet')).to_have_text('2')
+    page.get_by_role('button', name='Siguiente compás').click()
     page.get_by_role('button', name='Deshacer cambio de compás').click()
     expect(page.locator('[data-review-partial]')).to_be_visible()
     page.get_by_role('button', name='Rehacer cambio de compás').click()
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
-    assert review['draft']['rh'] == 'C4h | G4q [D4 E4]q'
+    assert review['draft']['rh'] == 'C4e2 D4e2 E4e | G4q [D4 E4]q'
     assert review['draft']['lh'] == 'rh | C3q~ C3q'
     slur, = review['draft']['slurs']
     assert slur['hand'] == 'left' and slur['start'] == {'bar': 2, 'beat': 1}

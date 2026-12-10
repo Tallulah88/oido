@@ -290,11 +290,13 @@ def time_token(note, duration):
     kind = names.get(note.findtext('type'))
     dots = len(note.findall('dot'))
     tuplet = note.find('time-modification')
-    if kind and dots <= 1 and (tuplet is None or
-                               (tuplet.findtext('actual-notes'), tuplet.findtext('normal-notes')) == ('3', '2')):
-        written = kind + ('3' if tuplet is not None else '') + ('.' if dots else '')
+    ratio = None if tuplet is None else (tuplet.findtext('actual-notes'), tuplet.findtext('normal-notes'))
+    shape = {None: ('', F(1)), ('3', '2'): ('3', F(2, 3)), ('2', '3'): ('2', F(3, 2))}.get(ratio)
+    if kind and shape and dots <= 1 and not (ratio == ('2', '3') and dots):
+        suffix, factor = shape
+        written = kind + suffix + ('.' if dots else '')
         base = next(n for n, name in DURATIONS.items() if name == kind)
-        if duration == base * (F(2, 3) if tuplet is not None else 1) * (F(3, 2) if dots else 1):
+        if duration == base * factor * (F(3, 2) if dots else 1):
             return written
     return None
 
@@ -883,8 +885,8 @@ def convert(root, args, report):
                                 else:
                                     slurs.append((track, start[0], anchor, start[1] or side, item))
                             continue
-                        if item.tag == 'tuplet' and token and '3' in token:
-                            warn('Tresillo conservado en duración; su agrupación gráfica se reconstruye en Oído.', item)
+                        if item.tag == 'tuplet' and token and ('3' in token or '2' in token):
+                            warn('Grupo irregular conservado en duración; su agrupación gráfica se reconstruye en Oído.', item)
                             continue
                         if item.tag == 'articulations':
                             tags = [x.tag for x in item]

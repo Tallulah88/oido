@@ -33,10 +33,10 @@ export function parsePitch(text) {
   return { step: m[1], alter, octave, midi, d: 7 * octave + step };
 }
 
-// Duration: w h q e s t (thirty-second), then 3 for a triplet value (C4e3: a third of a quarter) and . for a dot.
+// Duration: w h q e s t (thirty-second), then 2 for a duplet or 3 for a triplet, and . for a dot.
 // Optional suffixes, in this order: ~ tie · /3 fingering (a chord lists one finger per note, low to high: /135) · ^ fermata.
 // Inside a chord a single note may carry its own tie: [C4~ E4 G4]q ties only the C (the others are played again).
-const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)(3?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent|space))?$/;
+const TOKEN = /^(?:\[([^\]]+)\]|([A-G](?:#|b|x)?-?\d)|(r))(w|h|q|e|s|t)([23]?)(\.?)(~?)(?:\/([1-5]+))?(\^?)(!(?:up|down)?)?(?:@([gmp])([A-G](?:#|b|x)?-?\d))?(?:%(staccato|tenuto|accent|space))?$/;
 const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
 export const DYNAMICS = { ppp: .38, pp: .49, p: .62, mp: .8, mf: 1, f: 1.17, ff: 1.31, fff: 1.39 };
 export function dynamicAt(c, hand, beat) {
@@ -53,8 +53,9 @@ const ORNAMENTS = { m: [0xe56d, 'Mordente inferior'], p: [0xe56c, 'Mordente supe
 export function parseToken(token) {
   const m = TOKEN.exec(token);
   if (!m) throw new Error(`Símbolo no válido: ${token}`);
-  const base = DUR[m[4]], tuplet = m[5] ? 3 : 0, dotted = !!m[6];
-  const dur = base * (tuplet ? 2 / 3 : 1) * (dotted ? 1.5 : 1), fermata = !!m[9];
+  const base = DUR[m[4]], tuplet = Number(m[5]), dotted = !!m[6];
+  if (tuplet === 2 && dotted) throw new Error('Todavía no se admiten dosillos con puntillo');
+  const dur = base * (tuplet === 2 ? 3 / 2 : tuplet === 3 ? 2 / 3 : 1) * (dotted ? 1.5 : 1), fermata = !!m[9];
   const shape = { base, dotted, ...(tuplet ? { tuplet } : {}) };
   const arpeggio = m[10];
   const ornament = m[11] && { kind: m[11], note: parsePitch(m[12]) };
@@ -1032,14 +1033,14 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       if (labels && e.clef === 'rhythm') out += `<text class="note-label" x="${(x + HEAD_W / 2).toFixed(1)}" y="${t + 74}" text-anchor="middle" font-size="14">${countLabel(e.inBar)}</text>`;
       out += '</g>';
     }
-    // Triplets: a «3» on the stem side, with a bracket unless one beam already joins the whole group.
+    // Tuplet number on the stem side, bracketed unless one beam already joins the whole group.
     let run = [], sum = 0, minBase = Infinity;
     const reset = () => { run = []; sum = 0; minBase = Infinity; };
     for (const e of st.events) {
-      if (!e.tuplet || (run.length && run[0].bar !== e.bar)) reset();
+      if (!e.tuplet || (run.length && (run[0].bar !== e.bar || run[0].tuplet !== e.tuplet))) reset();
       if (!e.tuplet) continue;
       run.push(e); sum += e.dur; minBase = Math.min(minBase, shapeOf(e).base);
-      if (sum < 2 * minBase - EPS) continue;
+      if (sum < (e.tuplet === 2 ? 3 : 2) * minBase - EPS) continue;
       const k = bars[run[0].bar].system, xs = xOf(run[0]), xe = xOf(run.at(-1)) + HEAD_W, mid = (xs + xe) / 2;
       const sounding = run.filter((r) => !r.rest);
       const dir = sounding.length ? dirOf.get(sounding[0]) ?? -1 : -1;
@@ -1047,7 +1048,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const t = staffTop(k, d);
       const y = dir < 0 ? Math.min(t - 4, ...tips) - 8 : Math.max(t + 68, ...tips) + 18;
       const beamed = sounding.length === run.length && groupOf.get(run[0])?.length > 1 && run.every((r) => groupOf.get(r) === groupOf.get(run[0]));
-      out += `<text class="tuplet" x="${mid.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="15" font-style="italic">3</text>`;
+      out += `<text class="tuplet" x="${mid.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="15" font-style="italic">${e.tuplet}</text>`;
       if (!beamed) {
         const by = y - 5, hook = dir < 0 ? 6 : -6;
         out += line(xs, by + hook, xs, by, 1.1) + line(xs, by, mid - 8, by, 1.1) + line(mid + 8, by, xe, by, 1.1) + line(xe, by, xe, by + hook, 1.1);
