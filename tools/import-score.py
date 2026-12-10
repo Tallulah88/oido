@@ -946,8 +946,9 @@ def convert(root, args, report):
                     if event['midis'] & short['midis']:
                         raise ImportError('Límite de práctica: una tecla no puede tener dos duraciones simultáneas.')
                     auxiliary[staff].append(short)
-            overlapping = {voice for voice, events in streams.items()
-                           if any(a['start'] + a['duration'] > b['start'] for a, b in zip(events, events[1:]))}
+            overlapping = {voice: conflict for voice, events in streams.items()
+                           if (conflict := next((j for j, (a, b) in enumerate(zip(events, events[1:]))
+                                                if a['start'] + a['duration'] > b['start']), None)) is not None}
             if overlapping or end != length or length <= 0:
                 reason = ('Dos notas se solapan dentro de la misma voz.' if overlapping else
                           f'Reconocidas {end} negras de {length}; coteja las figuras, las voces y el compás con el original.')
@@ -963,9 +964,21 @@ def convert(root, args, report):
                 if not can_repair:
                     raise ImportError(reason)
                 try:
-                    recognized = {f'{s}:{v}': '' if (s, v) in overlapping else
-                                  render_voice(events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
-                                  for (s, v), events in sorted(streams.items(), key=lambda item: (item[0][0], voice_order(item[0][1])))}
+                    recognized = {}
+                    for (s, v), events in sorted(streams.items(), key=lambda item: (item[0][0], voice_order(item[0][1]))):
+                        if (s, v) in overlapping:
+                            # Stop before the first ambiguous figure or unwritten gap.
+                            end_of_prefix = F(0)
+                            prefix = []
+                            for event in events[:overlapping[s, v]]:
+                                if event['start'] != end_of_prefix:
+                                    break
+                                prefix.append(event)
+                                end_of_prefix += event['duration']
+                            recognized[f'{s}:{v}'] = render_voice(prefix, end_of_prefix, {}, lambda *_: None)
+                        else:
+                            recognized[f'{s}:{v}'] = render_voice(
+                                events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
                     if empty:
                         recognized = {'1:1': ''}
                         if clefs.get(2) or measure.findtext('attributes/staves') == '2':

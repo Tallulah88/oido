@@ -389,10 +389,10 @@ def test_duration_repair(page, data):
 
 
 def test_overlap_repair(page, screenshots=None):
-    chord = note('E4', 8, 'half').replace('<note>', '<note><chord/>')
+    chord = note('E4', 4, 'quarter').replace('<note>', '<note><chord/>')
     xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
-           f'<sound dacapo="yes"/></measure><measure number="2">{note("C4", 4, "quarter")}'
-           f'<backup><duration>4</duration></backup>{note("D4", 8, "half")}{chord}</measure></part></score-partwise>')
+           f'<sound dacapo="yes"/></measure><measure number="2">{note("G4", 4, "quarter")}{note("C4", 4, "quarter")}'
+           f'<backup><duration>4</duration></backup>{note("D4", 4, "quarter")}{chord}</measure></part></score-partwise>')
     page.get_by_role('button', name='Volver al lote').click()
     page.locator('[data-import-files]').set_input_files(
         {'name': 'solapamiento.musicxml', 'mimeType': 'application/xml', 'buffer': xml.encode()})
@@ -418,7 +418,7 @@ def test_overlap_repair(page, screenshots=None):
     page.get_by_role('button', name='Siguiente incidencia').click()
     expect(page.locator('[data-review-partial]')).to_have_value('1')
     fragment = page.locator('.import-fragment')
-    fragment.locator('[data-fragment-note="2"]').click()
+    fragment.locator('[data-fragment-note="3"]').click()
     restore = page.get_by_role('button', name='Recuperar el acorde en esta voz')
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
@@ -427,12 +427,12 @@ def test_overlap_repair(page, screenshots=None):
     restore.click()
     editor = page.locator('[data-correction]')
     choice = editor.get_by_label('Figura', exact=True)
-    expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
-    fragment.locator('[data-fragment-note="0"]').click()
+    expect(choice).to_have_value('2 · Re4 + Mi4 · Negra')
+    fragment.locator('[data-fragment-note="1"]').click()
     expect(page.locator('[data-restore-figure]')).to_have_count(0)
-    expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
+    expect(choice).to_have_value('2 · Re4 + Mi4 · Negra')
     editor.get_by_role('button', name='Deshacer', exact=True).click()
-    expect(choice).to_be_disabled()
+    expect(choice).to_have_value('1 · Sol4 · Negra')
     editor.get_by_role('button', name='Rehacer', exact=True).click()
     expect(page.locator('[data-repair-draft-status]')).to_have_text('Borrador guardado. Aún no está aplicado.')
     page.get_by_role('button', name='Volver al lote').click()
@@ -442,7 +442,7 @@ def test_overlap_repair(page, screenshots=None):
     page.get_by_role('button', name='Posponer esta').click()
     expect(status).to_contain_text('Bloqueo · Compás 2')
     page.get_by_role('button', name='Corregir compás 2', exact=True).click()
-    expect(choice).to_have_value('1 · Re4 + Mi4 · Blanca')
+    expect(choice).to_have_value('1 · Sol4 · Negra')
     page.locator('[data-repair-confirm]').check()
     page.get_by_role('button', name='Guardar corrección del compás').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Corrección guardada')
@@ -451,8 +451,9 @@ def test_overlap_repair(page, screenshots=None):
     operation = state['options']['repairs']['1']
     assert 'voices' not in operation and operation['target']['id'] == 'm2'
     sequence, = operation['operation']['sequences']
-    figure, = sequence['events']
-    assert (sequence['staff'], sequence['voice'], figure['at'], figure['ticks']) == (1, '1', 0, 96)
+    prefix, figure = sequence['events']
+    assert (sequence['staff'], sequence['voice'], figure['at'], figure['ticks']) == (1, '1', 48, 48)
+    assert (prefix['notes'][0]['step'], prefix['at'], prefix['ticks']) == ('G', 0, 48)
     assert [pitch['step'] for pitch in figure['notes']] == ['D', 'E']
     page.get_by_role('button', name='Reintentar conversión').click()
     row.get_by_role('button', name='Revisar').click()
@@ -469,7 +470,7 @@ def test_overlap_repair(page, screenshots=None):
     page.get_by_role('button', name='Rehacer cambio de compás').click()
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
-    assert review['draft']['rh'] == 'C4h | [D4 E4]h'
+    assert review['draft']['rh'] == 'C4h | G4q [D4 E4]q'
     assert review['report']['reused_musicxml'] is True
     print('Overlap correction: 2 actions to recover the written chord, then confirmation and revalidation')
 
