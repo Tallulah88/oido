@@ -561,6 +561,8 @@ def convert(root, args, report):
     repairs = dict(getattr(args, 'repairs', {}) or {})
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
     review_source = getattr(args, 'review_source', False)
+    if review_source:
+        song['practiceGrouping'] = 'staff'
     note_edits = getattr(args, 'note_edits', {}) or {}
     identity = {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')}
     try:

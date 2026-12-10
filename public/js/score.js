@@ -240,7 +240,8 @@ export function compilePiece(piece) {
         next.tieIn = true;
       }
     });
-    return { clef, hand: st.hand ?? (clef === 'bass' ? 'left' : 'right'), layer, draw: drawn, events, marks };
+    return { clef, hand: st.hand ?? (clef === 'bass' ? 'left' : 'right'), layer, draw: drawn, events, marks,
+      ...(st.practiceStaff && { practiceStaff: st.practiceStaff }) };
   });
   resolveCrossStaffTies(staves, piece.crossStaffTies);
   // Clef and octave line per event, shared by every voice drawn on the same staff.
@@ -429,10 +430,10 @@ export const inHold = (compiled, beat) => (compiled.holds ?? []).some((h) => bea
 const voiceKey = (st) => `${st.hand ?? (st.clef === 'bass' ? 'left' : 'right')}:${st.layer ?? 1}`;
 const notePosition = (e) => `${e.bar}:${Math.round(e.inBar * 1e6)}`;
 
-export function handPiece(piece, hand) {
+export function handPiece(piece, hand, staff) {
   if (piece.crossStaffTies?.length) throw new Error('Esta pieza se practica con ambas manos: contiene ligaduras entre pentagramas.');
-  const staves = piece.staves.filter((st) => (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === hand);
-  if (!staves.length) throw new Error('La pieza no tiene esa mano');
+  const staves = piece.staves.filter((st) => staff ? st.practiceStaff === staff : (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === hand);
+  if (!staves.length) throw new Error(staff ? 'La pieza no tiene ese pentagrama' : 'La pieza no tiene esa mano');
   return { ...piece, staves, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
 }
 

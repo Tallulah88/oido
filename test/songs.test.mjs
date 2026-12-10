@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece } from '../public/js/songs.js';
+import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece, songPracticeLabel } from '../public/js/songs.js';
 import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
 import { barExtract, pieceQuestionScript, pieceClicks, songTiming, pieceFeedback, beatLabel } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
@@ -42,6 +42,18 @@ test('cross-staff tied notes are drawn and sustained, not expected as a second a
 
 const settings = (o = {}) => ({ songHand: 'both', songSection: 'all', songMode: 'study', songTempo: 100, songClick: true, songAccomp: true, ...o });
 const tiny = { title: 'Prueba', key: 'C', time: [4, 4], bpm: 90, rh: 'C4q D4q E4q F4q | G4w', lh: 'C3w | G2w' };
+
+test('import practice isolates the written staff regardless of clef or voice layer', () => {
+  const imported = validateSong({ ...tiny, practiceGrouping: 'staff', rhClef: 'bass', lhClef: 'treble',
+    rh2: 'E4w | F4w' });
+  const upper = songMaterial(imported, settings({ songHand: 'right' }));
+  const lower = songMaterial(imported, settings({ songHand: 'left' }));
+  assert.deepEqual(upper.compiled.staves.map((s) => [s.practiceStaff, s.clef, s.layer]), [['upper', 'bass', 1], ['upper', 'bass', 2]]);
+  assert.deepEqual(upper.compiled.perf[0].notes, [60, 64]);
+  assert.deepEqual(lower.compiled.perf[0].notes, [48]);
+  assert.equal(songPracticeLabel(imported, 'right'), 'pentagrama superior');
+  assert.equal(songPracticeLabel(validateSong(tiny), 'right'), 'mano derecha');
+});
 
 test('song ornaments are engraved and demonstrated without adding required attacks or stretching the bar', () => {
   const song = validateSong({ ...tiny, time: [3, 4], bpm: 120, rh: 'C5q@mB4 B4q@pC5 A4q@gB4', lh: 'C3h.' });

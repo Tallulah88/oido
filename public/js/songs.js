@@ -105,10 +105,12 @@ const str = (v, max, field, required = false) => {
  */
 export function songPiece(song) {
   const staves = [];
-  if (song.rh) staves.push({ clef: song.rhClef ?? 'treble', hand: 'right', voice: song.rh });
-  if (song.rh && song.rh2) staves.push({ clef: song.rhClef ?? 'treble', hand: 'right', voice: song.rh2, layer: 2 });
-  if (song.lh) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh });
-  if (song.lh && song.lh2) staves.push({ clef: song.lhClef ?? 'bass', hand: 'left', voice: song.lh2, layer: 2 });
+  for (const [lane, clef, channel, staff] of [['rh', 'treble', 'right', 'upper'], ['lh', 'bass', 'left', 'lower']]) {
+    const base = { clef: song[`${lane}Clef`] ?? clef, hand: channel,
+      ...(song.practiceGrouping === 'staff' && { practiceStaff: staff }) };
+    if (song[lane]) staves.push({ ...base, voice: song[lane] });
+    if (song[lane] && song[`${lane}2`]) staves.push({ ...base, voice: song[`${lane}2`], layer: 2 });
+  }
   const first = song.pickup ? 0 : 1;
   return { key: song.key, time: song.time, title: song.title, pickup: song.pickup ?? 0, bpm: song.bpm, ...(song.chords ? { chords: song.chords } : {}),
     ...(song.openingTempoText ? { openingTempoText: song.openingTempoText } : {}),
@@ -129,7 +131,15 @@ export function songPiece(song) {
     ...(song.changes?.length ? { changes: song.changes.map((ch) => ({ ...ch, bar: ch.bar - first })) } : {}), staves };
 }
 export const songHands = (song) => song.crossStaffTies?.length ? ['both']
-  : ['right', 'left'].filter((hand) => compiledSong(song).perf.some((e) => e.hands.includes(hand)));
+  : ['right', 'left'].filter((part) => {
+    const compiled = compiledSong(song);
+    return song.practiceGrouping === 'staff'
+      ? compiled.staves.some((st) => st.practiceStaff === staffForPart(part) && st.events.some((e) => !e.rest))
+      : compiled.perf.some((e) => e.hands.includes(part));
+  });
+
+const staffLabels = { right: 'pentagrama superior', left: 'pentagrama inferior', both: 'ambos pentagramas' };
+export const songPracticeLabel = (song, part) => (song.practiceGrouping === 'staff' ? staffLabels : HAND_LABEL)[part];
 
 /**
  * Check a song (built-in or from the local library) and return a clean copy. Every problem is a Spanish message that
@@ -144,6 +154,10 @@ export function validateSong(raw) {
     rh: str(raw.rh, 20000, 'rh'), lh: str(raw.lh, 20000, 'lh'), chords: str(raw.chords, 8000, 'chords'),
     rh2: str(raw.rh2, 20000, 'rh2'), lh2: str(raw.lh2, 20000, 'lh2'),
   };
+  if (raw.practiceGrouping !== undefined) {
+    if (raw.practiceGrouping !== 'staff') throw new Error('«practiceGrouping» debe ser "staff"');
+    song.practiceGrouping = raw.practiceGrouping;
+  }
   if (!Number.isInteger(song.level) || song.level < 0 || song.level >= SONG_LEVELS.length) throw new Error(`«level» debe ser un número de 0 a ${SONG_LEVELS.length - 1}`);
   if (!Object.hasOwn(KEYS, song.key)) throw new Error(`Tonalidad no admitida: ${song.key}`);
   if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [numerador, denominador], por ejemplo [3, 4] o [6, 8]');
@@ -301,7 +315,7 @@ function compiledSong(song, hand = 'both') {
   const parts = compiledSongs.get(song) ?? {};
   if (!parts.both) parts.both = compilePiece(songPiece(song));
   if (!parts[hand]) {
-    const c = compilePiece(handPiece(songPiece(song), hand));
+    const c = compilePiece(handPiece(songPiece(song), hand, song.practiceGrouping === 'staff' ? staffForPart(hand) : undefined));
     c.holds = parts.both.holds;
     c.perf = indexAttacks(c.staves, c.holds);
     if (parts.both.perf.at(-1)?.freeEnding) markFreeEnding(c, parts.both.perf.at(-1).freeEnding.pitchClasses);
@@ -405,6 +419,7 @@ export function songMaterial(song, settings) {
 }
 
 export const HAND_LABEL = { right: 'mano derecha', left: 'mano izquierda', both: 'las dos manos' };
+const staffForPart = (part) => part === 'right' ? 'upper' : 'lower';
 
 export const songs = {
   id: 'songs', title: 'Canciones', inputMode: 'piece', visualOnly: true, manualLevels: true, introOnce: true,
@@ -429,14 +444,16 @@ export const songs = {
     const full = compiledSong(song);
     return { compiled: barExtract(full, 0, Math.min(full.bars - 1, (full.pickup ? 1 : 0) + 3)), bpm: song.bpm,
       text: song.crossStaffTies?.length
-        ? 'Esta pieza se practica con ambas manos: algunas ligaduras pasan de un pentagrama al otro. Mantén la nota ligada sin volver a pulsarla. Empieza <b>A mi ritmo</b> y después prueba <b>Con ritmo</b> a un tempo más lento.'
-        : 'Elige la canción, la mano y la sección en la tarjeta. <b>A mi ritmo</b>: la partitura espera todo lo que necesites en cada nota o acorde y te muestra el nombre si fallas dos veces. <b>Con ritmo</b>: hay una cuenta previa, metrónomo opcional y, si tocas una sola mano, la otra suena de acompañamiento; puedes bajar o subir el tempo. Lo que más ayuda: primero manos separadas a tu ritmo, después juntas despacio y, al final, subir poco a poco hacia el tempo recomendado.' };
+        ? 'Esta pieza se practica con ambos pentagramas: algunas ligaduras pasan de uno al otro. Mantén la nota ligada sin volver a pulsarla. Empieza <b>A mi ritmo</b> y después prueba <b>Con ritmo</b> a un tempo más lento.'
+        : song.practiceGrouping === 'staff'
+          ? 'Puedes practicar por pentagramas: el PDF no determina qué mano debe tocar cada nota. <b>A mi ritmo</b> espera cada ataque; <b>Con ritmo</b> permite ajustar el tempo y escuchar el otro pentagrama.'
+          : 'Elige la canción, la mano y la sección en la tarjeta. <b>A mi ritmo</b>: la partitura espera todo lo que necesites en cada nota o acorde y te muestra el nombre si fallas dos veces. <b>Con ritmo</b>: hay una cuenta previa, metrónomo opcional y, si tocas una sola mano, la otra suena de acompañamiento; puedes bajar o subir el tempo. Lo que más ayuda: primero manos separadas a tu ritmo, después juntas despacio y, al final, subir poco a poco hacia el tempo recomendado.' };
   },
   lessonQuestion: () => null,
   describe: (q) => `${q.material.song.title} · ${keyName(q.material.song.key)}`,
   contextText(q) {
     const m = q.material, c = m.compiled;
-    return [m.song.title, keyName(c.key), c.time.join('/'), HAND_LABEL[m.hand], m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}` : m.section.name,
+    return [m.song.title, keyName(c.key), c.time.join('/'), songPracticeLabel(m.song, m.hand), m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}` : m.section.name,
       m.mode === 'study' ? 'a mi ritmo' : `${m.bpm} ${tempoUnit(c)}${c.tempo.changes.length ? ' al inicio' : ''} (${m.tempo} %)`].join(' · ');
   },
   questionScript: () => ({ events: [], endAt: 0 }),

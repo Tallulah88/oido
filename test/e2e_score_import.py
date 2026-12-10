@@ -1238,11 +1238,12 @@ def test_mixed_chord(page, data, screenshots):
     source = data / 'acorde-de-dos-figuras.musicxml'
     short = note('G4', 4, 'quarter').replace('<note>', '<note><chord/>')
     source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}{short}'
+                      f'<backup><duration>8</duration></backup>{note("C3", 8, "half", staff=2, voice=2)}'
                       '</measure></part></score-partwise>', encoding='utf-8')
     page.get_by_role('button', name='Volver al lote').click()
     open_synthetic_review(page, source, 'Acorde de prueba')
     engraving = page.locator('[data-review-score]')
-    expect(engraving.locator('[data-figure-staff]')).to_have_count(2)
+    expect(engraving.locator('[data-figure-staff]')).to_have_count(3)
     engraving.locator('[data-notes="67"] .score-figure-hit').first.click()
     expect(page.get_by_label('Duración', exact=True)).to_have_value('q')
     if screenshots:
@@ -1251,6 +1252,14 @@ def test_mixed_chord(page, data, screenshots):
     page.get_by_label('He cotejado esta versión', exact=False).check()
     page.get_by_role('button', name='Añadir a la biblioteca').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Añadida a la biblioteca')
+    page.get_by_role('button', name='Cerrar', exact=True).click()
+    page.locator('[data-song]').select_option(label='Acorde de prueba · biblioteca')
+    choice = page.locator('[data-practice-setting="songHand"]')
+    expect(choice.locator('xpath=..')).to_contain_text('Pentagramas')
+    choice.select_option(label='Superior')
+    expect(choice).to_have_value('right')
+    choice.select_option(label='Ambos')
+    page.get_by_role('button', name='Importar partituras').click()
     print('Mixed chord: two written figures selectable separately, with no extra written rest')
 
 

@@ -394,13 +394,16 @@ function songSetup(es) {
   const controls = [`<label class="card-option song-pick">Canción <select data-song aria-label="Canción">${groups}</select></label>`,
     select('songMode', 'Modalidad', [['study', 'A mi ritmo (espera cada nota)'], ['tempo', 'Con ritmo']])];
   if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((compiled.tempo.bpm * p) / 100)} ${tempoUnit(compiled)}${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
-  if (hands.length === 2) controls.push(select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
+  const byStaff = song.practiceGrouping === 'staff';
+  if (hands.length === 2) controls.push(byStaff
+    ? select('songHand', 'Pentagramas', [['both', 'Ambos'], ['right', 'Superior'], ['left', 'Inferior']])
+    : select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
   if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name]), '', section.id));
   const check = (key, label) => `<label class="card-option check"><input type="checkbox" data-practice-setting="${key}" data-bool ${s[key] ? 'checked' : ''}> ${label}</label>`;
   if (s.songMode === 'study') controls.push(check('songGuide', 'Mostrar notas y teclas'));
   else {
     controls.push(check('songClick', 'Metrónomo'));
-    if (hands.length === 2 && s.songHand !== 'both') controls.push(check('songAccomp', 'La otra mano suena'));
+    if (hands.length === 2 && s.songHand !== 'both') controls.push(check('songAccomp', byStaff ? 'El otro pentagrama suena' : 'La otra mano suena'));
   }
   const errors = songLibrary.errors.length ? `<details class="small song-errors"><summary>⚠ ${songLibrary.errors.length} ${songLibrary.errors.length === 1 ? 'archivo' : 'archivos'} de la biblioteca con errores</summary><ul>${songLibrary.errors.map((e) => `<li><b>${escapeHtml(e.file)}</b> ${escapeHtml(e.error)}</li>`).join('')}</ul></details>` : '';
   const credit = [song.composer, song.arranger && `arr. ${song.arranger}`, song.source].filter(Boolean).join(' · ');
