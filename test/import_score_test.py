@@ -536,6 +536,29 @@ class ImportScoreTests(unittest.TestCase):
                     ([(0, 2, 'half'), (2, 1, 'quarter')] if middle else [(0, 1, 'quarter'), (1, 2, 'half')])
                     + [(0, 3, 'half')])
 
+    def test_document_voice_exchange_preserves_ids_and_timing_and_declines_an_engraved_rest(self):
+        document = importer.document
+        identity = {'sha256': 'fixture', 'part': 'P1'}
+        exchange = {'note': 'm1:n1', 'rest': 'm1:n3', 'staff': 1, 'from': '1', 'to': '2',
+                    'at': 0, 'ticks': 48, 'pitch': {'step': 'C', 'octave': 4, 'alter': 0}}
+        for rest_content in ('', '<display-step>D</display-step><display-octave>5</display-octave>'):
+            with self.subTest(rest_content=rest_content):
+                source = importer.xml_root((f'<score-partwise><part id="P1"><measure>{ATTR}'
+                    f'{note("C4", 4, "quarter")}{note("D4", 4, "quarter")}{BACK}'
+                    f'<note><rest>{rest_content}</rest><duration>4</duration><voice>2</voice><type>quarter</type></note>'
+                    f'{note("G4", 4, "quarter", voice=2)}</measure></part></score-partwise>').encode())
+                before = importer.ET.tostring(source)
+                corrected, ids, _, applied = document.materialize_document(source, identity,
+                    projection_edits=({'target': {**identity, 'id': 'm1'}, 'exchange': exchange},))
+                self.assertEqual(importer.ET.tostring(source), before)
+                self.assertEqual(applied, 0 if rest_content else 2)
+                notes, _ = document.review_notes(corrected.find('part/measure'))
+                voices = {node.get('id'): (node.findtext('voice'), at, length) for node, at, length in notes}
+                self.assertEqual(voices[ids['m1:n1']], ('1' if rest_content else '2', 0, 1))
+                self.assertEqual(voices[ids['m1:n3']], ('2' if rest_content else '1', 0, 1))
+                self.assertEqual(voices[ids['m1:n2']], ('1', 1, 1))
+                self.assertEqual(voices[ids['m1:n4']], ('2', 1, 1))
+
     def test_document_worker_replays_saved_pitch_without_writing_or_accepting_a_changed_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'attempt'

@@ -7,7 +7,10 @@ const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => `&#${c.
 const prefix = '/api/score-import/';
 const engineNames = { audiveris: 'Audiveris', copisteria: 'Copisteria', homr: 'HOMR' };
 const meterValue = (value) => value.endsWith('/4') ? Number(value.split('/')[0]) : value || null;
-const voiceFields = [['rh', 'Mano derecha'], ['rh2', 'Derecha, segunda voz'], ['lh', 'Mano izquierda'], ['lh2', 'Izquierda, segunda voz']];
+const voiceFields = [
+  ['rh', 'Pentagrama superior · voz de práctica 1'], ['rh2', 'Pentagrama superior · voz de práctica 2'],
+  ['lh', 'Pentagrama inferior · voz de práctica 1'], ['lh2', 'Pentagrama inferior · voz de práctica 2'],
+];
 const figures = { whole: 'redonda', half: 'blanca', quarter: 'negra', eighth: 'corchea', '16th': 'semicorchea', '32nd': 'fusa' };
 function previewMidi(step, octave, alter) {
   if (octave == null || octave === '') return NaN;
@@ -1617,6 +1620,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           coverage.clear();
           for (const bar of verifiedBars) coverage.add(bar);
           showCoverage();
+          if (documentPane && !documentPane.hidden && pane.contains(form)) void showDocument();
         }
       });
     }
@@ -1878,7 +1882,6 @@ export function bindScoreImport({ sound, midi, installed }) {
         updateScore();
         showSaveStatus('saving', 'Guardando borrador…');
         await persistEdits(changes());
-        if (documentPane && !documentPane.hidden) void showDocument();
         showSaveStatus('saved', formRevision === revision ? 'Borrador guardado. No se ha añadido a la biblioteca.'
           : 'Borrador guardado. Hay cambios más recientes sin guardar.');
       } catch (error) {

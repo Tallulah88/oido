@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from threading import Thread
 import time
+from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
@@ -710,7 +711,8 @@ def test_choose_xml_part(page, data):
 def test_voice_transfer(page, data, reference_pdf=None):
     source = data / 'cambio-voz.musicxml'
     rest = '<note><rest/><duration>4</duration><voice>2</voice><type>quarter</type><staff>1</staff></note>'
-    source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}'
+    source.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                      f'</score-part></part-list><part id="P1"><measure number="1">{ATTR}'
                       f'{note("C4", 4, "quarter")}{note("D4", 4, "quarter")}'
                       f'<backup><duration>8</duration></backup>{rest}{note("F4", 4, "quarter", voice=2)}'
                       '</measure></part></score-partwise>', encoding='utf-8')
@@ -725,12 +727,22 @@ def test_voice_transfer(page, data, reference_pdf=None):
     page.get_by_role('button', name='Guardar pieza en el lote').click()
     row = page.locator('[data-import-jobs]').get_by_role('listitem').filter(has_text='Cambio de voz de prueba')
     page.get_by_role('button', name='Convertir lote').click()
-    row.get_by_role('button', name='Revisar').click()
+    review_button = row.get_by_role('button', name='Revisar')
+    job_id = review_button.get_attribute('data-job')
+    review_button.click()
     if reference_pdf:
         expect(page.locator('[data-review-image] img')).to_have_attribute('alt', 'Página 2 del PDF original')
     editor = page.locator('[data-correction]')
     editor.get_by_role('button', name='Mover a la otra voz').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    if not reference_pdf:
+        state = json.loads((data / 'imports' / 'gui' / 'jobs' / job_id / 'state.json').read_bytes())
+        response = page.request.get(urljoin(page.url, f'/api/score-import/jobs/{job_id}/engraving'),
+                                    params={'attempt': state['folder'], 'measure': 0})
+        assert response.ok, response.text()
+        rendered = response.json()
+        assert not rendered['hasProjectionEdits']
+        assert {'m1:n1', 'm1:n3'} <= {hit['id'] for hit in rendered['hitboxes']}
     page.get_by_role('button', name='Volver al lote').click()
     row.get_by_role('button', name='Revisar').click()
     page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
@@ -1535,8 +1547,23 @@ def test_document_chord_member(page, url, data):
         detail: { source: 'midi', note: 69 }
     }))''')
     assert sorted(editor.get_by_label('Nota', exact=True).evaluate_all('(items) => items.map(i => i.value)')) == ['A', 'G']
+    engraving_pixels = '''() => {
+        const img = document.querySelector('[data-review-document-image] img');
+        if (!img?.naturalWidth) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = 480;
+        canvas.height = 680;
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL();
+    }'''
+    page.wait_for_function(engraving_pixels)
+    original_pixels = page.evaluate(engraving_pixels)
     editor.get_by_role('button', name='Aplicar figura').click()
     expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
+    page.wait_for_function(f'''original => {{
+        const current = ({engraving_pixels})();
+        return current !== null && current !== original;
+    }}''', arg=original_pixels)
     after = positions()
     assert after['m1:n2'] < before['m1:n2']
     assert abs(after['m1:n1'] - before['m1:n1']) < .001
@@ -1585,6 +1612,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_confirm_partial_bar(page, data)
         test_mixed_chord(page, data, screenshots)
         test_document_chord_member(page, url, data)
+        test_voice_transfer(page, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)
         assert not errors, errors

@@ -118,8 +118,10 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
         raise ValueError('No se puede identificar la parte MusicXML del documento.')
     repairs = repairs or {}
     _, suppressed, changed = replay_source_edits(measures, repairs, edits or {}, bound_source, identity)
+    identities = {note: event_id(mi, ni) for mi, measure in enumerate(measures)
+                  for ni, note in enumerate(measure.findall('note'))}
     applied = 0
-    for group in projection_edits:
+    for group in sorted(projection_edits, key=lambda item: 'exchange' in item):
         group_target = group['target']
         match = re.fullmatch(r'm([1-9][0-9]*)', group_target.get('id', ''))
         if not match or {k: group_target.get(k) for k in identity} != identity:
@@ -127,7 +129,11 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
         mi = int(match[1]) - 1
         if mi >= len(measures):
             continue
-        nodes = {event_id(mi, ni): n for ni, n in enumerate(measures[mi].findall('note'))}
+        nodes = {identities[node]: node for node in measures[mi].findall('note')}
+        if 'exchange' in group:
+            if replay_voice_exchange(measures, mi, nodes, group['exchange'], suppressed):
+                applied += 2
+            continue
         changes, timing = {}, {}
         for edit in group['changes']:
             node, before = nodes.get(edit['id']), edit['before']
@@ -148,9 +154,9 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
     taken = {value for node in root.iter() for attr in ('id', xml_id) if (value := node.get(attr))}
     note_id_counts = Counter(node.get('id') or node.get(xml_id) for node in root.iter('note'))
     note_ids = {}
-    for mi, measure in enumerate(measures):
-        for ni, note in enumerate(measure.findall('note')):
-            identity_key = event_id(mi, ni)
+    for measure in measures:
+        for note in measure.findall('note'):
+            identity_key = identities[note]
             if note in suppressed:
                 # Removing the note must not also remove the original cursor advance.
                 forward = ET.Element('forward')
@@ -174,16 +180,56 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
     return root, note_ids, sorted(int(address) for address in repairs if int(address) not in changed), applied
 
 
+def entering_divisions(measures, index):
+    divisions = 1
+    for measure in measures[:index]:
+        for attrs in measure.findall('attributes'):
+            divisions = read_divisions(attrs, divisions)
+    return divisions
+
+
+def replay_voice_exchange(measures, index, nodes, exchange, suppressed):
+    """Exchange two written slots at the same time without moving any other musical event."""
+    measure = measures[index]
+    note, rest = nodes.get(exchange['note']), nodes.get(exchange['rest'])
+    before = exchange['pitch']
+    if (note is None or rest is None or note in suppressed or rest in suppressed or note is rest or
+            pitch_coordinates(note) != (before['step'], before['octave'], before['alter']) or
+            rest.find('rest') is None or rest.find('rest').attrib or len(rest.find('rest')) or
+            any(node.get('print-object') == 'no' for node in (note, rest))):
+        return False
+    if (note.findtext('voice') != exchange['from'] or rest.findtext('voice') != exchange['to'] or
+            exchange['from'] == exchange['to'] or
+            any(node.findtext('staff', '1') != str(exchange['staff']) for node in (note, rest))):
+        return False
+    plain_rest = {'rest', 'duration', 'voice', 'type', 'dot', 'staff'}
+    plain_note = {'pitch', 'duration', 'voice', 'type', 'dot', 'accidental', 'staff'}
+    if (any(child.tag not in plain_rest for child in rest) or any(child.tag not in plain_note for child in note) or
+            any(dot.attrib for node in (note, rest) for dot in node.findall('dot'))):
+        return False
+    children = list(measure)
+    slots = [children.index(node) for node in (note, rest)]
+    for slot in slots:
+        follower = next((child for child in children[slot + 1:] if child.tag in ('note', 'backup', 'forward')), None)
+        if follower is not None and follower.find('chord') is not None:
+            return False
+    events, _ = timeline(measure, entering_divisions(measures, index), strict=True)
+    expected = Fraction(exchange['at'], 48), Fraction(exchange['ticks'], 48)
+    if ([(at, length) for node, at, length in events if node in (note, rest)] != [expected, expected] or
+            decimal(note.findtext('duration')) != decimal(rest.findtext('duration'))):
+        return False
+    children[slots[0]], children[slots[1]] = rest, note
+    note.find('voice').text, rest.find('voice').text = exchange['to'], exchange['from']
+    measure[:] = children
+    return True
+
+
 def replay_local_timing(measures, index, nodes, timing):
     """Accept a rhythm repair only when all other attacks and the cursor stay in place."""
     measure = measures[index]
     if any(child.tag in ('harmony', 'figured-bass', 'sound', 'listening') for child in measure):
         return False
-    divisions = 1
-    for m in measures[:index]:
-        for attrs in m.findall('attributes'):
-            divisions = read_divisions(attrs, divisions)
-    initial_divisions = divisions
+    divisions = initial_divisions = entering_divisions(measures, index)
     music_started = False
     for child in measure:
         music_started |= child.tag in ('note', 'forward', 'backup')

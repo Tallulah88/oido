@@ -65,6 +65,26 @@ test('replays one chord pitch by written identity even when the change reorders 
   assert.deepEqual(translate('[G4 A4]h'), []);
 });
 
+test('binds a voice exchange only when a written rest and note swap at the same attack', () => {
+  const piece = { ...draft, rh: 'C4q D4q', rh2: 'rq F4q' };
+  const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [
+    { oido: 1, id: 'm1', practice_lanes: { rh: { staff: 1, voice: '1' }, rh2: { staff: 1, voice: '2' } },
+      figure_sources: { rh: [0, null], rh2: [1, null] },
+      notes: [
+        { id: 'm1:n1', step: 'C', octave: '4', staff: '1', voice: '1', attack_exact: [0, 1], duration_exact: [1, 1] },
+        { id: 'm1:n2', rest: true, staff: '1', voice: '2', attack_exact: [0, 1], duration_exact: [1, 1] },
+      ] },
+  ] };
+  const translate = (edits) => documentFigureEdits(piece, report, captureFigureEdits(piece, report, edits).operations);
+  const edits = { rh: 'rq D4q', rh2: 'C4q F4q' };
+  assert.deepEqual(translate(edits), [{ target: { sha256: 'source', part: 'P1', id: 'm1' },
+    exchange: { note: 'm1:n1', rest: 'm1:n2', staff: 1, from: '1', to: '2', at: 0, ticks: 48,
+      pitch: { step: 'C', octave: 4, alter: 0 } } }]);
+  assert.deepEqual(translate({ ...edits, rh2: 'D4q F4q' }), []);
+  report.measures[0].figure_sources.rh2[0] = null;
+  assert.deepEqual(translate(edits), []);
+});
+
 test('captures only the changed voice sequence, preserving unrelated checks and rejecting another source', () => {
   const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [1, 2, 3].map((oido) =>
     ({ oido, id: `m${oido}`, practice_lanes: { rh: { staff: 1, voice: 'A:1' }, lh: { staff: 2, voice: 'bass' } } })) };
