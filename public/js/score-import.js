@@ -416,7 +416,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <button type="submit" class="primary">Añadir a la biblioteca</button>
       </form>${canReuse && !job.compare ? `<details>
         <summary>Volver a interpretar el MusicXML</summary>
-        <p class="small muted">Crea otro borrador con el importador actual, sin volver a reconocer el PDF. Este borrador y sus correcciones no cambian. Guarda primero cualquier edición abierta que quieras conservar.</p>
+        <p class="small muted">Crea otro borrador sin volver a reconocer el PDF. Se trasladan las correcciones vinculadas al MusicXML si siguen siendo compatibles. Esta revisión conserva todos sus cambios.</p>
         <button type="button" data-review-reanalyze>Crear otra revisión</button>
       </details>` : ''}` : `${repair ? `<form data-review-repair>
         <button type="button" data-repair-toggle aria-expanded="false" aria-controls="import-repair-editor">Corregir compás ${escape(repair.label)}</button>

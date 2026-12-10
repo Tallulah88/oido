@@ -1062,6 +1062,24 @@ def run_valid_source_workflow(url, work, headed, screenshots=None):
         editor.get_by_role('button', name='Aplicar figura').click()
         expect(page.locator('[data-review-coverage]')).to_contain_text('1 de 4 compases')
         assert review()['verifiedBars'] == [0]
+        saved_job_id = job_id
+        before_copy = review()
+        page.get_by_text('Volver a interpretar el MusicXML', exact=True).click()
+        page.get_by_role('button', name='Crear otra revisión').click()
+        expect(page.locator('[data-import-message]')).to_contain_text('Nueva revisión en cola')
+        copy = row.filter(has_text='Nueva revisión')
+        copy_button = copy.get_by_role('button', name='Revisar')
+        job_id = copy_button.get_attribute('data-job', timeout=30_000)
+        assert job_id != saved_job_id
+        copy_button.click()
+        copied = review()
+        assert copied['draft']['rh'] == before_copy['draft']['rh']
+        assert copied['verifiedBars'] == [0]
+        assert copied['report']['musicxml_sha256'] == before_copy['report']['musicxml_sha256']
+        assert copied['report']['source_note_boxes'] == before_copy['report']['source_note_boxes']
+        assert copied['report']['reused_musicxml'] is True
+        job_id = saved_job_id
+        assert review()['draft']['rh'] == before_copy['draft']['rh']
 
         # Inject a labeled verifier result into a separate, untouched recognition attempt.
         page.get_by_role('button', name='Volver al lote').click()
