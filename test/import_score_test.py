@@ -445,9 +445,22 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual(candidate, {'note': 'm1:n4', 'previous': 'm1:n1', 'voice': '5', 'rest': 'm1:n2'})
         before = importer.ET.tostring(hidden)
         with self.assertRaisesRegex(ValueError, 'no coincide'):
-            document.apply_tied_transfers([hidden], {'0': {'target': {'id': 'm1'}, 'operation': {
+            document.apply_source_measure_edits([hidden], {'0': {'target': {'id': 'm1'}, 'operation': {
                 'kind': 'transfer-tied-note', 'version': 1, **candidate, 'previous': 'm1:n3'}}})
         self.assertEqual(importer.ET.tostring(hidden), before)
+
+    def test_overlapping_rest_removal_requires_a_longer_plain_rest_in_the_same_voice(self):
+        def candidates(second_duration, second_voice, marks=''):
+            bars = (f'<score-partwise><part id="P1"><measure>{ATTR}'
+                    '<note><rest/><duration>4</duration><voice>1</voice><staff>1</staff></note>'
+                    '<backup><duration>4</duration></backup>'
+                    f'<note><rest/><duration>{second_duration}</duration><voice>{second_voice}</voice><staff>1</staff>'
+                    f'{marks}</note></measure></part></score-partwise>')
+            return importer.document.overlapping_rest_candidates(importer.xml_root(bars.encode()).find('part/measure'), 1, 0)
+        self.assertEqual(candidates(2, 1), {'1': {'note': 'm1:n2', 'covering': 'm1:n1'}})
+        self.assertFalse(candidates(4, 1))
+        self.assertFalse(candidates(2, 2))
+        self.assertFalse(candidates(2, 1, '<notations><fermata/></notations>'))
 
     def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)

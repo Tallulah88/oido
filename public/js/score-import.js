@@ -964,7 +964,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         previous.disabled = next.disabled = pending.length === 0;
         defer.disabled = saving || !issue;
         focusIssue.hidden = !Number.isInteger(issue?.event);
-        focusIssue.textContent = issue?.transfer ? 'Ver nota y ligadura' : 'Ver esta figura';
+        focusIssue.textContent = issue?.sourceFix === 'transfer' ? 'Ver nota y ligadura'
+          : issue?.sourceFix === 'rest' ? 'Ver silencios superpuestos' : 'Ver esta figura';
         const related = relatedTo(issue);
         relatedIssue.hidden = related.length < 2;
         proposal.hidden = !issue?.proposal || !canPatchPitch || !!referencePdf;
@@ -1154,27 +1155,32 @@ export function bindScoreImport({ sound, midi, installed }) {
         const linked = locateSourceNote(index, event);
         if (repairEditor && index === repair.index && !note.grace) {
           const transfer = repair.tiedTransfers?.[event];
-          if (transfer && !unsavedRepair) {
-            const previous = report.measures[index].notes.find((item) => item.id === transfer.previous);
-            editor.innerHTML = `<p>La nota se solapa en su voz y coincide en altura con la figura anterior de la voz ${escape(transfer.voice)}.
+          const overlap = repair.overlappingRests?.[event];
+          if ((transfer || overlap) && !unsavedRepair) {
+            const other = report.measures[index].notes.find((item) => item.id === (transfer?.previous ?? overlap.covering));
+            editor.innerHTML = transfer ? `<p>La nota se solapa en su voz y coincide en altura con la figura anterior de la voz ${escape(transfer.voice)}.
               Comprueba en el original que las dos notas están ligadas: la segunda no debe volver a sonar.
               ${transfer.rest ? 'Se sustituirá el silencio invisible que ocupa ese intervalo.' : ''}</p>
-              <button type="button" data-confirm-transfer>Confirmar traslado y ligadura</button>
-              ${previous && original ? '<button type="button" data-show-transfer-start>Localizar primera nota</button>' : ''}
-              <button type="button" data-edit-transfer-pitch>Corregir altura en su lugar</button>`;
-            const submit = editor.querySelector('[data-confirm-transfer]');
+              <button type="button" data-confirm-source-fix>Confirmar traslado y ligadura</button>
+              ${other && original ? '<button type="button" data-show-source-anchor>Localizar primera nota</button>' : ''}
+              <button type="button" data-edit-transfer-pitch>Corregir altura en su lugar</button>`
+              : `<p>El silencio más corto empieza junto a otro de la misma voz y queda dentro de él.
+              Quita el silencio corto solo si en el original aparece el largo.</p>
+              <button type="button" data-confirm-source-fix>Quitar el silencio superpuesto</button>`;
+            const submit = editor.querySelector('[data-confirm-source-fix]');
             submit.onclick = act(async () => {
               if (submit.disabled || pendingNote) return;
               submit.disabled = true;
               try {
                 await repairSave;
                 if (unsavedRepair) throw new Error('Aplica o descarta primero el borrador en curso.');
-                await recheckSource('save-repair', { index, transfer: event, confirmed: true });
+                await recheckSource('save-repair', { index, [transfer ? 'transfer' : 'removeRest']: event, confirmed: true });
               } finally { submit.disabled = false; }
             });
-            const start = editor.querySelector('[data-show-transfer-start]');
-            if (start) start.onclick = () => locateSourceNote(index, previous.index);
-            editor.querySelector('[data-edit-transfer-pitch]').onclick = () => editNote(index, event, linked);
+            const start = editor.querySelector('[data-show-source-anchor]');
+            if (start) start.onclick = () => locateSourceNote(index, other.index);
+            const pitch = editor.querySelector('[data-edit-transfer-pitch]');
+            if (pitch) pitch.onclick = () => editNote(index, event, linked);
             selectMark(event);
             return;
           }

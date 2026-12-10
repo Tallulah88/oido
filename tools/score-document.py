@@ -95,10 +95,15 @@ def validate_measure_edits(measures, records, current_source):
             raise ValueError('La corrección de compás pertenece a otro MusicXML, parte o compás. No se aplicó.') from None
 
 
-def tied_transfer_candidates(measure, divisions, bar):
+SOURCE_REPAIR_KINDS = {'transfer-tied-note', 'remove-overlapping-rest', 'source-measure-edits'}
+
+
+def tied_transfer_candidates(measure, divisions, bar, suppressed=()):
     notes, _ = review_notes(measure, divisions)
     tracks, single = defaultdict(list), set()
     for i, (node, at, duration) in enumerate(notes):
+        if node in suppressed:
+            continue
         voice = node.findtext('voice', '1')
         track = (node.findtext('staff', '1'), voice)
         tracks[track].append((i, at, at + duration))
@@ -140,31 +145,67 @@ def tied_transfer_candidates(measure, divisions, bar):
     return candidates
 
 
-def apply_tied_transfers(measures, repairs):
-    """Apply confirmed same-measure continuations without moving XML nodes or renumbering notes."""
+def overlapping_rest_candidates(measure, divisions, bar, suppressed=()):
+    notes, _ = review_notes(measure, divisions)
+    rests = defaultdict(list)
+    for i, (node, at, duration) in enumerate(notes):
+        rest = node.find('rest')
+        if (node not in suppressed and at >= 0 and duration > 0 and rest is not None and not rest.attrib and
+                node.get('print-object') != 'no' and node.find('notations') is None and
+                node.find('time-modification') is None and node.find('chord') is None):
+            rests[node.findtext('staff', '1'), node.findtext('voice', '1'), at].append((i, duration))
+    candidates = {}
+    for same_onset in rests.values():
+        if len(same_onset) != 2:
+            continue
+        (short, a), (long, b) = sorted(same_onset, key=lambda item: item[1])
+        if a < b:
+            candidates[str(short)] = {'note': event_id(bar, short), 'covering': event_id(bar, long)}
+    return candidates
+
+
+def apply_source_measure_edits(measures, repairs):
+    """Apply confirmed operations without moving XML nodes or renumbering notes."""
     if not repairs:
         return set(), set()
     divisions, suppressed, changed = 1, set(), set()
     for bar, measure in enumerate(measures):
         record = repairs.get(str(bar), {})
         op = record.get('operation', {})
-        if op.get('kind') == 'transfer-tied-note':
-            candidates = tied_transfer_candidates(measure, divisions, bar)
-            selected = [c for c in candidates.values() if op == {'kind': 'transfer-tied-note', 'version': 1, **c}]
-            if len(selected) != 1 or not record.get('target'):
-                raise ValueError('El traslado ligado no coincide con las figuras de esta lectura.')
-            candidate = selected[0]
+        if record:
+            operations = op.get('steps') if op.get('kind') == 'source-measure-edits' else [op]
+            if (not record.get('target') or op.get('version') != 1 or not isinstance(operations, list) or
+                    not 1 <= len(operations) <= 32):
+                raise ValueError('La corrección puntual no coincide con esta lectura.')
             nodes = {event_id(bar, i): node for i, node in enumerate(measure.findall('note'))}
-            note, previous = nodes[candidate['note']], nodes[candidate['previous']]
-            voice = note.find('voice')
-            if voice is None:
-                voice = ET.SubElement(note, 'voice')
-            voice.text = candidate['voice']
-            for node, kind in ((note, 'stop'), (previous, 'start')):
-                node.insert(list(node).index(node.find('duration')) + 1, ET.Element('tie', type=kind))
-            if candidate['rest']:
-                suppressed.add(nodes[candidate['rest']])
+            for step in operations:
+                kind = step.get('kind') if isinstance(step, dict) else None
+                if kind == 'transfer-tied-note':
+                    candidates = tied_transfer_candidates(measure, divisions, bar, suppressed)
+                elif kind == 'remove-overlapping-rest':
+                    candidates = overlapping_rest_candidates(measure, divisions, bar, suppressed)
+                else:
+                    raise ValueError('Operación puntual de compás no válida.')
+                selected = [c for c in candidates.values() if step == {'kind': kind, 'version': 1, **c}]
+                if len(selected) != 1:
+                    raise ValueError('La corrección puntual no coincide con las figuras de esta lectura.')
+                candidate = selected[0]
+                note = nodes[candidate['note']]
+                if kind == 'remove-overlapping-rest':
+                    suppressed.add(note)
+                    continue
+                previous = nodes[candidate['previous']]
+                voice = note.find('voice')
+                if voice is None:
+                    voice = ET.SubElement(note, 'voice')
+                voice.text = candidate['voice']
+                for anchor, tie in ((note, 'stop'), (previous, 'start')):
+                    anchor.insert(list(anchor).index(anchor.find('duration')) + 1, ET.Element('tie', type=tie))
+                if candidate['rest']:
+                    suppressed.add(nodes[candidate['rest']])
             changed.add(bar)
+            if len(changed) == len(repairs):
+                break
         for attrs in measure.findall('attributes'):
             divisions = read_divisions(attrs, divisions)
     return suppressed, changed

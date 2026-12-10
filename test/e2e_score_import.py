@@ -499,7 +499,11 @@ def test_tied_transfer(page):
     start = '<notations><slur type="start" number="3"/></notations>'
     stop = '<notations><slur type="stop" number="3"/></notations>'
     hidden = '<note print-object="no"><rest/><duration>4</duration><voice>5</voice><staff>2</staff></note>'
-    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("G4", 8, "half")}{BACK}'
+    upper = ('<note><rest/><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>'
+             '<backup><duration>4</duration></backup>'
+             '<note><rest/><duration>2</duration><voice>1</voice><type>eighth</type><staff>1</staff></note>'
+             f'<forward><duration>2</duration></forward>{note("G4", 4, "quarter")}')
+    xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{upper}{BACK}'
            f'{note("E4", 4, "quarter", 2, 5, start)}{hidden}{BACK}{note("C3", 8, "half", 2, 6)}'
            f'<backup><duration>4</duration></backup>{note("E4", 4, "quarter", 2, 6, stop)}'
            '</measure></part></score-partwise>')
@@ -514,23 +518,29 @@ def test_tied_transfer(page):
     error = row.get_by_role('button', name='Ver error')
     job_id = error.get_attribute('data-job')
     error.click()
+    page.get_by_role('button', name='Siguiente incidencia').click()
     page.get_by_role('button', name='Ver nota y ligadura').click()
-    expect(page.locator('.import-fragment [data-fragment-note="4"]').first).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('.import-fragment [data-fragment-note="6"]').first).to_have_attribute('aria-pressed', 'true')
     expect(page.get_by_text('Se sustituirá el silencio invisible', exact=False)).to_be_visible()
     page.get_by_role('button', name='Confirmar traslado y ligadura').click()
+    page.get_by_role('button', name='Ver silencios superpuestos').click(timeout=15000)
+    expect(page.locator('.import-fragment [data-fragment-note="1"]').first).to_have_attribute('aria-pressed', 'true')
+    page.get_by_role('button', name='Quitar el silencio superpuesto').click()
     expect(page.locator('[data-review-score] svg')).to_be_visible(timeout=15000)
     page.get_by_role('button', name='Deshacer cambio de compás').click()
     expect(page.locator('[data-review-partial]')).to_be_visible()
+    expect(page.get_by_role('button', name='Ver silencios superpuestos')).to_be_visible()
     page.get_by_role('button', name='Rehacer cambio de compás').click()
     expect(page.locator('[data-review-score] svg')).to_be_visible()
     review = page.request.get(page.url.rstrip('/') + f'/api/score-import/jobs/{job_id}/review').json()
     assert {review['draft']['lh'], review['draft']['lh2']} == {'C3h', 'E4q~ E4q'}
+    assert review['draft']['rh'] == 'rq G4q'
     assert len(review['draft']['slurs']) == 1
     assert review['report']['reused_musicxml'] is True
     notes = review['report']['measures'][0]['notes']
-    assert notes[2]['superseded'] and notes[4]['id'] == 'm1:n5' and notes[4]['voice'] == '5'
-    assert notes[4]['tie_previous']['id'] == 'm1:n2'
-    print('Tied transfer: one note moved, its explicit continuation and existing slur survived undo and redo')
+    assert notes[1]['superseded'] and notes[4]['superseded'] and notes[6]['id'] == 'm1:n7' and notes[6]['voice'] == '5'
+    assert notes[6]['tie_previous']['id'] == 'm1:n4'
+    print('Combined score corrections: explicit continuation, existing slur and written rest survived undo and redo')
 
 
 def test_contrast_retry(page, url, pdf):

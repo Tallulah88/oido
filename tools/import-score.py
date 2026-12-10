@@ -569,13 +569,13 @@ def convert(root, args, report):
     identity = {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')}
     try:
         edited_notes = document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None), identity)
-        transfers = {address: record for address, record in repairs.items()
-                     if record.get('operation', {}).get('kind') == 'transfer-tied-note'}
-        document.validate_measure_edits(measures, transfers, identity)
-        suppressed_rests, transferred_bars = document.apply_tied_transfers(measures, transfers)
+        source_repairs = {address: record for address, record in repairs.items()
+                          if record.get('operation', {}).get('kind') in document.SOURCE_REPAIR_KINDS}
+        document.validate_measure_edits(measures, source_repairs, identity)
+        suppressed_rests, source_repaired_bars = document.apply_source_measure_edits(measures, source_repairs)
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
-    for bar in transferred_bars:
+    for bar in source_repaired_bars:
         repairs.pop(str(bar))
     tie_links = document.tie_links(measures)
     bridges = {}
@@ -645,8 +645,8 @@ def convert(root, args, report):
                 item['musicxml'] = ET.tostring(element, encoding='unicode').strip()
             report['warnings'].append(item)
 
-        if i in transferred_bars:
-            warn('Nota trasladada a la voz contigua y ligada tras el cotejo. El MusicXML original se conserva.')
+        if i in source_repaired_bars:
+            warn('Se aplicó una corrección puntual tras el cotejo. El MusicXML original se conserva.')
         try:
             initial_divisions = divisions
             last_key, last_meter = key, meter
@@ -1028,8 +1028,10 @@ def convert(root, args, report):
                                         **({'partialVoices': True} if partial_repair else {}),
                                         **({'overlap': True} if overlapping else {})}
                     if overlapping and identity['sha256']:
-                        if transfers := document.tied_transfer_candidates(measure, initial_divisions, i):
+                        if transfers := document.tied_transfer_candidates(measure, initial_divisions, i, suppressed_rests):
                             report['repair']['tiedTransfers'] = transfers
+                        if rests := document.overlapping_rest_candidates(measure, initial_divisions, i, suppressed_rests):
+                            report['repair']['overlappingRests'] = rests
                     raise ImportError(reason)
                 if (repair['part'], repair['label'], repair['beats']) != (part_id, label, float(length)):
                     raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')
