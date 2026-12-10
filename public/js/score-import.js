@@ -820,7 +820,6 @@ export function bindScoreImport({ sound, midi, installed }) {
         else img.addEventListener('load', zoomRegion, { once: true });
       }
       locateMeasure = (index) => {
-        index = sourceIndex(index);
         showMarkControls(index);
         const mark = marks.get(index);
         if (mark) {
@@ -847,7 +846,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         showRegionOnPage({ page, system: regions[0].system, box: [left, top, right - left, bottom - top] }, 'measure');
       };
       locateSourceNote = (index, event, selected = event != null) => {
-        if (!selected && marks.has(sourceIndex(index))) { locateMeasure(index); return true; }
+        if (!selected && marks.has(index)) { locateMeasure(index); return true; }
         const measure = report.measures?.[index];
         const region = Number.isInteger(event) ? sourceBoxes[index]?.[event] : undefined;
         if (referencePdf || !region || measure?.page !== region.page || !pages.includes(region.page)) {
@@ -896,7 +895,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             else marks.delete(index);
             if (selectedIndex() === index) {
               if (!point) update();
-              locateMeasure(Number(measureChoice.value));
+              locateMeasure(index);
               (point && canEdit(index) ? editMark : markButton).focus();
             }
           } finally {
@@ -954,7 +953,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         };
         clearMark.onclick = () => saveMark(null);
         editMark.onclick = () => {
-          locateMeasure(Number(measureChoice.value));
+          locateMeasure(selectedIndex());
           const toggle = q('[data-repair-toggle]');
           if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
           const voice = q('[data-correction] [data-voice-choice]');
@@ -1838,7 +1837,15 @@ export function bindScoreImport({ sound, midi, installed }) {
         const blob = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
         const img = document.createElement('img');
         img.alt = `Página ${result.page} del MusicXML guardado`;
-        img.addEventListener('load', () => URL.revokeObjectURL(blob), { once: true });
+        const boxes = result.hitboxes.map(({ box }) => box);
+        img.addEventListener('load', () => {
+          URL.revokeObjectURL(blob);
+          if (!isCurrent() || !boxes.length) return;
+          const top = Math.min(...boxes.map(([, y]) => y));
+          const bottom = Math.max(...boxes.map(([, y, , h]) => y + h));
+          const height = img.getBoundingClientRect().height;
+          documentImage.scrollTop = Math.min(top * height, (top + bottom) * height / 2 - documentImage.clientHeight / 2);
+        }, { once: true });
         img.addEventListener('error', () => {
           URL.revokeObjectURL(blob);
           if (isCurrent()) documentStatus.textContent = 'No se pudo mostrar el grabado. Usa la otra vista para continuar.';
@@ -1956,12 +1963,11 @@ export function bindScoreImport({ sound, midi, installed }) {
       stopAudio();
       current = Number(bar.value);
       syncIssueNavigation(current);
-      locateSourceNote(current);
       showBar();
       editor.reset();
       message('');
       updateScore();
-      locateMeasure(current);
+      locateMeasure(activeDocumentMeasure().index);
       showCoverage();
     });
     nextBar.onclick = () => { bar.value = current + 1; bar.onchange(); };
@@ -1989,7 +1995,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       if (pane.contains(form)) message(text);
     }
     form.oninput = (event) => {
-      if (event.target.matches('[data-voice]')) locateSourceNote(current);
+      if (event.target.matches('[data-voice]')) locateSourceNote(activeDocumentMeasure().index);
       if (event.target !== form.elements.approved) {
         form.elements.approved.checked = false;
         formRevision++;
@@ -2057,14 +2063,13 @@ export function bindScoreImport({ sound, midi, installed }) {
       editableFragment = null;
       message('Figuras en curso recuperadas. La partitura muestra la última versión válida hasta que termines de corregirlas.');
     } else updateScore();
-    locateMeasure(current);
+    locateMeasure(activeDocumentMeasure().index);
     showCoverage();
     setupIssueNavigation(({ index, event }) => {
       readBar();
       stopAudio();
       current = positionOf(index);
       bar.value = current;
-      locateSourceNote(current);
       showBar();
       editor.reset();
       message('');

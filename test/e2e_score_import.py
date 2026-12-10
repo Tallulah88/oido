@@ -1597,6 +1597,30 @@ def test_document_chord_member(page, url, data):
     print('Document chord: selected C4 by source identity and changed only that note using MIDI')
 
 
+def test_document_scrolls_to_selected_measure(page, data):
+    source = data / 'compases-documentales.musicxml'
+    bars = ''.join(f'<measure number="{i}">{ATTR if i == 1 else ""}{note("C4", 8, "half")}'
+                   f'{BACK}{note("E3", 8, "half", staff=2)}</measure>' for i in range(1, 49))
+    source.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                      f'</score-part></part-list><part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    open_synthetic_review(page, source, 'Navegación del documento')
+    page.locator('[data-review-document-image]').evaluate("(panel) => panel.style.maxHeight = '160px'")
+    page.get_by_role('button', name='Ver documento musical').click()
+    page.locator('[data-review-bar]').evaluate("(bar) => { bar.value = '19'; bar.dispatchEvent(new Event('change')); }")
+    page.wait_for_function('''() => {
+      const panel = document.querySelector('[data-review-document-image]');
+      const hits = [...panel.querySelectorAll('[data-figure-id^="m20:"]')];
+      const bounds = panel.getBoundingClientRect();
+      return panel.scrollTop > 0 && hits.length === 2 && hits.every(hit => {
+        const box = hit.getBoundingClientRect();
+        return box.height > 0 && box.top >= bounds.top && box.bottom <= bounds.bottom;
+      });
+    }''')
+    page.get_by_role('button', name='Ver partitura de práctica').click()
+    expect(page.locator('[data-review-bar]')).to_have_value('19')
+
+
 def test_cross_staff_tie(page, data, screenshots):
     source = data / 'ligadura-entre-pentagramas.musicxml'
     start_note = note('C4', 8, 'half', voice='melody:main', other='<tie type="start"/>')
@@ -1816,6 +1840,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_confirm_partial_bar(page, data)
         test_mixed_chord(page, data, screenshots)
         test_document_chord_member(page, url, data)
+        test_document_scrolls_to_selected_measure(page, data)
         test_voice_transfer(page, data)
         test_unlink_interrupted_tie(page, url, data)
         test_locate_delayed_tie(page, url, data)
