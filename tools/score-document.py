@@ -108,7 +108,7 @@ def replay_source_edits(measures, repairs, edits, bound_source, identity):
     return edited_notes, suppressed, changed
 
 
-def materialize_document(root, identity, *, repairs=None, edits=None, bound_source=None):
+def materialize_document(root, identity, *, repairs=None, edits=None, bound_source=None, projection_pitches=()):
     """Build the renderer input and an explicit link from its notes to source identities."""
     if not identity.get('sha256'):
         raise ValueError('No se puede identificar la exportación MusicXML.')
@@ -118,6 +118,27 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
         raise ValueError('No se puede identificar la parte MusicXML del documento.')
     repairs = repairs or {}
     _, suppressed, changed = replay_source_edits(measures, repairs, edits or {}, bound_source, identity)
+    applied = 0
+    for group in projection_pitches:
+        group_target = group['target']
+        match = re.fullmatch(r'm([1-9][0-9]*)', group_target.get('id', ''))
+        if not match or {k: group_target.get(k) for k in identity} != identity:
+            continue
+        mi = int(match[1]) - 1
+        if mi >= len(measures):
+            continue
+        nodes = {event_id(mi, ni): n for ni, n in enumerate(measures[mi].findall('note'))}
+        changes = {}
+        for edit in group['changes']:
+            node, before = nodes.get(edit['id']), edit['before']
+            if (node is None or node in suppressed or
+                    pitch_coordinates(node) != (before['step'], before['octave'], before['alter']) or
+                    node.find('tie') is not None or node.find('notations/tied') is not None):
+                break
+            changes[edit['id']] = edit['after']
+        if changes and len(changes) == len(group['changes']):
+            apply_pitch_edits(measures, changes, identity, identity)
+            applied += 1
     xml_id = '{http://www.w3.org/XML/1998/namespace}id'
     taken = {value for node in root.iter() for attr in ('id', xml_id) if (value := node.get(attr))}
     note_id_counts = Counter(node.get('id') or node.get(xml_id) for node in root.iter('note'))
@@ -145,7 +166,7 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
                 taken.add(identifier)
                 note.set('id', identifier)
             note_ids[identity_key] = identifier
-    return root, note_ids, sorted(int(address) for address in repairs if int(address) not in changed)
+    return root, note_ids, sorted(int(address) for address in repairs if int(address) not in changed), applied
 
 
 def tied_transfer_candidates(measure, divisions, bar, suppressed=()):

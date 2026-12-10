@@ -485,14 +485,18 @@ class ImportScoreTests(unittest.TestCase):
             f'{note("E4", 8, "half")}</measure></part></score-partwise>').encode())
         identity = {'sha256': 'fixture', 'part': 'P1'}
         before = importer.ET.tostring(source)
-        corrected, ids, deferred = document.materialize_document(source, identity, bound_source=identity,
+        corrected, ids, deferred, applied = document.materialize_document(source, identity, bound_source=identity,
             edits={'m1:n3': {'step': 'B', 'alter': 0, 'octave': 3}},
             repairs={'0': {'target': {**identity, 'id': 'm1'}, 'operation': {
                 'kind': 'remove-overlapping-rest', 'version': 1, 'note': 'm1:n2', 'covering': 'm1:n1'}},
-                '1': {'operation': {'kind': 'replace-measure'}}})
+                '1': {'operation': {'kind': 'replace-measure'}}},
+            projection_pitches=({'target': {**identity, 'id': 'm1'}, 'changes': [
+                {'id': 'm1:n4', 'before': {'step': 'D', 'octave': 4, 'alter': 0},
+                 'after': {'step': 'E', 'octave': 4, 'alter': 0}}]},))
         self.assertEqual(importer.ET.tostring(source), before)
         self.assertEqual(ids, {'m1:n1': 'kept', 'm1:n3': 'oido-m1-n3', 'm1:n4': 'oido-m1-n4', 'm2:n1': 'oido-m2-n1'})
         self.assertEqual(deferred, [1])
+        self.assertEqual(applied, 1)
         bar = corrected.find('part/measure')
         self.assertEqual([node.tag for node in bar], ['attributes', 'note', 'backup', 'forward', 'direction', 'note', 'note'])
         self.assertEqual(bar.findtext('forward/duration'), '2')
@@ -500,7 +504,7 @@ class ImportScoreTests(unittest.TestCase):
         notes, _ = document.review_notes(bar)
         self.assertEqual([(node.findtext('pitch/step'), node.findtext('staff'), node.findtext('beam'), at, duration)
                           for node, at, duration in notes[1:]],
-                         [('B', '1', 'begin', Fraction(1, 2), Fraction(1, 2)), ('D', '2', 'end', 1, Fraction(1, 2))])
+                         [('B', '1', 'begin', Fraction(1, 2), Fraction(1, 2)), ('E', '2', 'end', 1, Fraction(1, 2))])
         self.assertIsNotNone(corrected.find('part/measure/print[@new-page="yes"]'))
 
     def test_document_worker_replays_saved_pitch_without_writing_or_accepting_a_changed_export(self):

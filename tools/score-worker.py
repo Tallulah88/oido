@@ -45,14 +45,17 @@ def run(action, directory, value):
         if identity['sha256'] != report.get('musicxml_sha256'):
             raise ValueError('La exportación MusicXML no coincide con la revisión guardada.')
         options = state['options']
-        corrected, ids, deferred = importer.document.materialize_document(importer.read_score(export), identity,
-            repairs=options.get('repairs'), edits=options.get('note_edits'), bound_source=options.get('note_edit_source'))
+        corrected, ids, deferred, applied_pitches = importer.document.materialize_document(importer.read_score(export),
+            identity, repairs=options.get('repairs'), edits=options.get('note_edits'),
+            bound_source=options.get('note_edit_source'), projection_pitches=state.get('projectionPitches', ()))
         xml = importer.ET.tostring(corrected, encoding='unicode')
         scope = {'source': identity,
                  'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
-                 'hasProjectionEdits': bool(state.get('figureEdits') or state.get('pendingFigures') or state.get('pendingRepair')
+                 'hasProjectionEdits': bool(len(state.get('figureEdits') or ()) > applied_pitches
+                                            or state.get('pendingFigures') or state.get('pendingRepair')
                                             or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
-                                            or set(state.get('edits') or {}) - {'title', 'composer', 'level'})}
+                                            or state.get('hasUnmaterializedOverrides',
+                                                         bool(set(state.get('edits') or {}) - {'title', 'composer', 'arranger', 'level'})))}
         if action == 'engrave-document':
             return {**scope, **engrave_document(xml, ids, int(value))}
         return {**scope, 'xml': xml, 'noteIds': ids}

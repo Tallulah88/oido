@@ -1139,6 +1139,18 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         expect(first_note).to_be_visible()
         first_note.click()
         expect(page.locator('.import-region-highlight')).to_be_visible()
+        state_file = work / 'data' / 'imports' / 'gui' / 'jobs' / job_id / 'state.json'
+        engraving_url = url + f'/api/score-import/jobs/{job_id}/engraving'
+        engraving_args = {'attempt': json.loads(state_file.read_bytes())['folder'], 'measure': 0}
+
+        def first_note_height():
+            response = page.request.get(engraving_url, params=engraving_args)
+            assert response.ok, response.text()
+            result = response.json()
+            assert not result['hasProjectionEdits'], result.keys()
+            return next(hit['box'][1] for hit in result['hitboxes'] if hit['id'] == 'm1:n1')
+
+        original_height = first_note_height()
         page.get_by_role('button', name='Así se practica').click()
         expect(page.locator('[data-review-score] svg')).to_be_visible()
         figure = page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="0"] .score-figure-hit').first
@@ -1150,6 +1162,7 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         editor.get_by_role('button', name='Aplicar figura').click()
         expect(page.locator('[data-import-message]')).to_contain_text('Borrador guardado automáticamente')
         assert review()['changedSourceBars']['rh'] == [0]
+        assert first_note_height() < original_height
         page.get_by_role('button', name='Volver al lote').click()
         row.get_by_role('button', name='Revisar').click()
         figure.click()
