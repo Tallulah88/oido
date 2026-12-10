@@ -528,6 +528,49 @@ def direction_tempo(direction, warn):
     return bpm if bpm is not None else written
 
 
+OCR_TEMPO_WORDS = {'grave', 'largo', 'larghetto', 'lento', 'adagio', 'adagietto', 'andante', 'andantino',
+                   'moderato', 'allegretto', 'allegro', 'vivace', 'vivo', 'presto', 'prestissimo'}
+
+
+def ocr_header_tempo(lines, width, height):
+    """Read a scanned header without guessing the beat unit: OCR cannot read the note glyph reliably.
+
+    A rate counts only after '=' or a dash, or after the glyph OCR usually returns as «J»."""
+    rates, word = {}, None
+    for line in lines:
+        texts = [str(w.get('text', '')) for w in line.get('words', [])]
+        for k, text in enumerate(texts):
+            match = re.fullmatch(r'([=\-–—]?)(\d{2,3})', text)
+            if not match:
+                continue
+            previous = texts[k - 1] if k else ''
+            glyph = re.fullmatch(r'[Jj]\.?', previous) is not None
+            if not (match[1] or glyph or (previous and previous[0] in '=-–—' and len(previous) <= 2)):
+                continue
+            rate = int(match[2])
+            if not 20 <= rate <= 260:
+                continue
+            boxes = [line['words'][j]['box'] for j in range(max(0, k - 1), k + 1)]
+            left = min(b[0] for b in boxes)
+            top = min(b[1] for b in boxes)
+            right = max(b[0] + b[2] for b in boxes)
+            bottom = max(b[1] + b[3] for b in boxes)
+            rates.setdefault(rate, ([left / width, top / height, (right - left) / width, (bottom - top) / height],
+                                    glyph and previous.endswith('.')))
+        first = re.sub(r'[^\w\s]', '', ' '.join(texts)).strip()
+        if word is None and first and first.split()[0].casefold() in OCR_TEMPO_WORDS and len(first) <= 48:
+            word = first
+    result = {'status': 'missing'}
+    if len(rates) > 1:
+        result = {'status': 'ambiguous'}
+    elif rates:
+        (rate, (box, dotted)), = rates.items()
+        result = {'status': 'ocr', 'rate': rate, 'box': box, 'dotted_hint': dotted}
+    if word:
+        result['word'] = word
+    return result
+
+
 def header_tempo(text):
     """Return a candidate only for an explicit, unique unit/rate in the PDF header."""
     units = {'♩': (F(1), 'negra'), 'negra': (F(1), 'negra'), 'quarter note': (F(1), 'negra'),

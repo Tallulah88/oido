@@ -62,6 +62,25 @@ class ImportScoreTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(importer.header_tempo(text)['status'], expected)
 
+    def test_scanned_header_tempo_needs_a_metronome_shape_and_never_guesses_the_unit(self):
+        def line(*texts):
+            return {'words': [{'text': t, 'box': [100 * i, 50, 80, 30]} for i, t in enumerate(texts)]}
+
+        for words, rate, dotted in [(('J', '96'), 96, False), (('J.', '80'), 80, True), (('=', '108'), 108, False),
+                                    (('-60',), 60, False), (('-e', '108'), 108, False)]:
+            with self.subTest(words=words):
+                result = importer.ocr_header_tempo([line('Synthetic', 'Study'), line(*words)], 2000, 2800)
+                self.assertEqual((result['status'], result['rate'], result['dotted_hint']), ('ocr', rate, dotted))
+                self.assertNotIn('bpm', result)
+                self.assertTrue(all(0 <= v <= 1 for v in result['box']))
+        for lines in ([line('L.', '75')], [line('49')], [line('BWV', '846')], [line('(1685', '-'), line('1750)')]):
+            with self.subTest(lines=lines):
+                self.assertEqual(importer.ocr_header_tempo(lines, 2000, 2800)['status'], 'missing')
+        self.assertEqual(importer.ocr_header_tempo([line('=', '96'), line('J', '120')], 2000, 2800)['status'], 'ambiguous')
+        result = importer.ocr_header_tempo([line('Andante', 'tres', 'expressif'), line('Allegro')], 2000, 2800)
+        self.assertEqual((result['status'], result['word']), ('missing', 'Andante tres expressif'))
+        self.assertNotIn('word', importer.ocr_header_tempo([line('Ped.', 'simile')], 2000, 2800))
+
     def test_copisteria_trace_does_not_annotate_or_guess_exported_notes(self):
         import hashlib
         from PIL import Image

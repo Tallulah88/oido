@@ -1708,6 +1708,63 @@ def test_locate_delayed_tie(page, url, data):
     expect(page.get_by_role('button', name='Quitar ligadura tras cotejar')).to_have_count(0)
 
 
+def scanned_header_fixture(data):
+    import pymupdf
+    from omr_raster_probe import page_image
+    from omr_reference_probe import render
+
+    direction = ('<direction placement="above"><direction-type><words>Moderato</words></direction-type>'
+                 '<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>108</per-minute>'
+                 '</metronome></direction-type></direction>')
+    bars = ''.join(f'<measure number="{k + 1}">' + (ATTR + direction if not k else '') + note('C4', 8, 'half')
+                   + '</measure>' for k in range(8))
+    data.mkdir(parents=True, exist_ok=True)
+    source = data / 'cabecera-escaneada.musicxml'
+    source.write_text('<score-partwise version="4.0"><work><work-title>Synthetic Study</work-title></work>'
+                      '<part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
+                      f'<part id="P1">{bars}</part></score-partwise>', encoding='utf-8')
+    vector = data / 'cabecera-vectorial.pdf'
+    render(source, vector)
+    image = page_image(vector, 200)
+    png, scanned = data / 'cabecera.png', data / 'cabecera-escaneada.pdf'
+    image.save(png)
+    with pymupdf.open() as pdf:
+        sheet = pdf.new_page(width=image.width * 72 / 200, height=image.height * 72 / 200)
+        sheet.insert_image(sheet.rect, filename=str(png))
+        pdf.save(scanned)
+    # The tempo must come from the image, not from the MusicXML used to build the review.
+    plain = data / 'sin-tempo.musicxml'
+    plain.write_text(source.read_text(encoding='utf-8').replace(direction, ''), encoding='utf-8')
+    return plain, scanned
+
+
+def test_scanned_header_tempo(page, fixture):
+    plain, scanned = fixture
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files([plain, scanned])
+    page.locator('[data-import-source]').select_option(label=plain.name)
+    page.get_by_label('Título', exact=True).fill('Control de cabecera escaneada')
+    if not page.locator('[data-import-reference-source]').is_visible():
+        page.get_by_text('Adjuntar PDF original para cotejar el MusicXML', exact=True).click()
+    page.locator('[data-import-reference-source]').select_option(label=scanned.name)
+    page.locator('[data-import-reference-pages]').fill('1')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    page.get_by_role('button', name='Convertir lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de cabecera escaneada')
+    row.get_by_role('button', name='Revisar').click()
+    page.get_by_role('button', name='Buscar tempo inicial').click()
+    status = page.locator('[data-review-tempo-status]')
+    expect(status).to_contain_text('se lee «= 108», pero no la figura', timeout=30_000)
+    expect(page.get_by_role('button', name='Usar 108 BPM tras cotejar')).to_be_hidden()
+    units = page.get_by_role('group', name='Figura del metrónomo')
+    expect(units.get_by_role('button')).to_have_count(4)
+    units.get_by_role('button', name='Negra = 108 → 108 BPM').click()
+    expect(page.get_by_label('Tempo (BPM)', exact=True)).to_have_value('108')
+    page.get_by_role('button', name='Usar «Moderato» como indicación tras cotejar').click()
+    expect(page.get_by_label('Indicación de tempo inicial', exact=True)).to_have_value('Moderato')
+    print('Scanned header: OCR located «= 108», the student chose the note value, and Moderato was prepared')
+
+
 def test_unpitched_rhythm_policy(page, url, data):
     upper = note('C4', 4, 'quarter', other='<notehead>slash</notehead>') + note('D4', 4, 'quarter')
     xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
@@ -1744,6 +1801,7 @@ def test_unpitched_rhythm_policy(page, url, data):
 
 
 def run_rhythm_workflow(url, data, headed, screenshots=None):
+    scanned_header = scanned_header_fixture(data.parent / 'fixtures-scanned')
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
         page = browser.new_page(viewport={'width': 400, 'height': 850}, permissions=['midi', 'midi-sysex'])
@@ -1761,6 +1819,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_voice_transfer(page, data)
         test_unlink_interrupted_tie(page, url, data)
         test_locate_delayed_tie(page, url, data)
+        test_scanned_header_tempo(page, scanned_header)
         test_unpitched_rhythm_policy(page, url, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)

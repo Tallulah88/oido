@@ -366,6 +366,8 @@ export function bindScoreImport({ sound, midi, installed }) {
             <p class="small muted" data-review-crop-status aria-live="polite"></p>
             <p class="small muted" data-review-tempo-status aria-live="polite"></p>
             <button type="button" data-review-use-tempo hidden></button>
+            <div class="import-actions" role="group" aria-label="Figura del metrónomo" data-review-tempo-units hidden></div>
+            <button type="button" data-review-use-tempo-word hidden></button>
             <div class="import-pdf-scroll" data-review-image></div>
             ${report.source_regions?.length ? `<details><summary>Zonas que Copisteria reinterpretó</summary>
               <p class="small muted">Son cambios respecto al detector, no errores confirmados ni una lista exhaustiva.</p>
@@ -718,33 +720,68 @@ export function bindScoreImport({ sound, midi, installed }) {
       };
       header.onclick = () => focus(0, 0, 1, .35);
       const findTempo = q('[data-review-find-tempo]'), useTempo = q('[data-review-use-tempo]');
-      const tempoStatus = q('[data-review-tempo-status]');
+      const tempoStatus = q('[data-review-tempo-status]'), tempoUnits = q('[data-review-tempo-units]');
+      const useTempoWord = q('[data-review-use-tempo-word]');
+      const prepareField = (selector, value, done) => {
+        const input = q(selector);
+        const details = input.closest('details');
+        if (details) details.open = true;
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        tempoStatus.textContent = done;
+      };
+      const prepareTempo = (bpm) => prepareField(draft ? '[data-review-form] [name="bpm"]' : '[data-review-retry] [name="tempo"]',
+        bpm, 'Tempo preparado. Guarda el borrador o reinterpreta la lectura para aplicarlo.');
       if (findTempo) findTempo.onclick = act(async () => {
         const firstPage = pages[0];
         findTempo.disabled = true;
         useTempo.hidden = true;
+        tempoUnits.hidden = true;
+        tempoUnits.replaceChildren();
+        useTempoWord.hidden = true;
         tempoStatus.textContent = 'Buscando una indicación metronómica en la cabecera…';
         showRegionOnPage({ page: firstPage, box: [0, 0, 1, .35] });
         try {
           const result = await api(`sources/${referencePdf?.id ?? job.source}/header-tempo?n=${firstPage}`);
+          if (result.word && draft && q('[data-review-form] [name="openingTempoText"]')) {
+            useTempoWord.textContent = `Usar «${result.word}» como indicación tras cotejar`;
+            useTempoWord.hidden = false;
+            useTempoWord.onclick = () => prepareField('[data-review-form] [name="openingTempoText"]', result.word,
+              'Indicación preparada. Guarda el borrador para aplicarla.');
+          }
+          if (result.status === 'ocr') {
+            const [x, y, w, h] = result.box;
+            const pad = .04;
+            const left = Math.max(0, x - pad), top = Math.max(0, y - pad);
+            const width = Math.min(1 - left, w + 2 * pad), height = Math.min(1 - top, h + 2 * pad);
+            showRegionOnPage({ page: firstPage, box: [left, top, width, height],
+              highlight: [(x - left) / width, (y - top) / height, w / width, h / height] }, 'note');
+            const units = [['Negra', 1], ['Negra con puntillo', 1.5], ['Blanca', 2], ['Corchea', .5]]
+              .map(([name, factor]) => [name, result.rate * factor])
+              .filter(([, bpm]) => Number.isInteger(bpm) && bpm >= 30 && bpm <= 260);
+            if (result.dotted_hint) units.sort(([a], [b]) => (b === 'Negra con puntillo') - (a === 'Negra con puntillo'));
+            tempoStatus.textContent = `Cabecera escaneada: se lee «= ${result.rate}», pero no la figura. Mira la zona señalada y elige la figura que aparece.`;
+            for (const [name, bpm] of units) {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.textContent = `${name} = ${result.rate} → ${bpm} BPM`;
+              button.onclick = () => prepareTempo(bpm);
+              tempoUnits.append(button);
+            }
+            tempoUnits.hidden = !units.length;
+            return;
+          }
           if (result.status !== 'candidate') {
             tempoStatus.textContent = result.status === 'ambiguous' ? 'Se encontraron varias indicaciones. Coteja la cabecera y elige el tempo.'
               : result.status === 'unsupported' ? 'La indicación no se puede convertir con seguridad. Coteja la cabecera.'
-                : 'No se encontró una indicación con figura y número en el texto del PDF. Si es un escaneo, coteja la imagen.';
+                : 'No se encontró una indicación metronómica legible en la cabecera. Cotéjala en la imagen.';
             return;
           }
           tempoStatus.textContent = `Cabecera: ${result.unit}${result.dotted ? ' con puntillo' : ''} = ${result.rate}. Comprueba la figura y el número antes de usarla.`;
           useTempo.textContent = `Usar ${result.bpm} BPM tras cotejar`;
           useTempo.hidden = false;
-          useTempo.onclick = () => {
-            const input = q(draft ? '[data-review-form] [name="bpm"]' : '[data-review-retry] [name="tempo"]');
-            const details = input.closest('details');
-            if (details) details.open = true;
-            input.value = result.bpm;
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.focus();
-            tempoStatus.textContent = 'Tempo preparado. Guarda el borrador o reinterpreta la lectura para aplicarlo.';
-          };
+          useTempo.onclick = () => prepareTempo(result.bpm);
         } finally { findTempo.disabled = false; }
       });
       full.onclick = () => { update(); crop.focus(); };

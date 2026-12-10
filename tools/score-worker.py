@@ -22,6 +22,47 @@ def comparison_module():
     return module
 
 
+def scanned_header_tempo(images, directory):
+    """Windows OCR on the upper 35 % of the page at two resamplings; conflicting readings are ambiguous.
+
+    Enlarging only helps the OCR segment small text; it adds no detail to the scan."""
+    import subprocess
+    import tempfile
+    from PIL import Image
+
+    script = Path(__file__).with_name('windows-ocr.ps1')
+    readings = []
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        for i, (image, enlarge) in enumerate(images):
+            band = image.crop((0, 0, image.width, round(image.height * .35)))
+            if enlarge:
+                band = band.resize((band.width * 2, band.height * 2), Image.LANCZOS)
+            png = Path(scratch) / f'header-{i}.png'
+            band.save(png)
+            try:
+                done = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                       '-File', str(script), str(png)], capture_output=True, text=True, encoding='utf-8',
+                                      errors='replace', timeout=60,
+                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                reading = json.loads(done.stdout) if done.returncode == 0 and done.stdout else None
+            except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+                reading = None
+            if reading and reading.get('available'):
+                readings.append(importer.ocr_header_tempo(reading.get('lines') or [], band.width, band.height / .35))
+    if not readings:
+        return None
+    rates = {r['rate'] for r in readings if r['status'] == 'ocr'}
+    word = next((r['word'] for r in readings if r.get('word')), None)
+    if any(r['status'] == 'ambiguous' for r in readings) or len(rates) > 1:
+        result = {'status': 'ambiguous'}
+    elif rates:
+        found = [r for r in readings if r['status'] == 'ocr']
+        result = {**found[0], 'dotted_hint': any(r['dotted_hint'] for r in found)}
+    else:
+        result = {'status': 'missing'}
+    return {**result, **({'word': word} if word else {})}
+
+
 def run(action, directory, value):
     if action == 'engines':
         return comparison_module().capabilities(importer)
@@ -130,7 +171,14 @@ def run(action, directory, value):
                         return {'status': 'unsupported'}
                     with contextlib.closing(page.get_textpage()) as text:
                         header = text.get_text_bounded(left, top - .35 * (top - bottom), right, top)
-                        return importer.header_tempo(header[:4000])
+                        result = importer.header_tempo(header[:4000])
+                    if result['status'] != 'missing':
+                        return result
+                    images = []
+                    for scale, enlarge in ((200 / 72, True), (400 / 72, False)):
+                        with contextlib.closing(page.render(scale=scale, grayscale=True)) as bitmap:
+                            images.append((bitmap.to_pil().convert('L'), enlarge))
+                    return scanned_header_tempo(images, directory) or result
                 with contextlib.closing(page.render(scale=min(3, 2000 / max(page.get_size())))) as bitmap:
                     bitmap.to_pil().save(directory / f'page-{number}-review.png')
             return {}
