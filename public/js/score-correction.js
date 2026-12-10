@@ -170,8 +170,8 @@ export function mountCorrection(root, fields, commit, reportError) {
     transfer.hidden = true;
     transfer.onclick = null;
     const index = voice.selectedIndex;
-    const hand = fields[index].hand;
-    const other = hand && fields.findIndex((field, i) => i !== index && field.hand === hand);
+    const staff = fields[index].staff;
+    const other = staff && fields.findIndex((field, i) => i !== index && field.staff === staff);
     if (item && other >= 0) {
       let moved;
       try { moved = moveFigureToRest(field().value, item.index, fields[other].input.value); }

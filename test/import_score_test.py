@@ -431,6 +431,22 @@ class ImportScoreTests(unittest.TestCase):
                 self.assertNotIn('repeats', song)
                 self.assertTrue(any(w.get('measure') == '11' and 'no interpretada' in w['message'] for w in report['warnings']))
 
+    def test_named_logical_voice_keeps_its_tie_lane_when_another_voice_disappears(self):
+        start, stop = '<tie type="start"/>', '<tie type="stop"/>'
+        xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half", voice="01")}'
+               f'{BACK}{note("G4", 8, "half", voice="melody:high", other=start)}</measure>'
+               f'<measure number="2">{note("G4", 8, "half", voice="melody:high", other=stop)}</measure>'
+               '</part></score-partwise>').encode()
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        report = {'measures': [], 'warnings': []}
+        song = importer.convert(importer.xml_root(xml), args, report)
+        self.assertEqual(song['rh'], 'C4h | rh')
+        self.assertEqual(song['rh2'], 'G4h~ | G4h')
+        self.assertEqual(report['measures'][0]['practice_lanes']['rh']['voice'], '01')
+        self.assertEqual(report['measures'][1]['practice_lanes']['rh2'],
+                         {'staff': 1, 'voice': 'melody:high', 'hand': None})
+
     def test_short_internal_bar_requires_a_marker_or_explicit_confirmation(self):
         header = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
         xml = (f'<score-partwise><part id="P1"><measure number="1">{header}{note("C4", 16, "whole")}</measure>'

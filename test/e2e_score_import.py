@@ -1256,8 +1256,8 @@ def test_mixed_chord(page, data, screenshots):
 
 def test_cross_staff_tie(page, data, screenshots):
     source = data / 'ligadura-entre-pentagramas.musicxml'
-    start_note = note('C4', 8, 'half', other='<tie type="start"/>')
-    end_note = note('C4', 8, 'half', staff=2, other='<tie type="stop"/>')
+    start_note = note('C4', 8, 'half', voice='melody:main', other='<tie type="start"/>')
+    end_note = note('C4', 8, 'half', staff=2, voice='melody:main', other='<tie type="stop"/>')
     source.write_text(f'<score-partwise><part id="P1"><measure number="1">{ATTR}{start_note}</measure>'
                       f'<measure number="2"><print new-page="yes"/>{end_note}'
                       f'<backup><duration>8</duration></backup>{note("D4", 8, "half", voice=2)}</measure>'

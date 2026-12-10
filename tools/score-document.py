@@ -186,13 +186,25 @@ def apply_pitch_edits(measures, edits, bound_source, current_source):
     return set(plan)
 
 
+def legacy_measure_voices(voices, expected_voices):
+    if set(voices) == set(expected_voices):
+        return voices
+    aliases = {}
+    for address in expected_voices:
+        staff, voice = address.split(':', 1)
+        legacy = f'{staff}:{int(voice)}' if re.fullmatch(r'[+-]?[0-9]{1,12}', voice.strip()) else address
+        if legacy in aliases:
+            break
+        aliases[legacy] = address
+    else:
+        if set(aliases) == set(voices):
+            return {address: voices[legacy] for legacy, address in aliases.items()}
+    raise ValueError('Las voces de la corrección no coinciden con el MusicXML.')
+
+
 def measure_replacement(repair, expected_voices, beats):
     """Read a whole-measure edit in document coordinates, without assigning hands or practice lanes."""
     operation = repair.get('operation')
-    if operation is None:
-        if set(repair['voices']) != set(expected_voices):
-            raise ValueError('Las voces de la corrección no coinciden con el MusicXML.')
-        return None
     try:
         if (operation['kind'], operation['version'], operation['ticksPerQuarter']) != ('replace-measure', 1, 48) or not repair.get('target'):
             raise ValueError

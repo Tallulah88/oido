@@ -554,6 +554,9 @@ def convert(root, args, report):
                 'fermata': False, 'arpeggio': '', 'ornament': '', 'fingers': {},
                 **({'source_notes': []} if trace else {})}
 
+    def voice_order(voice):
+        return (0, int(voice), voice) if re.fullmatch(r'[0-9]{1,12}', voice) else (1, 0, voice)
+
     mapped_pages = measure_pages(measures, report.get('pages'), report.get('page_measure_counts'))
     repairs = dict(getattr(args, 'repairs', {}) or {})
     confirmed_partials = dict(getattr(args, 'partials', {}) or {})
@@ -759,7 +762,9 @@ def convert(root, args, report):
                     staff = int(el.findtext('staff', '1'))
                     if staff not in (1, 2):
                         raise ImportError('Pentagrama fuera del rango de piano.')
-                    voice = int(el.findtext('voice', '1'))
+                    voice = el.findtext('voice', '1')
+                    if not voice.strip():
+                        raise ImportError('La voz de una figura está vacía.')
                     track = (staff, voice)
                     chord, rest = el.find('chord') is not None, el.find('rest') is not None
                     if el.find('grace') is not None:
@@ -958,7 +963,7 @@ def convert(root, args, report):
                 try:
                     recognized = {f'{s}:{v}': '' if (s, v) in overlapping else
                                   render_voice(events, events[-1]['start'] + events[-1]['duration'], {}, lambda *_: None)
-                                  for (s, v), events in sorted(streams.items())}
+                                  for (s, v), events in sorted(streams.items(), key=lambda item: (item[0][0], voice_order(item[0][1])))}
                     if empty:
                         recognized = {'1:1': ''}
                         if clefs.get(2) or measure.findtext('attributes/staves') == '2':
@@ -983,12 +988,14 @@ def convert(root, args, report):
                     raise ImportError(reason)
                 if (repair['part'], repair['label'], repair['beats']) != (part_id, label, float(length)):
                     raise ImportError('La corrección guardada no coincide con el compás reconocido. No se aplicó.')
-                replacement_sequences = document.measure_replacement(repair, recognized, length)
-                corrected = repair.get('voices') if replacement_sequences is None else None
+                if 'operation' in repair:
+                    replacement_sequences = document.measure_replacement(repair, recognized, length)
+                else:
+                    corrected = document.legacy_measure_voices(repair['voices'], recognized)
                 if empty:
                     for voice in recognized:
-                        staff, voice = map(int, voice.split(':'))
-                        streams[staff, voice] = []
+                        staff, voice = voice.split(':', 1)
+                        streams[int(staff), voice] = []
                 repaired_bars.add(i)
                 warn('Compás reemplazado con las figuras cotejadas por el usuario. El MusicXML original se conserva.')
             number = i + (0 if pick else 1)
@@ -1002,7 +1009,7 @@ def convert(root, args, report):
                                 **({'key': key} if key != last_key else {})})
             bars = {}
             for staff in sorted({s for s, _ in streams} | clef_marks.keys()):
-                voices = sorted(v for s, v in streams if s == staff)
+                voices = sorted((v for s, v in streams if s == staff), key=voice_order)
                 short_events = auxiliary.get(staff)
                 if short_events and (len(voices) != 1 or any(s == staff and v != voices[0] for s, v in entering_ties)):
                     raise ImportError(f'Límite de práctica: el pentagrama {staff} no dispone de una voz gráfica libre '
@@ -1017,13 +1024,25 @@ def convert(root, args, report):
                     elif staff in {s for s, _ in streams}:
                         warn(f'Clave inicial no reconocida en el pentagrama {staff}; revisa la clave por defecto.')
                 if not voices and clef_marks[staff]:
-                    voices = [0]
+                    voices = [None]
                     max_voices[staff] = max(max_voices[staff], 1)
-                for j, voice in enumerate(voices):
+                positions = {voice: voice_layers[i - 1, staff, voice] for voice in voices
+                             if (staff, voice) in entering_ties and (i - 1, staff, voice) in voice_layers}
+                available = iter(j for j in range(2) if j not in positions.values())
+                for voice in voices:
+                    if voice not in positions:
+                        positions[voice] = next(available)
+                if short_events and positions[voices[0]] != 0:
+                    raise ImportError('Límite de práctica: la voz ligada ocupa el carril auxiliar del acorde.')
+                if positions:
+                    max_voices[staff] = max(max_voices[staff], 1 + max(positions.values()))
+                if 0 not in positions.values() and clef_marks[staff]:
+                    bars[staff, 0] = render_voice([], length, clef_marks[staff], warn)
+                for voice, j in positions.items():
                     voice_layers[i, staff, voice] = j
                     lane = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
                     if review_source:
-                        info.setdefault('practice_lanes', {})[lane] = {'staff': staff, 'voice': str(voice) if voice else None,
+                        info.setdefault('practice_lanes', {})[lane] = {'staff': staff, 'voice': voice,
                                                                       'hand': None}
                     directives = clef_marks[staff] if j == 0 else {}
                     voice_id = f'{staff}:{voice}'
@@ -1045,7 +1064,7 @@ def convert(root, args, report):
                 if short_events:
                     lane = 'rh2' if staff == 1 else 'lh2'
                     if review_source:
-                        info['practice_lanes'][lane] = {'staff': staff, 'voice': str(voices[0]), 'hand': None,
+                        info['practice_lanes'][lane] = {'staff': staff, 'voice': voices[0], 'hand': None,
                                                         'reason': 'mixed-duration-chord'}
                     trace = [] if boxes else None
                     bars[staff, 1] = render_voice(short_events, length, {}, warn, trace, spacer=True)

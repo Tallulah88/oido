@@ -427,8 +427,8 @@ export function bindScoreImport({ sound, midi, installed }) {
           <details><summary>Editar voces como texto</summary>
           <p class="small muted">C4 es do central. C4q es una negra, C4h una blanca, C4e una corchea y rq un silencio de negra. Usa espacios entre figuras y corchetes para un acorde: [C4 E4 G4]q. Un punto indica puntillo.</p>
           <div class="import-fields">${Object.entries(pendingRepair ?? savedRepair ?? repair.voices).map(([key, value]) => {
-            const [staff, voice] = key.split(':');
-            return `<label>${staff === '1' ? 'Mano derecha' : 'Mano izquierda'} · Voz ${escape(voice)}
+            const [staff, voice] = [key.slice(0, 1), key.slice(2)];
+            return `<label>Pentagrama ${staff === '1' ? 'superior' : 'inferior'} · Voz ${escape(voice)}
               <textarea name="${escape(key)}" rows="2" maxlength="2000" required>${escape(value)}</textarea></label>`;
           }).join('')}</div></details>
           <p class="small muted" data-repair-draft-status aria-live="polite">${pendingRepair ? 'Borrador recuperado. Aún no está aplicado.' : ''}</p>
@@ -1255,7 +1255,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           });
         };
         repairEditor = mountCorrection(q('[data-correction]'), inputs.map((input) => ({
-          input, label: input.labels[0].textContent.trim(), hand: input.name.slice(0, 2),
+          input, label: input.labels[0].textContent.trim(), staff: input.name.slice(0, 1),
         })), markEdited, message);
         for (const input of inputs) input.addEventListener('input', markEdited);
         const writeRepair = async (action, data, finish) => {
@@ -1530,7 +1530,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     }
     let editableFragment;
     const editor = mountCorrection(q('[data-correction]'), fields.map((input) => ({
-      input, label: voiceFields.find(([key]) => key === input.dataset.voice)[1], hand: input.dataset.voice.slice(0, 2),
+      input, label: voiceFields.find(([key]) => key === input.dataset.voice)[1], staff: input.dataset.voice.slice(0, 2),
     })), () => {
       stopAudio();
       locateSourceNote(current);
