@@ -1624,6 +1624,41 @@ def test_cross_staff_tie(page, data, screenshots):
     print('Cross-staff tie: engraved, installed and practised in Edge without a second C4 attack')
 
 
+def test_unpitched_rhythm_policy(page, url, data):
+    upper = note('C4', 4, 'quarter', other='<notehead>slash</notehead>') + note('D4', 4, 'quarter')
+    xml = (f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'
+           f'<part id="P1"><measure number="1">{ATTR}{upper}</measure></part></score-partwise>').encode()
+    page.get_by_role('button', name='Volver al lote').click()
+    page.locator('[data-import-files]').set_input_files(
+        {'name': 'ritmo-sin-altura.musicxml', 'mimeType': 'application/xml', 'buffer': xml})
+    page.locator('[data-import-source]').select_option(label='ritmo-sin-altura.musicxml')
+    page.get_by_label('Título', exact=True).fill('Control de ritmo sin altura')
+    page.get_by_role('button', name='Guardar pieza en el lote').click()
+    page.get_by_role('button', name='Convertir lote').click()
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de ritmo sin altura')
+    blocked = row.get_by_role('button', name='Ver error')
+    job_id = blocked.get_attribute('data-job')
+    blocked.click()
+    page.get_by_role('button', name='Conservar el tiempo sin tocar teclas').click()
+    expect(page.get_by_text('Adaptación de práctica: figuras rítmicas sin altura omitidas.')).to_be_visible()
+    base = url + f'/api/score-import/jobs/{job_id}'
+    review = page.request.get(base + '/review').json()
+    assert review['draft']['rh'] == 'rq D4q'
+    assert review['report']['reused_musicxml']
+    job = data / 'imports' / 'gui' / 'jobs' / job_id
+    state = json.loads((job / 'state.json').read_bytes())
+    assert (job / state['folder'] / review['report']['musicxml']).read_bytes() == xml
+    page.get_by_role('button', name='Ver documento musical').click()
+    page.wait_for_function('() => document.querySelector("[data-review-document-image] img")?.naturalWidth > 0')
+    page.get_by_role('button', name='Volver al lote').click()
+    row.get_by_role('button', name='Revisar').click()
+    page.get_by_role('button', name='Crear otra revisión sin omitirlas').click()
+    copy = row.filter(has_text='Nueva revisión')
+    expect(copy.get_by_role('button', name='Ver error')).to_be_visible(timeout=20_000)
+    assert page.request.get(base + '/review').json()['draft']['rh'] == 'rq D4q'
+    copy.get_by_role('button', name='Ver error').click()
+
+
 def run_rhythm_workflow(url, data, headed, screenshots=None):
     with sync_playwright() as playwright, playwright.chromium.launch(
             channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
@@ -1640,6 +1675,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_mixed_chord(page, data, screenshots)
         test_document_chord_member(page, url, data)
         test_voice_transfer(page, data)
+        test_unpitched_rhythm_policy(page, url, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)
         assert not errors, errors

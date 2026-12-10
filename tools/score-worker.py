@@ -61,6 +61,7 @@ def run(action, directory, value):
                  'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
                  'hasProjectionEdits': bool(len(state.get('figureEdits') or ()) > applied_edits
                                             or state.get('pendingFigures') or state.get('pendingRepair')
+                                            or options.get('omit_unpitched_rhythm')
                                             or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
                                             or state.get('hasUnmaterializedOverrides',
                                                          bool(set(state.get('edits') or {}) - {'title', 'composer', 'arranger', 'level'})))}
@@ -81,11 +82,12 @@ def run(action, directory, value):
         except (ValueError, TypeError, ZeroDivisionError):
             shifts = None
         transposed = any(m.find('attributes/transpose') is not None for m in measures)
+        rhythm = importer.rhythmic_figures(measures)
         recorded = report.get('measures') or []
         previews, divisions = [], 1
         for i, measure in enumerate(measures):
             prior = recorded[i] if i < len(recorded) else {'source': measure.get('number', str(i + 1)), 'oido': None}
-            preview, divisions = importer.measure_preview(measure, divisions, i, shifts, transposed)
+            preview, divisions = importer.measure_preview(measure, divisions, i, shifts, transposed, rhythm)
             if prior.get('notes') and len(prior['notes']) == len(preview['notes']):
                 preview['notes'] = [
                     {**fresh, **older, **{key: fresh[key] for key in ('id', 'onset', 'duration', 'attack_exact', 'duration_exact')},

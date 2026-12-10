@@ -469,6 +469,28 @@ class ImportScoreTests(unittest.TestCase):
                     importer.convert(importer.xml_root(xml.encode()), args, report)
                 self.assertEqual(report['blocked_measure'], 0)
 
+    def test_document_bound_rhythm_adaptation_preserves_time_and_other_staff(self):
+        start = '<attributes><measure-style number="1"><slash type="start"/></measure-style></attributes>'
+        stop = '<attributes><measure-style number="1"><slash type="stop"/></measure-style></attributes>'
+        xml = (f'<score-partwise><part id="P1"><measure>{ATTR}{start}{note("C4", 8, "half")}'
+               f'{BACK}{note("G3", 8, "half", staff=2)}</measure>'
+               f'<measure>{note("D4", 8, "half")}{BACK}{note("A3", 8, "half", staff=2)}</measure>'
+               f'<measure>{stop}{note("E4", 8, "half")}</measure></part></score-partwise>').encode()
+        root = importer.xml_root(xml)
+        before = importer.ET.tostring(root)
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True, omit_unpitched_rhythm={'sha256': 'export', 'part': 'P1'})
+        report = {'measures': [], 'warnings': [], 'musicxml_sha256': 'export'}
+        song = importer.convert(root, args, report)
+        self.assertEqual(song['rh'], 'rh | rh | E4h')
+        self.assertEqual(song['lh'], 'G3h | A3h | rh')
+        self.assertEqual(importer.ET.tostring(root), before)
+        self.assertTrue(report['measures'][1]['notes'][0]['rhythm_only'])
+        self.assertNotIn('rhythm_only', report['measures'][1]['notes'][1])
+        self.assertNotIn('rhythm_only', report['measures'][2]['notes'][0])
+        with self.assertRaisesRegex(importer.ImportError, 'pertenece a otra exportación'):
+            importer.convert(root, args, {'measures': [], 'warnings': [], 'musicxml_sha256': 'other'})
+
     def test_musicxml_duplet_preserves_written_shape_and_exact_timing(self):
         ratio = '<time-modification><actual-notes>2</actual-notes><normal-notes>3</normal-notes></time-modification>'
         xml = (f'<score-partwise><part id="P1"><measure>{ATTR}{note("C4", 3, "eighth", other=ratio)}'

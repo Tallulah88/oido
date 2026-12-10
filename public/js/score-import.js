@@ -43,6 +43,7 @@ function writtenPitch(note) {
   if (note.rhythm_only) return 'Figura rítmica';
   return note.rest ? 'Silencio' : `${note.step ?? '?'}${({'-2': '♭♭', '-1': '♭', 1: '♯', 2: '𝄪'})[note.alter] ?? ''}${note.octave ?? ''}`;
 }
+const canSelectProvisional = (note, editRests) => !note.rhythm_only && (note.step || (editRests && note.rest));
 function draftStaff(notes, highlighted, editRests) {
   const axis = notes.every((note) => Number.isFinite(note.onset));
   const onsets = axis ? [...new Set(notes.map((note) => note.onset))].sort((a, b) => a - b) : notes.map((_, i) => i);
@@ -62,7 +63,7 @@ function draftStaff(notes, highlighted, editRests) {
       .map((p) => `<line x1="${x - 9}" x2="${x + 9}" y1="${bottom - 4 * p}" y2="${bottom - 4 * p}"/>`).join('');
     const pitch = escape(writtenPitch(note));
     const blank = note.type === 'half' || note.type === 'whole';
-    return `<g ${note.step || (editRests && note.rest) ? `role="button" tabindex="0" data-fragment-note="${i}" aria-pressed="false"` : ''}
+    return `<g ${canSelectProvisional(note, editRests) ? `role="button" tabindex="0" data-fragment-note="${i}" aria-pressed="false"` : ''}
       class="${highlighted.has(i) ? 'draft-issue' : ''}" aria-label="${pitch} · voz ${escape(note.voice)}">
       <title>${pitch} · ${escape(figures[note.type] ?? note.type ?? 'Figura')} · voz ${escape(note.voice)}</title>
       ${ledger}${note.rest ? `<path d="M${x - 4} ${y - 4}h8v6h-8z"/>` :
@@ -320,6 +321,12 @@ export function bindScoreImport({ sound, midi, installed }) {
       <button type="button" data-review-back>Volver al lote</button></div></div>
       ${job.compare ? `<p class="small muted">${engineNames[job.compare.engine]} · Comparación experimental. Se mide el tiempo con esta revisión en primer plano; la pausa por inactividad empieza tras 60 s.</p>` : ''}
       <p>${draft ? '<strong>Pendiente de revisión musical.</strong> Comprueba alturas, duraciones, manos y repeticiones. La validación no confirma la fidelidad.' : `<strong>No apta para practicar todavía.</strong> ${escape(report.error || job.error)}`}</p>
+      ${!draft && report.rhythm_policy_candidate ? `<div class="import-actions">
+        <p class="small">Si el original solo indica ritmo, puedes conservar esos tiempos sin tocar teclas. Se omiten en práctica únicamente las figuras sin altura que identifica esta exportación; el documento no cambia.</p>
+        <button type="button" data-rhythm-policy="omit">Conservar el tiempo sin tocar teclas</button></div>` : ''}
+      ${job.options.omit_unpitched_rhythm && job.status !== 'instalada' ? `<div class="import-actions">
+        <p class="small">Adaptación de práctica: figuras rítmicas sin altura omitidas.</p>
+        <button type="button" data-rhythm-policy="without-omission">Crear otra revisión sin omitirlas</button></div>` : ''}
       ${!draft && importStage[report.stage] ? `<p class="small muted">Etapa: ${importStage[report.stage]}</p>` : ''}
       ${report.failed_pages?.length ? `<p>Páginas del PDF sin sistemas detectados: ${report.failed_pages.map(escape).join(', ')}.</p>` : ''}
       ${report.contrast_pages?.length ? `<p>Contraste ajustado en las páginas ${report.contrast_pages.map(escape).join(', ')}. La vista del PDF sigue mostrando el original.</p>` : ''}
@@ -496,6 +503,20 @@ export function bindScoreImport({ sound, midi, installed }) {
       message('Cambio guardado. Oído está comprobando el borrador sin volver a leer el PDF.');
       await refreshJobs(true);
     }
+    for (const button of pane.querySelectorAll('[data-rhythm-policy]')) button.onclick = act(async () => {
+      if (button.disabled || pendingNote) return;
+      button.disabled = true;
+      try {
+        const choice = button.dataset.rhythmPolicy;
+        if (choice === 'omit') await recheckSource('rhythm-policy', { choice });
+        else {
+          await api(`jobs/${job.id}/rhythm-policy`, 'POST', { attempt: job.folder, choice });
+          setup();
+          await refreshJobs(true);
+          message('Nueva revisión en cola. El borrador con la adaptación se conserva.');
+        }
+      } finally { button.disabled = false; }
+    });
     for (const button of pane.querySelectorAll('[data-note-history]')) button.onclick = act(async () => {
       if (pendingNote || button.disabled) return;
       button.disabled = true;
@@ -1199,7 +1220,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       }
       function selectFigure(index, event) {
         const note = report.measures[index]?.notes?.[event];
-        if (!note) return;
+        if (!note || note.rhythm_only) return;
         const linked = locateSourceNote(index, event);
         if (repairEditor && index === repair.index && !note.grace) {
           const transfer = repair.tiedTransfers?.[event];
@@ -1277,7 +1298,7 @@ export function bindScoreImport({ sound, midi, installed }) {
             if (note.superseded) return '';
             const marked = issues.some((issue) => issue.index === index && issue.event === i);
             return `<button type="button" data-fragment-note="${i}" data-problem="${marked}" aria-pressed="false"
-              ${note.step || (editRests && note.rest) ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figures[note.type] ?? note.type ?? 'Figura')} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;
+              ${canSelectProvisional(note, editRests) ? '' : 'disabled'}><strong>${escape(writtenPitch(note))}</strong><small>${escape(figures[note.type] ?? note.type ?? 'Figura')} · ${escape(note.staff)}:${escape(note.voice)}</small></button>`;
           }).join('')}</div>` : '<p>No hay figuras reconocidas en este compás.</p>';
         fragment.onclick = (event) => {
           const button = event.target.closest('[data-fragment-note]');
@@ -1295,7 +1316,7 @@ export function bindScoreImport({ sound, midi, installed }) {
       activeDocumentMeasure = () => measures[Number(selected?.value)] ?? { index: 0 };
       documentSelection = (measure, source) => {
         const note = measure.notes?.[source];
-        if (!note || note.superseded || !(note.step || (note.rest && measure.index === repair?.index))) return null;
+        if (!note || note.superseded || !canSelectProvisional(note, measure.index === repair?.index)) return null;
         return () => selectFigure(measure.index, source);
       };
       if (selected) {

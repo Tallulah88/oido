@@ -314,8 +314,30 @@ def rest_tokens(length):
     return tokens
 
 
-def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, transposed=False):
+def rhythmic_figures(measures):
+    slash_staves, notes = set(), {}
+    for measure in measures:
+        for element in measure:
+            if element.tag == 'attributes':
+                for style in element.findall('measure-style'):
+                    scope = {style.get('number')} if style.get('number') else {'1', '2'}
+                    for slash in style.findall('slash'):
+                        if slash.get('type') == 'start':
+                            slash_staves.update(scope)
+                        elif slash.get('type') == 'stop':
+                            slash_staves.difference_update(scope)
+            elif element.tag == 'note' and element.find('rest') is None:
+                if element.findtext('staff', '1') in slash_staves:
+                    notes[element] = 'Barras rítmicas'
+                elif element.find('unpitched') is not None or element.findtext('notehead') == 'slash':
+                    notes[element] = 'Figura rítmica sin altura de piano confirmada'
+    return notes
+
+
+def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, transposed=False, rhythm=None):
     notes, divisions = document.review_notes(measure, divisions)
+    if rhythm is None:
+        rhythm = rhythmic_figures([measure])
     return {'notes': [
         {'index': index, 'id': document.event_id(measure_index, index),
          'onset': float(onset), 'duration': float(duration),
@@ -325,7 +347,7 @@ def measure_preview(measure, divisions=1, measure_index=0, octave_shifts=None, t
          'staff': n.findtext('staff', '1'), 'voice': n.findtext('voice', '1'),
          'step': n.findtext('pitch/step'), 'alter': n.findtext('pitch/alter'),
          'octave': n.findtext('pitch/octave'), 'type': n.findtext('type'),
-         **({'rhythm_only': True} if n.find('unpitched') is not None or n.findtext('notehead') == 'slash' else {}),
+         **({'rhythm_only': True, 'sounding_midi': None} if n in rhythm else {}),
          'rest': n.find('rest') is not None, 'chord': n.find('chord') is not None,
          'grace': n.find('grace') is not None, 'dots': len(n.findall('dot')),
          'ratio': [n.findtext('time-modification/actual-notes'), n.findtext('time-modification/normal-notes')]
@@ -569,6 +591,10 @@ def convert(root, args, report):
         song['practiceGrouping'] = 'staff'
     note_edits = getattr(args, 'note_edits', {}) or {}
     identity = {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')}
+    rhythm_policy = getattr(args, 'omit_unpitched_rhythm', None)
+    if rhythm_policy is not None and (not identity['sha256'] or rhythm_policy != identity):
+        raise ImportError('La adaptación rítmica pertenece a otra exportación o parte. No se aplicó.')
+    rhythm = rhythmic_figures(measures)
     try:
         edited_notes, suppressed_rests, source_repaired_bars = document.replay_source_edits(
             measures, repairs, note_edits, getattr(args, 'note_edit_source', None), identity)
@@ -602,7 +628,7 @@ def convert(root, args, report):
         report['measures'].append(info)
         if review_source:
             info['id'] = document.measure_id(i)
-            preview, preview_divisions = measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed)
+            preview, preview_divisions = measure_preview(measure, preview_divisions, i, octave_shifts, preview_transposed, rhythm)
             info.update(preview)
             for note, element in zip(info['notes'], measure.findall('note')):
                 note.update(tie_links.get((i, note['index']), {}))
@@ -610,7 +636,7 @@ def convert(root, args, report):
                     note['superseded'] = True
             issues.extend({'index': i, 'event': note['index'], 'message': reason}
                           for note, element in zip(info['notes'], measure.findall('note'))
-                          if (reason := keyboard_issue(element)))
+                          if element not in rhythm and (reason := keyboard_issue(element)))
     if review_source:
         report['measure_preview_complete'] = True
         report['preview_part'] = parts[0].get('id')
@@ -628,8 +654,10 @@ def convert(root, args, report):
         verification = module_from_spec(spec)
         spec.loader.exec_module(verification)
         findings = verification.geometric_pitches(measures, source_boxes)
+        rhythm_ids = {(index, note['index']) for index, info in enumerate(report['measures'])
+                      for note in info['notes'] if note.get('rhythm_only')}
         report['pitch_suspicions'] = [finding for (index, event), finding in findings.items()
-                                      if (index, event) not in edited_notes]
+                                      if (index, event) not in edited_notes and (index, event) not in rhythm_ids]
 
     for i, measure in enumerate(measures):
         entering_ties = {track for track, pending in ties.items() if pending}
@@ -644,21 +672,23 @@ def convert(root, args, report):
                 item['musicxml'] = ET.tostring(element, encoding='unicode').strip()
             report['warnings'].append(item)
 
+        def rhythm_block(message):
+            if review_source and identity['sha256']:
+                report['rhythm_policy_candidate'] = {'index': i}
+            raise ImportError(message)
+
         if i in source_repaired_bars:
             warn('Se aplicó una corrección puntual tras el cotejo. El MusicXML original se conserva.')
         try:
             initial_divisions = divisions
             last_key, last_meter = key, meter
             cursor, end = F(0), F(0)
+            omitted_rhythm = False
             streams, last, grace, clef_marks = defaultdict(list), {}, {}, defaultdict(dict)
             boxes = source_boxes[i] if i < len(source_boxes) else {}
             note_ordinals = {el: j for j, el in enumerate(measure.findall('note'))} if boxes or review_source or tie_links else {}
             for el in measure:
                 if el.tag == 'attributes':
-                    if any(slash.get('type') == 'start' for slash in el.findall('measure-style/slash')):
-                        info['rhythm_only'] = True
-                        raise ImportError('Barras rítmicas conservadas en el documento. La práctica necesita una realización elegida; '
-                                          'las barras no indican teclas concretas.')
                     divisions = document.read_divisions(el, divisions)
                     if (sig := el.find('time')) is not None:
                         if cursor or sig.find('senza-misura') is not None or len(sig.findall('beats')) != 1:
@@ -789,9 +819,19 @@ def convert(root, args, report):
                         raise ImportError('La voz de una figura está vacía.')
                     track = (staff, voice)
                     chord, rest = el.find('chord') is not None, el.find('rest') is not None
-                    if not rest and (el.find('unpitched') is not None or el.findtext('notehead') == 'slash'):
-                        raise ImportError('Figura rítmica sin altura de piano confirmada. Coteja el documento; '
-                                          'no se deducen teclas de su posición gráfica.')
+                    if el in rhythm:
+                        if rhythm_policy is None:
+                            rhythm_block(f'{rhythm[el]}. Coteja el documento; no se deducen teclas de su posición gráfica.')
+                        if not chord and el.find('grace') is None:
+                            duration = document.decimal(el.findtext('duration')) / divisions
+                            if duration <= 0:
+                                raise ImportError('Una figura rítmica no tiene duración válida.')
+                            cursor += duration
+                            end = max(end, cursor)
+                        if not chord:
+                            last.pop(track, None)
+                        omitted_rhythm = True
+                        continue
                     if el.find('grace') is not None:
                         grace.setdefault(track, []).append(el)
                         for slur in el.findall('notations/slur'):
@@ -933,6 +973,8 @@ def convert(root, args, report):
             if pending_notes := [n for notes in grace.values() for n in notes]:
                 for n in pending_notes:
                     warn('Adorno al final del compás sin nota principal reconocida.', n)
+            if omitted_rhythm:
+                warn('Por elección del usuario, no se practican teclas en las figuras rítmicas sin altura de este compás.')
             if not meter:
                 if not args.meter:
                     raise ImportError('No se reconoció el compás inicial. Indícalo con --meter, verificándolo en el PDF.')
