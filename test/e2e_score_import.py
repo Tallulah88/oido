@@ -971,6 +971,12 @@ def test_omitted_source_note(page, url, fixture, screenshots):
     assert not result['sourceMarks']
     assert result['draft']['rh'] == '[C4 G4]h'
     assert result['report']['musicxml_sha256'] == exported_sha
+    saved = next(job for job in page.request.get(url + '/api/score-import/jobs').json() if job['id'] == job_id)
+    assert 'rh' not in saved['edits']
+    operation, = saved['figureEdits']
+    assert operation['kind'] == 'replace-voice-sequence' and operation['target']['id'] == 'm1'
+    assert operation['voice'] == '1' and operation['staff'] == 1
+    assert operation['events'][0]['ticks'] == 96
     assert recognized.read_bytes() == source_bytes
     print('Omitted chord note: marked in PDF, recovered in the editor, original export unchanged')
 

@@ -299,7 +299,7 @@ export function bindScoreImport({ sound, midi, installed }) {
     pane.hidden = false;
     dialog.classList.add('import-review-open');
     pane.innerHTML = `<div class="import-header import-review-header"><h3>${escape(job.title)}</h3><div class="import-actions">
-      ${job.noteHistory && !job.edits && !job.pendingFigures ? `
+      ${job.noteHistory && !job.edits && !job.figureEdits?.length && !job.pendingFigures ? `
         <button type="button" data-note-history="undo" ${job.noteHistory.cursor ? '' : 'disabled'}>Deshacer altura</button>
         <button type="button" data-note-history="redo" ${job.noteHistory.cursor < job.noteHistory.entries.length ? '' : 'disabled'}>Rehacer altura</button>` : ''}
       <button type="button" data-measure-history="undo" hidden>Deshacer cambio de compás</button>
@@ -481,7 +481,8 @@ export function bindScoreImport({ sound, midi, installed }) {
       for (const button of measureControls) {
         const entry = history?.entries[history.cursor - (button.dataset.measureHistory === 'undo' ? 1 : 0)];
         const target = entry?.after.target;
-        button.hidden = !source || !history || current.status === 'instalada' || !!(current.edits || current.pendingFigures);
+        button.hidden = !source || !history || current.status === 'instalada' ||
+          !!(current.edits || current.figureEdits?.length || current.pendingFigures);
         button.disabled = checkingMeasure || unsavedRepair || !target || target.sha256 !== source?.sha256 || target.part !== source?.part;
         button.title = unsavedRepair ? 'Aplica o descarta primero el borrador de figuras.' : '';
       }

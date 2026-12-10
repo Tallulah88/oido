@@ -2,8 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { reviewCoverage, setReviewCoverage } from '../lib/score-coverage.mjs';
+import { captureFigureEdits, projectFigureEdits } from '../lib/score-measure-edit.mjs';
 
 const draft = { rh: 'C4h | D4h | E4h', lh: 'C3h | D3h | E3h', time: [2, 4], key: 'C', bpm: 80 };
+
+test('captures only the changed voice sequence, preserving unrelated checks and rejecting another source', () => {
+  const report = { review_document: { sha256: 'source', part: 'P1' }, measures: [1, 2, 3].map((oido) =>
+    ({ oido, id: `m${oido}`, practice_lanes: { rh: { staff: 1, voice: 'A:1' }, lh: { staff: 2, voice: 'bass' } } })) };
+  const state = { folder: 'original' };
+  for (const bar of [0, 1, 2]) state.coverage = setReviewCoverage(draft, state, report, bar, true);
+  const edit = { rh: 'C4h | D4q F4e G4e | E4h' };
+  const { overrides, operations } = captureFigureEdits(draft, report, edit);
+  assert.deepEqual(overrides, {});
+  const [op] = operations;
+  assert.deepEqual([op.target.id, op.staff, op.voice, op.events.map((e) => [e.at, e.ticks])],
+    ['m2', 1, 'A:1', [[0, 48], [48, 24], [72, 24]]]);
+  const projected = projectFigureEdits(draft, report, operations);
+  assert.deepEqual(projected, edit);
+  assert.deepEqual(reviewCoverage(draft, { ...state, edits: projected }, report), [0, 2]);
+  assert.throws(() => projectFigureEdits(draft, { ...report, review_document: { ...report.review_document, part: 'P2' } },
+    operations), /otra lectura/);
+  report.measures[1].practice_lanes.rh2 = { staff: 1, voice: 'A:1', reason: 'mixed-duration-chord' };
+  assert.deepEqual(captureFigureEdits(draft, report, edit), { overrides: edit, operations: [] });
+});
 
 test('upgrades old confirmations and invalidates only the edited measure', () => {
   const state = { folder: 'original' };
