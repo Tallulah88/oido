@@ -56,13 +56,25 @@ def run(action, directory, value):
         corrected, ids, deferred, applied_edits = importer.document.materialize_document(root,
             identity, repairs=options.get('repairs'), edits=options.get('note_edits'),
             bound_source=options.get('note_edit_source'), projection_edits=state.get('projectionEdits', ()))
-        xml = importer.ET.tostring(corrected, encoding='unicode')
+        xml_root = corrected
+        corrected_part = next(p for p in corrected.findall('part') if p.get('id') == part)
+        header = {}
+        if options.get('meter'):
+            header['meter'] = importer.meter_override(options['meter'])
+        if options.get('key'):
+            names = {name: (fifths, 'major') for fifths, name in importer.MAJOR.items()}
+            names.update({name: (fifths, 'minor') for fifths, name in importer.MINOR.items()})
+            header['key'] = names.get(options['key'])
+        if options.get('tempo'):
+            header['tempo'] = options['tempo']
+        unwritten = importer.document.apply_header_overrides(corrected_part.findall('measure'), header)
+        unwritten |= {name for name, value in header.items() if value is None}
+        xml = importer.ET.tostring(xml_root, encoding='unicode')
         scope = {'source': identity,
                  'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
                  'hasProjectionEdits': bool(len(state.get('figureEdits') or ()) > applied_edits
                                             or state.get('pendingFigures') or state.get('pendingRepair')
-                                            or options.get('omit_unpitched_rhythm')
-                                            or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
+                                            or options.get('omit_unpitched_rhythm') or unwritten
                                             or state.get('hasUnmaterializedOverrides',
                                                          bool(set(state.get('edits') or {}) - {'title', 'composer', 'arranger', 'level'})))}
         if action == 'engrave-document':

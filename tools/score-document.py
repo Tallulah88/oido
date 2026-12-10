@@ -70,8 +70,140 @@ def review_notes(measure, divisions=1):
     return [(node, attack, duration) for node, attack, duration in events if node.tag == 'note'], divisions
 
 
+PLAIN_CHORD_MEMBER = {'chord', 'pitch', 'duration', 'voice', 'type', 'dot', 'accidental', 'staff'}
+
+
+def join_coincident_chords(measures, suppressed=()):
+    """Write an unequivocal same-voice simultaneity as one MusicXML chord.
+
+    Recognizers may export ``note · backup · note`` inside one voice for a chord.
+    Only that backup is removed and ``<chord/>`` is added, so note order and source
+    identities stay unchanged. Returns {bar: [ordinals that now join a chord]}.
+    """
+    joined, divisions = {}, 1
+    for bar, measure in enumerate(measures):
+        entering = divisions
+        while True:
+            events, divisions = timeline(measure, entering)
+            timing = {node: (attack, duration) for node, attack, duration in events if node.tag == 'note'}
+            children = list(measure)
+            ordinals = {node: i for i, node in enumerate(measure.findall('note'))}
+            change = None
+            for k, element in enumerate(children):
+                if element.tag != 'backup' or not 0 < k < len(children) - 1:
+                    continue
+                follower = children[k + 1]
+                if follower.tag != 'note' or follower.find('chord') is not None:
+                    continue
+                first = k - 1
+                while first >= 0 and children[first].tag == 'note' and children[first].find('chord') is not None:
+                    first -= 1
+                if first < 0 or children[first].tag != 'note':
+                    continue
+                end = k + 2
+                while end < len(children) and children[end].tag == 'note' and children[end].find('chord') is not None:
+                    end += 1
+                group = children[first:k] + children[k + 1:end]
+                if plain_simultaneity(group, timing, suppressed):
+                    change = element, follower
+                    break
+            if change is None:
+                break
+            backup, follower = change
+            measure.remove(backup)
+            follower.insert(0, ET.Element('chord'))
+            joined.setdefault(bar, []).append(ordinals[follower])
+    return joined
+
+
+def plain_simultaneity(group, timing, suppressed):
+    def shape(note):
+        return (timing.get(note), note.findtext('type'), len(note.findall('dot')),
+                note.findtext('voice'), note.findtext('staff', '1'))
+
+    reference, pitches = group[0], set()
+    for note in group:
+        if (note.tag != 'note' or note in suppressed or note not in timing or note.find('rest') is not None or
+                note.get('print-object') == 'no' or any(child.tag not in PLAIN_CHORD_MEMBER for child in note) or
+                any(dot.attrib for dot in note.findall('dot')) or shape(note) != shape(reference)):
+            return False
+        if (pitch := pitch_coordinates(note)) is None:
+            return False
+        step, octave, alter = pitch
+        pitches.add(12 * octave + SEMITONES[step] + alter)
+    return timing[reference][1] > 0 and len(pitches) == len(group)
+
+
 def exact_time(value):
     return [value.numerator, value.denominator]
+
+
+ATTRIBUTE_ORDER = ('footnote', 'level', 'divisions', 'key', 'time', 'staves', 'part-symbol', 'instruments', 'clef')
+
+
+def apply_header_overrides(measures, header):
+    """Write confirmed opening meter, key and tempo into the document. Returns unapplied names."""
+    if not header or not measures:
+        return set()
+    first, skipped = measures[0], set()
+    attributes = first.find('attributes')
+
+    def place(tag, build):
+        nonlocal attributes
+        if attributes is None:
+            attributes = ET.Element('attributes')
+            first.insert(next((i for i, el in enumerate(first) if el.tag not in ('print', 'barline')), len(first)),
+                         attributes)
+        found = attributes.findall(tag)
+        if len(found) > 1 or any(el.get('number') for el in found):
+            return False
+        if found:
+            element = found[0]
+            for child in list(element):
+                element.remove(child)
+        else:
+            element = ET.Element(tag)
+            later = ATTRIBUTE_ORDER[ATTRIBUTE_ORDER.index(tag) + 1:]
+            position = next((i for i, child in enumerate(attributes) if child.tag in later), len(attributes))
+            attributes.insert(position, element)
+        build(element)
+        return True
+
+    def text(parent, tag, value):
+        ET.SubElement(parent, tag).text = str(value)
+
+    if (meter := header.get('meter')) is not None:
+        if not place('time', lambda el: (text(el, 'beats', meter[0]), text(el, 'beat-type', meter[1]))):
+            skipped.add('meter')
+    if (key := header.get('key')) is not None:
+        if not place('key', lambda el: (text(el, 'fifths', key[0]), text(el, 'mode', key[1]))):
+            skipped.add('key')
+    if (tempo := header.get('tempo')) is not None:
+        opening = []
+        for el in first:
+            if el.tag in ('note', 'backup', 'forward'):
+                break
+            if el.tag == 'direction' and el.find('offset') is None:
+                opening.append(el)
+        for direction in opening:
+            sound = direction.find('sound')
+            if sound is not None and 'tempo' in sound.attrib:
+                del sound.attrib['tempo']
+                if not sound.attrib and not len(sound):
+                    direction.remove(sound)
+            for kind in direction.findall('direction-type'):
+                if kind.find('metronome') is not None:
+                    direction.remove(kind)
+            if direction.find('direction-type') is None and direction.find('sound') is None:
+                first.remove(direction)
+        mark = ET.Element('direction', placement='above')
+        metronome = ET.SubElement(ET.SubElement(mark, 'direction-type'), 'metronome')
+        text(metronome, 'beat-unit', 'quarter')
+        text(metronome, 'per-minute', tempo)
+        ET.SubElement(mark, 'sound', tempo=str(tempo))
+        first.insert(next((i for i, child in enumerate(first) if child.tag in ('note', 'backup', 'forward')),
+                          len(first)), mark)
+    return skipped
 
 
 def measure_id(measure):
@@ -150,6 +282,7 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
             apply_pitch_edits(measures, {edit['id']: edit['after'] for edit in group['changes']
                                         if edit['before'] != edit['after']}, identity, identity)
             applied += 1
+    join_coincident_chords(measures, suppressed)
     xml_id = '{http://www.w3.org/XML/1998/namespace}id'
     taken = {value for node in root.iter() for attr in ('id', xml_id) if (value := node.get(attr))}
     note_id_counts = Counter(node.get('id') or node.get(xml_id) for node in root.iter('note'))

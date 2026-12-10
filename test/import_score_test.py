@@ -397,6 +397,55 @@ class ImportScoreTests(unittest.TestCase):
         self.assertEqual(report['measures'][0]['figure_sources']['rh'], [[0, 1, 2]])
         self.assertEqual(importer.ET.tostring(root), before)
 
+    def test_document_and_practice_share_one_written_chord_for_coincident_same_voice_attacks(self):
+        chord = lambda pitch: note(pitch, 16, 'whole', staff=2, voice=5).replace('<note>', '<note><chord/>')
+        attrs = ATTR.replace('<beats>2</beats>', '<beats>4</beats>')
+        bass = note('C3', 16, 'whole', staff=2, voice=5)
+        whole = '<backup><duration>16</duration></backup>'
+
+        def score(second):
+            return importer.xml_root((f'<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name>'
+                                      f'</score-part></part-list><part id="P1"><measure number="11">{attrs}'
+                                      f'{note("E5", 16, "whole")}{whole}{bass}{whole}{second}'
+                                      '</measure></part></score-partwise>').encode())
+
+        args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None,
+                               tempo=None, review_source=True)
+        identity = {'sha256': 'export', 'part': 'P1'}
+        root = score(note('G3', 16, 'whole', staff=2, voice=5) + chord('C4') + chord('E4'))
+        before = importer.ET.tostring(root)
+        source_times, _ = importer.document.review_notes(root.find('part/measure'))
+        document, ids, _, _ = importer.document.materialize_document(root, identity)
+        self.assertEqual(importer.ET.tostring(root), before)
+        written = document.find('part/measure')
+        self.assertEqual(len(written.findall('backup')), 1)
+        self.assertEqual([n.find('chord') is not None for n in written.findall('note')], [False, False, True, True, True])
+        self.assertEqual(list(ids), [f'm1:n{i}' for i in range(1, 6)])
+        document_times, _ = importer.document.review_notes(written)
+        self.assertEqual([(a, d) for _, a, d in document_times], [(a, d) for _, a, d in source_times])
+        report = {'measures': [], 'warnings': [], 'musicxml_sha256': 'export'}
+        song = importer.convert(root, args, report)
+        self.assertEqual(importer.ET.tostring(root), before)
+        self.assertEqual(song['lh'], '[C3 G3 C4 E4]w')
+        self.assertEqual(report['measures'][0]['figure_sources']['lh'], [[1, 2, 3, 4]])
+        warning, = [w for w in report['warnings'] if 'se escriben como acorde' in w['message']]
+        self.assertEqual((warning['index'], warning['event']), (0, 2))
+        import verovio
+        toolkit = verovio.toolkit()
+        self.assertTrue(toolkit.loadData(importer.ET.tostring(document, encoding='unicode')))
+        mei = importer.ET.fromstring(toolkit.getMEI())
+        chords = [c for c in mei.iter() if c.tag.endswith('}chord')]
+        self.assertEqual(sorted(len([n for n in c.iter() if n.tag.endswith('}note')]) for c in chords), [4])
+        for second in (note('G3', 8, 'half', staff=2, voice=5),
+                       note('C3', 16, 'whole', staff=2, voice=5),
+                       note('G3', 16, 'whole', staff=2, voice=6),
+                       note('G3', 16, 'whole', staff=2, voice=5, other='<tie type="start"/>')):
+            with self.subTest(second=second):
+                ambiguous = score(second)
+                written, _, _, _ = importer.document.materialize_document(ambiguous, identity)
+                self.assertEqual(len(written.findall('part/measure/backup')), 2)
+                self.assertFalse(written.findall('part/measure/note/chord'))
+
     def test_overlap_requires_explicit_reconstruction_of_affected_voice(self):
         xml = (f'<score-partwise><part id="P1"><measure number="1">{ATTR}{note("C4", 8, "half")}'
                '<backup><duration>4</duration></backup>'
@@ -677,6 +726,37 @@ class ImportScoreTests(unittest.TestCase):
                 self.assertEqual(voices[ids['m1:n3']], ('2' if rest_content else '1', 0, 1))
                 self.assertEqual(voices[ids['m1:n2']], ('1', 1, 1))
                 self.assertEqual(voices[ids['m1:n4']], ('2', 1, 1))
+
+    def test_document_worker_writes_confirmed_opening_meter_key_and_tempo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'attempt'
+            folder.mkdir()
+            export = folder / 'original.musicxml'
+            contents = FIXTURE.encode()
+            export.write_bytes(contents)
+            sha = hashlib.sha256(contents).hexdigest()
+            (folder / 'revision.json').write_text(json.dumps({
+                'musicxml': export.name, 'musicxml_sha256': sha, 'preview_part': 'P1'}), encoding='utf-8')
+            command = [sys.executable, str(ROOT / 'tools' / 'score-worker.py'), 'corrected-document', str(folder)]
+            state = {'folder': folder.name, 'options': {}}
+            (folder.parent / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+            plain = json.loads(subprocess.check_output(command))
+            state['options'] = {'meter': '2/2', 'key': 'Em', 'tempo': 72, 'pickup': None}
+            (folder.parent / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+            result = json.loads(subprocess.check_output(command))
+            self.assertFalse(result['hasProjectionEdits'])
+            self.assertEqual(result['noteIds'], plain['noteIds'])
+            first = importer.ET.fromstring(result['xml']).find('part/measure')
+            self.assertEqual((first.findtext('attributes/time/beats'), first.findtext('attributes/time/beat-type')), ('2', '2'))
+            self.assertEqual((first.findtext('attributes/key/fifths'), first.findtext('attributes/key/mode')), ('1', 'minor'))
+            self.assertEqual([child.tag for child in first.find('attributes')][:3], ['divisions', 'key', 'time'])
+            opening = first.findall('direction')
+            self.assertEqual(opening[0].findtext('direction-type/words'), 'Rubato')
+            self.assertIsNone(opening[0].find('sound'))
+            self.assertEqual(opening[1].findtext('direction-type/metronome/per-minute'), '72')
+            self.assertEqual(opening[1].find('sound').get('tempo'), '72')
+            self.assertEqual(opening[2].find('sound').get('tempo'), '100')
+            self.assertEqual(export.read_bytes(), contents)
 
     def test_document_worker_replays_saved_pitch_without_writing_or_accepting_a_changed_export(self):
         with tempfile.TemporaryDirectory() as tmp:

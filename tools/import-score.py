@@ -14,9 +14,9 @@ import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
+from copy import deepcopy
 from fractions import Fraction as F
 from importlib.metadata import version, PackageNotFoundError
-from itertools import groupby
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 from xml.etree import ElementTree as ET
@@ -547,6 +547,7 @@ def header_tempo(text):
 
 
 def convert(root, args, report):
+    root = deepcopy(root)
     parts = root.findall('part')
     if len(parts) > 1:
         names = {p.get('id'): p.findtext('part-name') for p in root.findall('part-list/score-part')}
@@ -606,6 +607,11 @@ def convert(root, args, report):
         raise ImportError(str(exc)) from exc
     for bar in source_repaired_bars:
         repairs.pop(str(bar))
+    for bar, joined in document.join_coincident_chords(measures, suppressed_rests).items():
+        report['warnings'].append({'measure': measures[bar].get('number', str(bar + 1)), 'index': bar,
+                                   'event': joined[0], 'message':
+                                   'Figuras simultáneas de igual duración en una misma voz se escriben como acorde '
+                                   'en el documento y en la práctica. Coteja el acorde con el original.'})
     delayed_ties = {} if review_source else None
     tie_links = document.tie_links(measures, delayed_ties)
     bridges = {}
@@ -1014,9 +1020,6 @@ def convert(root, args, report):
                 elif getattr(args, 'review_source', False):
                     report['partial_candidate'] = partial
             corrected = replacement_sequences = None
-            for events in streams.values():
-                if merge_simultaneous_chords(events):
-                    warn('Figuras simultáneas de igual duración se tocan como acorde. Coteja el MusicXML con el original.')
             auxiliary = defaultdict(list)
             for (staff, _), events in streams.items():
                 for event in events:
@@ -1293,29 +1296,6 @@ def convert(root, args, report):
         report['warnings'].append({'message': 'El modelo solo interpreta reguladores con intensidades escritas y coherentes en ambos extremos; los demás son visuales.'})
     song['notes'] = 'Importación local. Comprueba las notas y los compases con la partitura original antes de practicar.'
     return song
-
-
-def merge_simultaneous_chords(events):
-    """Fold plain, coincident attacks in one written voice into a practice chord."""
-    result, changed = [], False
-    for _, group in groupby(events, key=lambda event: event['start']):
-        same_attack = list(group)
-        first = same_attack[0]
-        if len(same_attack) > 1 and all(
-                not event['rest'] and not event.get('separate_figure') and not event.get('short') and
-                not event['ornament'] and (event['duration'], event['token']) == (first['duration'], first['token'])
-                for event in same_attack):
-            notes = [note for event in same_attack for note in event['notes']]
-            pitches = set().union(*(event['midis'] for event in same_attack))
-            if len(pitches) == len(notes):
-                result.append({**first, 'notes': notes, 'midis': pitches,
-                               **({'source_notes': [n for event in same_attack for n in event['source_notes']]}
-                                  if 'source_notes' in first else {})})
-                changed = True
-                continue
-        result.extend(same_attack)
-    events[:] = result
-    return changed
 
 
 def render_voice(events, length, directives, warn, trace=None, *, spacer=False):
