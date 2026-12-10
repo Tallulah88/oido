@@ -48,14 +48,16 @@ def invoke(argv, cwd, log, cancel, deadline, env=None):
 def merge_pages(importer, outputs, report=None, original_pages=None):
     roots = [importer.read_score(output) for output in outputs]
     parts = [root.findall('part') for root in roots]
-    if len(roots) > 1 and any(len(page) != 1 or not page[0].findall('measure') for page in parts):
-        raise ValueError('No se unieron las páginas: hay exportaciones vacías o con varias partes.')
+    if len(roots) > 1 and (len({len(page) for page in parts}) != 1 or not parts[0]
+                           or any(not part.findall('measure') for page in parts for part in page)):
+        raise ValueError('No se unieron las páginas: hay exportaciones vacías o con distinto número de partes.')
     if original_pages is not None:
         source_boxes = {}
-        target_part = parts[0][0].get('id') if len(roots) > 1 else None
-        for root, output, (image, page) in zip(roots, outputs, original_pages, strict=True):
+        targets = [part.get('id') for part in parts[0]]
+        for root, page_parts, output, (image, page) in zip(roots, parts, outputs, original_pages, strict=True):
+            order = {part.get('id'): k for k, part in enumerate(page_parts)}
             for part, rows in copisteria_note_boxes(root, output, image, page).items():
-                source_boxes.setdefault(part if len(roots) == 1 else target_part, []).extend(rows)
+                source_boxes.setdefault(part if len(roots) == 1 else targets[order[part]], []).extend(rows)
         if any(any(rows) for rows in source_boxes.values()):
             report['source_note_boxes'] = source_boxes
     if len(roots) == 1:
@@ -63,14 +65,16 @@ def merge_pages(importer, outputs, report=None, original_pages=None):
     target = roots[0]
     if report is not None:
         report['page_measure_counts'] = [len(page[0].findall('measure')) for page in parts]
-    for page in parts[1:]:
-        measures = page[0].findall('measure')
-        marker = measures[0].find('print')
-        if marker is None:
-            marker = importer.ET.Element('print')
-            measures[0].insert(0, marker)
-        marker.set('new-page', 'yes')
-        parts[0][0].extend(measures)
+    for k in range(len(parts[0])):
+        for page in parts[1:]:
+            measures = page[k].findall('measure')
+            if not k:
+                marker = measures[0].find('print')
+                if marker is None:
+                    marker = importer.ET.Element('print')
+                    measures[0].insert(0, marker)
+                marker.set('new-page', 'yes')
+            parts[0][k].extend(measures)
     return target
 
 

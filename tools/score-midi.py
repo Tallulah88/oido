@@ -211,8 +211,10 @@ def _score_groups(root, part_id):
 
 def _midi_groups(midi):
     groups = []
+    # Hands played from separate tracks are rarely tick-exact; attacks within a 1/24 quarter note form one chord.
+    tolerance = max(1, midi.get('ppq', 480) // 24)
     for note in midi['notes']:
-        if not groups or groups[-1]['tick'] != note['tick']:
+        if not groups or note['tick'] - groups[-1]['tick'] > tolerance:
             groups.append({'tick': note['tick'], 'pitches': []})
         groups[-1]['pitches'].append(note['pitch'])
     return groups

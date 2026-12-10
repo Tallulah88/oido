@@ -323,6 +323,132 @@ def verify_restarted_midi(url, fixture, headed, screenshots=None):
             page.screenshot(path=screenshots / 'oido-midi-persisted.png', full_page=True)
 
 
+def two_hands_fixture(work):
+    """A piano piece engraved as two independent one-staff parts, with a multitrack MIDI whose hands are slightly late."""
+    from omr_reference_probe import render
+    import struct
+
+    def bars(pitches, clef, last):
+        out = ''
+        for i, pitch in enumerate(pitches, 1):
+            attrs = ('<attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats>'
+                     f'<beat-type>4</beat-type></time><clef><sign>{clef[0]}</sign><line>{clef[1]}</line></clef></attributes>'
+                     if i == 1 else '')
+            out += f'<measure number="{i}">{attrs}{note(pitch, 8, "half")}{note(last, 8, "half")}</measure>'
+        return out
+
+    right, left = ['E5', 'G5', 'A5', 'F5'], ['C3', 'D3', 'E3', 'F3']
+    xml, pdf = work / 'two-hands.musicxml', work / 'two-hands.pdf'
+    xml.write_text('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part>'
+                   '<score-part id="P2"><part-name>Piano</part-name></score-part></part-list>'
+                   f'<part id="P1">{bars(right, ("G", 2), "C5")}</part>'
+                   f'<part id="P2">{bars(left, ("F", 4), "G2")}</part></score-partwise>', encoding='utf-8')
+    assert render(xml, pdf) == 1
+
+    def vlq(value):
+        out = [value & 0x7f]
+        value >>= 7
+        while value:
+            out.insert(0, (value & 0x7f) | 0x80)
+            value >>= 7
+        return bytes(out)
+
+    def track(attacks, tempo=False):
+        events = [(0, b'\xff\x51\x03' + (500000).to_bytes(3, 'big'))] if tempo else []
+        for tick, pitch in attacks:
+            events += [(tick, bytes((0x90, pitch, 80))), (tick + 900, bytes((0x80, pitch, 0)))]
+        events.sort(key=lambda item: (item[0], item[1][0] == 0x80))
+        body, previous = bytearray(), 0
+        for tick, event in events:
+            body += vlq(tick - previous) + event
+            previous = tick
+        body += b'\x00\xff\x2f\x00'
+        return b'MTrk' + struct.pack('>I', len(body)) + bytes(body)
+
+    right_attacks = [(bar * 1920 + beat * 960, midi_number(pitch[0], int(pitch[1])))
+                     for bar, first in enumerate(right) for beat, pitch in enumerate((first, 'C5'))]
+    left_attacks = [(bar * 1920 + beat * 960 + 6 + 3 * beat, midi_number(pitch[0], int(pitch[1])))
+                    for bar, first in enumerate(left) for beat, pitch in enumerate((first, 'G2'))]
+    midi = work / 'two-hands.mid'
+    midi.write_bytes(b'MThd' + struct.pack('>IHHH', 6, 1, 3, 480) + track([], True) + track(right_attacks) + track(left_attacks))
+    return pdf, midi, right, left
+
+
+def run_two_hands_workflow(url, work, headed, screenshots=None):
+    pdf, midi, right, left = two_hands_fixture(work)
+    title = 'Dos manos en partes separadas'
+    with sync_playwright() as playwright, playwright.chromium.launch(
+            channel='msedge', headless=not headed, args=['--mute-audio']) as browser:
+        page = browser.new_page(viewport={'width': 1366, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(url)
+        page.wait_for_function('() => window.oido?.sound.samples?.ready')
+        page.get_by_role('button', name='Importar partituras').click()
+        page.locator('[data-import-files]').set_input_files([str(pdf), str(midi)])
+        page.locator('[data-import-source]').select_option(label='two-hands.pdf · 1 páginas')
+        page.locator('[data-import-midi-source]').select_option(label='two-hands.mid')
+        page.get_by_label('Título', exact=True).fill(title)
+        page.get_by_role('button', name='Guardar pieza en el lote').click()
+        page.get_by_role('button', name='Convertir lote').click()
+        row = page.locator('[data-import-jobs] li').filter(has_text=title)
+        expect(row.get_by_role('button', name='Revisar')).to_be_visible(timeout=120_000)
+        job_id = row.locator('[data-action="review"]').get_attribute('data-job')
+
+        def review(job=job_id):
+            return page.request.get(url + f'/api/score-import/jobs/{job}/review').json()
+
+        report = review()['report']
+        selection = report['part_selection']
+        assert (selection['mode'], selection['parts'], selection['id']) == ('auto', ['P1', 'P2'], 'P1+P2'), selection
+        assert [p['id'] for p in report['source_parts']] == ['P1', 'P2']
+        assert report['midi_verification']['status'] == 'aligned', report['midi_verification']
+        assert not report['midi_verification']['units'], report['midi_verification']['units']
+
+        row.get_by_role('button', name='Revisar').click()
+        page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+        expect(page.locator('[data-voice="rh"]')).to_have_value(f'{right[0]}h C5h')
+        expect(page.locator('[data-voice="lh"]')).to_have_value(f'{left[0]}h G2h')
+        toggle = page.locator('[data-review-document-toggle]')
+        expect(toggle).to_be_visible(timeout=30_000)
+        if toggle.get_attribute('aria-expanded') == 'false':
+            toggle.click()
+        expect(page.locator('[data-review-document-image] img')).to_be_visible(timeout=60_000)
+        if screenshots:
+            screenshots.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=screenshots / 'oido-two-hands-document.png', full_page=True)
+        page.get_by_role('button', name='Ver partitura de práctica').click()
+        expect(page.locator('[data-review-score] svg')).to_be_visible()
+        expect(page.locator('[data-review-score] [data-notes~="48"]').first).to_be_visible()
+        expect(page.locator('[data-review-score] [data-notes~="76"]').first).to_be_visible()
+
+        details = page.locator('[data-part-review]')
+        details.locator('summary').click()
+        expect(details.locator('summary')).to_contain_text('P1 + P2')
+        boxes = details.locator('[data-part-choice]')
+        expect(boxes).to_have_count(2)
+        assert all(boxes.nth(i).is_checked() for i in range(2))
+        boxes.nth(1).uncheck()
+        before = {item['id'] for item in page.request.get(url + '/api/score-import/jobs').json()}
+        details.get_by_role('button', name='Crear revisión con estas partes').click()
+        deadline = time.monotonic() + 120
+        single = None
+        while time.monotonic() < deadline and not single:
+            for item in page.request.get(url + '/api/score-import/jobs').json():
+                if item['id'] not in before and item['status'] in ('revisar', 'error'):
+                    single = item
+            page.wait_for_timeout(500)
+        assert single, 'La revisión con una sola parte no terminó.'
+        original = review()
+        assert original['report']['part_selection']['id'] == 'P1+P2', 'La revisión anterior debe conservarse.'
+        only_first = review(single['id'])['report']
+        assert only_first.get('part_selection') is None and only_first['preview_part'] == 'P1', only_first.get('part_selection')
+        assert only_first['midi_verification']['status'] != 'aligned' or only_first['midi_verification']['units']
+        if errors:
+            raise AssertionError(errors)
+    return {'job_id': job_id, 'title': title}
+
+
 def run_discrepancy_review_workflow(url, work, headed, screenshots=None):
     from omr_reference_probe import render
 
@@ -2397,6 +2523,8 @@ if __name__ == '__main__':
     modes.add_argument('--valid-source', action='store_true', help='Exercise detector localization in a valid synthetic score')
     modes.add_argument('--discrepancy-review', action='store_true',
                        help='Exercise HOMR discrepancy adoption, undo, practice and persistence in Edge')
+    modes.add_argument('--two-hands', action='store_true',
+                       help='Exercise a piano score recognized as two independent parts, with a multitrack MIDI, in Edge')
     modes.add_argument('--midi-review', action='store_true',
                        help='Exercise PDF plus MIDI review, localized correction, undo/redo and persistence in Edge')
     parser.add_argument('--screenshots', type=Path)
@@ -2404,7 +2532,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.vector_evidence and not args.valid_source:
         parser.error('--vector-evidence requires --valid-source')
-    if args.pdf is None and not (args.repair_rhythm or args.valid_source or args.discrepancy_review or args.midi_review):
+    if args.pdf is None and not (args.repair_rhythm or args.valid_source or args.discrepancy_review or args.midi_review or args.two_hands):
         parser.error('a PDF is required unless a synthetic workflow is selected')
     with tempfile.TemporaryDirectory(prefix='oido-e2e-import-') as tmp:
         work = Path(tmp)
@@ -2412,7 +2540,7 @@ if __name__ == '__main__':
         python = env.get('OIDO_IMPORT_PYTHON') or str(Path(env['LOCALAPPDATA']) / 'Oido/import-env/Scripts/python.exe')
         pdf = work / 'minueto.pdf'
         if not (args.compare or args.repair_pitch or args.repair_rhythm or args.valid_source or
-                args.discrepancy_review or args.midi_review):
+                args.discrepancy_review or args.midi_review or args.two_hands):
             subprocess.run([python, '-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); '
                 'w.add_blank_page(width=595,height=842); w.append(sys.argv[1],pages=(0,1)); w.write(sys.argv[2])',
                 str(args.pdf), str(pdf)], check=True)
@@ -2435,6 +2563,9 @@ if __name__ == '__main__':
                 saved = run_discrepancy_review_workflow(url, work, args.headed, args.screenshots)
             elif args.midi_review:
                 saved = run_midi_assisted_workflow(url, work, args.headed, args.screenshots)
+            elif args.two_hands:
+                run_two_hands_workflow(url, work, args.headed, args.screenshots)
+                print('TWO HANDS E2E OK: Edge, automatic combination, multitrack MIDI, Verovio, practice and reusable part changes')
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')

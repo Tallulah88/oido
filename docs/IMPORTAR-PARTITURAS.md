@@ -311,3 +311,6 @@ Oído compara grupos de ataques y alturas entre el MusicXML reconocido y el MIDI
 
 El MIDI es evidencia de una interpretación, no una verdad de notación: no determina la duración escrita, puede diferir por repeticiones, rubato, arpegios u ornamentación y no confirma que pertenezca a la misma edición. Comprueba el arreglo y el PDF antes de aceptar una propuesta. En ausencia de MIDI, la importación PDF sigue disponible con la doble lectura Copisteria–HOMR; no se necesita asociar archivos para MusicXML directo. Los porcentajes de solapamiento mostrados describen la alineación, no precisión ni ahorro de tiempo humano.
 
+## Varias partes de piano
+
+Si el reconocimiento produce varias partes (p. ej. P1 y P2, una por mano), Oído detecta si forman una misma interpretación de piano (mismos compases, claves y registros complementarios) y propone combinarlas como `P1+P2` en dos pentagramas. Puede confirmarlo, invertir el orden o elegir otras partes con «Crear revisión con estas partes»; se reutiliza el reconocimiento sin reprocesar el PDF y la revisión anterior se conserva. Si no hay evidencia suficiente (instrumentos distintos o longitudes diferentes) no se combinan automáticamente. HOMR y el MIDI (multipista o no) se comparan contra la parte combinada.

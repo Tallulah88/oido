@@ -84,6 +84,30 @@ const importStage = { input: 'Archivo de entrada', preparation: 'Preparación de
   musicxml: 'Lectura del MusicXML', model: 'Validación en Oído' };
 const namedKeys = Object.keys(KEYS).map((key) => `<option value="${key}">${escape(keyName(key))}</option>`).join('');
 const keyOptions = '<option value="">Detectar</option>' + namedKeys;
+
+// Several MusicXML parts can be one piano performance (one part per hand); the choice is a '+'-joined id list.
+function partPicker(report, job) {
+  const parts = report.source_parts ?? report.parts ?? [];
+  if (parts.length < 2) return '';
+  const selected = new Set(String(job.options.part ?? report.part_selection?.parts?.join('+') ?? '').split('+').filter(Boolean));
+  const proposal = report.part_proposal;
+  if (!selected.size && proposal?.decision === 'combine') proposal.parts.forEach((id) => selected.add(id));
+  const evidence = proposal?.evidence?.length ? `<ul class="small muted">${proposal.evidence.map((e) => `<li>${escape(e)}</li>`).join('')}</ul>` : '';
+  const note = proposal?.decision === 'combine'
+    ? `<p class="small">Estas partes parecen las dos manos de una misma pieza de piano. ${evidence}</p>`
+    : proposal?.decision === 'independent' ? '<p class="small">Estas partes parecen instrumentos independientes; no se combinan automáticamente.</p>' : '';
+  return `<fieldset data-part-picker><legend>Partes de piano</legend>${note}
+    ${parts.map((p) => `<label><input type="checkbox" data-part-choice value="${escape(p.id)}"${selected.has(p.id) ? ' checked' : ''}>
+      ${escape(p.id)}${p.name ? ` · ${escape(p.name)}` : ''} · ${escape(p.measures)} ${p.measures === 1 ? 'compás' : 'compases'}${p.clefs?.length ? ` · claves ${escape(p.clefs.join('/'))}` : ''}</label>`).join('')}
+    <p class="small muted">Marca dos partes para combinarlas: la primera será el pentagrama superior y la segunda el inferior. Se conservan voces, silencios, ligaduras y dinámicas.</p></fieldset>`;
+}
+function pickedParts(pane, report) {
+  let ids = [...pane.querySelectorAll('[data-part-choice]:checked')].map((box) => box.value);
+  const order = report.part_proposal?.parts ?? [];
+  if (ids.length === 2 && order.length === 2 && order.every((id) => ids.includes(id))) ids = [...order];
+  if (ids.length === 2 && pane.querySelector('[data-part-swap]:checked')) ids.reverse();
+  return ids.join('+');
+}
 const meterOptions = (min) => [...Array.from({ length: 8 - min }, (_, i) => `${i + min}/4`), ...EXTRA_METERS]
   .map((time) => `<option>${time}</option>`).join('');
 const clefOptions = '<option value="treble">Clave de sol</option><option value="bass">Clave de fa</option>';
@@ -481,7 +505,8 @@ export function bindScoreImport({ sound, midi, installed }) {
         <summary>Volver a interpretar el MusicXML</summary>
         <p class="small muted">Crea otro borrador sin volver a reconocer el PDF. Se trasladan las correcciones vinculadas al MusicXML si siguen siendo compatibles. Esta revisión conserva todos sus cambios.</p>
         <button type="button" data-review-reanalyze>Crear otra revisión</button>
-      </details>` : ''}` : `${repair ? `<form data-review-repair>
+      </details>` : ''}
+      ${(report.source_parts?.length > 1) && canReuse && !job.compare ? `<details data-part-review><summary>${report.part_selection?.parts?.length > 1 ? `Partes combinadas: ${escape(report.part_selection.parts.join(' + '))}` : 'Partes de la partitura'}</summary>${partPicker(report, job)}<p class="small muted">Cambiar las partes crea otra revisión con el reconocimiento ya existente; esta revisión conserva todos sus cambios.</p><button type="button" data-review-parts>Crear revisión con estas partes</button></details>` : ''}` : `${repair ? `<form data-review-repair>
         <button type="button" data-repair-toggle aria-expanded="false" aria-controls="import-repair-editor">Corregir compás ${escape(repair.label)}</button>
         <div id="import-repair-editor" data-repair-fields hidden>
           <p>El compás debe sumar <strong>${escape(repair.beats)} negras en cada voz</strong>. Las figuras de partida vienen del reconocimiento, no de una lectura verificada. Corrige lo que veas en el original; no añadas un silencio para cuadrar si no está escrito.</p>
@@ -508,9 +533,7 @@ export function bindScoreImport({ sound, midi, installed }) {
           </details></form>` : ''}
         ${Object.keys(job.options.repairs ?? {}).length || Object.keys(job.options.partials ?? {}).length ? '<p class="small">Hay correcciones guardadas para el reconocimiento actual. <button type="button" data-review-discard>Descartar correcciones de compás</button></p>' : ''}
         <form data-review-retry><div class="import-fields">
-        <label>Parte de piano ${report.parts?.length > 1 ? `<select name="part" required><option value="">Elige la parte del original</option>
-          ${report.parts.map((p) => `<option value="${escape(p.id)}"${p.id === job.options.part ? ' selected' : ''}>${escape(p.id)}${p.name ? ` · ${escape(p.name)}` : ''} · ${escape(p.measures)} ${p.measures === 1 ? 'compás' : 'compases'}</option>`).join('')}</select>` :
-          `<input name="part" value="${escape(job.options.part)}" placeholder="P1">`}</label>
+        ${(report.source_parts ?? report.parts)?.length > 1 ? partPicker(report, job) : `<label>Parte de piano <input name="part" value="${escape(job.options.part)}" placeholder="P1"></label>`}
         <label>Compás inicial <select name="meter">${$('add').elements.meter.innerHTML}</select></label>
         <label>Armadura inicial <select name="key">${keyOptions}</select></label>
         <label>Anacrusa confirmada (en negras) <input name="pickup" type="number" min=".25" max="6.75" step=".25" value="${escape(job.options.pickup)}"></label>
@@ -1579,7 +1602,8 @@ export function bindScoreImport({ sound, midi, installed }) {
       q('[data-review-retry]').onsubmit = act(async (event) => {
         if (unsavedRepair) throw new Error('Aplica o descarta el borrador de figuras antes de reintentar.');
         const form = event.target, values = new FormData(form);
-        await api(`jobs/${job.id}/start`, 'POST', { part: values.get('part'), meter: meterValue(values.get('meter')),
+        if ((report.source_parts ?? report.parts)?.length > 1 && !pickedParts(form, report)) throw new Error('Elige la parte o las dos partes de piano del original.');
+        await api(`jobs/${job.id}/start`, 'POST', { part: (report.source_parts ?? report.parts)?.length > 1 ? pickedParts(form, report) : values.get('part'), meter: meterValue(values.get('meter')),
           key: values.get('key') || null, pickup: Number(values.get('pickup')) || null,
           tempo: Number(values.get('tempo')) || null, dpi: Number(values.get('dpi')) || null,
           contrast: values.get('dpi') === 'contrast', reuse: values.get('dpi') === 'reuse', homrHeader: values.has('homrHeader') });
@@ -1591,6 +1615,21 @@ export function bindScoreImport({ sound, midi, installed }) {
       return;
     }
     const form = q('[data-review-form]');
+    const partsButton = q('[data-review-parts]');
+    if (partsButton) partsButton.onclick = act(async () => {
+      if (partsButton.disabled) return;
+      await saveQueue;
+      if (JSON.stringify(changes()) !== savedChanges) throw new Error('Guarda los cambios del borrador antes de cambiar las partes.');
+      const part = pickedParts(q('[data-part-review]'), report);
+      if (!part) throw new Error('Elige la parte o las dos partes de piano.');
+      partsButton.disabled = true;
+      try {
+        await api(`jobs/${job.id}/reanalyze`, 'POST', { attempt: job.folder, part });
+        setup();
+        await refreshJobs();
+        message('Nueva revisión en cola con las partes elegidas. El borrador anterior no ha cambiado.');
+      } finally { partsButton.disabled = false; }
+    });
     const reanalyze = q('[data-review-reanalyze]');
     if (reanalyze) reanalyze.onclick = act(async () => {
       if (reanalyze.disabled) return;

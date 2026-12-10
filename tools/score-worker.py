@@ -88,6 +88,7 @@ def run(action, directory, value):
         options = state['options']
         root = importer.read_score(export)
         part = report.get('preview_part') or options.get('part')
+        root = importer.select_parts(root, part)
         parts = root.findall('part')
         if not part and len(parts) == 1:
             part = parts[0].get('id')
@@ -123,8 +124,9 @@ def run(action, directory, value):
         return {**scope, 'xml': xml, 'noteIds': ids}
     if action == 'legacy-preview':
         report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
-        parts = importer.read_score(directory).findall('part')
-        if selected := report.get('preview_part') or value:
+        selected = report.get('preview_part') or value
+        parts = importer.select_parts(importer.read_score(directory), selected).findall('part')
+        if selected:
             parts = [part for part in parts if part.get('id') == selected]
         if len(parts) != 1:
             return {'measures': []}
@@ -280,8 +282,9 @@ def legacy_pitches(directory, source_folder):
     spec = importlib.util.spec_from_file_location('score_verification', Path(__file__).with_name('score-verification.py'))
     verification = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verification)
-    parts = importer.read_score(directory / report['musicxml']).findall('part')
-    if part_id := report.get('preview_part'):
+    part_id = report.get('preview_part')
+    parts = importer.select_parts(importer.read_score(directory / report['musicxml']), part_id).findall('part')
+    if part_id:
         parts = [part for part in parts if part.get('id') == part_id]
     if len(parts) != 1:
         return {'findings': []}

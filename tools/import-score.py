@@ -14,7 +14,7 @@ import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
-from copy import deepcopy
+from copy import copy, deepcopy
 from fractions import Fraction as F
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
@@ -28,6 +28,9 @@ document_spec.loader.exec_module(document)
 midi_spec = spec_from_file_location('score_midi', Path(__file__).with_name('score-midi.py'))
 score_midi = module_from_spec(midi_spec)
 midi_spec.loader.exec_module(score_midi)
+parts_spec = spec_from_file_location('score_parts', Path(__file__).with_name('score-parts.py'))
+score_parts = module_from_spec(parts_spec)
+parts_spec.loader.exec_module(score_parts)
 LIMIT = 16 * 1024 * 1024
 MAJOR = dict(enumerate(('Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'), -7))
 MINOR = dict(enumerate(('Abm', 'Ebm', 'Bbm', 'Fm', 'Cm', 'Gm', 'Dm', 'Am', 'Em', 'Bm', 'F#m', 'C#m', 'G#m', 'D#m', 'A#m'), -7))
@@ -592,10 +595,71 @@ def header_tempo(text):
     return {'status': 'candidate', 'bpm': int(bpm), 'unit': unit, 'dotted': dotted, 'rate': rate}
 
 
+def select_parts(root, spec):
+    """Rebuild the part a saved revision refers to: a single id, or `A+B` for combined parts."""
+    ids = score_parts.parse_selection(spec)
+    if len(ids) < 2:
+        return root
+    try:
+        return score_parts.merge(root, ids)[0]
+    except score_parts.PartError as exc:
+        raise ImportError(str(exc)) from exc
+
+
+def prepare_parts(root, args, report=None):
+    """Apply an explicit multi-part choice or an evidenced automatic one; never guess between instruments."""
+    spec = getattr(args, 'part', None)
+    original = root
+    parts = score_parts.describe(root)
+    proposal = score_parts.propose(root) if len(parts) > 1 else None
+    if report is not None and len(parts) > 1:
+        report['source_parts'] = [{k: p[k] for k in ('id', 'name', 'measures', 'staves', 'clefs', 'notes', 'range')} for p in parts]
+        report['parts'] = [{k: p[k] for k in ('id', 'name', 'measures')} for p in parts]
+        report['part_proposal'] = {k: proposal[k] for k in ('decision', 'parts', 'evidence')}
+    mode = 'manual'
+    ids = score_parts.parse_selection(spec)
+    if not spec and proposal and proposal['decision'] == 'combine':
+        ids, mode = proposal['parts'], 'auto'
+    if len(ids) < 2:
+        return root
+    try:
+        root, info = score_parts.merge(original, ids)
+    except score_parts.PartError as exc:
+        raise ImportError(str(exc)) from exc
+    args.part = info['id']
+    if report is not None:
+        report['part_selection'] = {'mode': mode, 'parts': ids, 'id': info['id'], 'staves': info['staves'],
+                                    'warnings': info['warnings'],
+                                    'evidence': proposal['evidence'] if mode == 'auto' and proposal else []}
+        for warning in info['warnings']:
+            report['warnings'].append({'message': warning})
+        boxes = score_parts.merge_boxes(original, report.get('source_note_boxes') or {}, ids)
+        if boxes is not None:
+            report.setdefault('source_note_boxes', {})[info['id']] = boxes
+    return root
+
+
+def recheck_selection(root, report, workspace):
+    """Compare the combined part with the stored second reading; pure computation, no new recognition."""
+    name = (report.get('second_reading') or {}).get('musicxml')
+    if not report.get('part_selection') or not name or not (workspace / name).is_file():
+        return
+    spec = spec_from_file_location('score_crosscheck', Path(__file__).with_name('score-crosscheck.py'))
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    second = workspace / name
+    try:
+        report['crosscheck'] = module.crosscheck(root, read_score(second), primary_sha=report.get('musicxml_sha256'),
+                                                 secondary_sha=module.sha256(second.read_bytes()))
+    except IMPORT_ERRORS as exc:
+        report['crosscheck'] = None
+        report['warnings'].append({'message': f'No se pudo comparar la partitura combinada con la segunda lectura: {exc}'})
+
+
 def convert(root, args, report):
     root = deepcopy(root)
     parts = root.findall('part')
-    if len(parts) > 1:
+    if len(parts) > 1 and not report.get('part_selection'):
         names = {p.get('id'): p.findtext('part-name') for p in root.findall('part-list/score-part')}
         report['parts'] = [{'id': p.get('id'), 'name': names.get(p.get('id')), 'measures': len(p.findall('measure'))}
                            for p in parts if p.get('id')]
@@ -1629,8 +1693,10 @@ def adaptive_recognition(source, args, executable, workspace, report):
             root = read_score(entry)
             parsed = True
             trial['stage'] = 'musicxml'
-            structure, signature = musical_structure(root, args.part)
-            song = convert(root, args, trial)
+            trial_args = copy(args)
+            root = prepare_parts(root, trial_args)
+            structure, signature = musical_structure(root, trial_args.part)
+            song = convert(root, trial_args, trial)
             draft = folder / 'borrador.json'
             write_json(draft, song)
             trial['stage'] = 'model'
@@ -1737,7 +1803,8 @@ def make_draft(source, args, workspace):
             for block in iter(lambda: exported.read(64 * 1024), b''):
                 digest.update(block)
         report['musicxml_sha256'] = digest.hexdigest()
-        root = read_score(source)
+        root = prepare_parts(read_score(source), args, report)
+        recheck_selection(root, report, workspace)
         if getattr(args, 'compare_engine', None) == 'homr':
             homr_header_measures(root, report, getattr(args, 'homr_header_confirmed', False))
         if midi_file := getattr(args, 'midi_file', None):
