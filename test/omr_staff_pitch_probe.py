@@ -119,7 +119,8 @@ def reference_rasters(folder, scratch):
             if node.find('pitch') is not None:
                 identifier = importer.document.event_id(i, j)
                 node.set('id', f'oido-{identifier.replace(":", "-")}')
-                oracle[node.get('id')] = (int(node.findtext('staff', '1')), diatonic(node),
+                position, alter = written_pitch(node)
+                oracle[node.get('id')] = (int(node.findtext('staff', '1')), position, alter,
                                           clefs == expected_clefs and (i, j) not in octave_spans)
             j += 1
     labelled = scratch / 'reference.musicxml'
@@ -134,20 +135,22 @@ def reference_rasters(folder, scratch):
     return {'render-200': image, 'degraded-200': degraded_image(image), 'public-plain-native': image}, truth
 
 
-def diatonic(note):
-    step, octave, _ = importer.document.pitch_coordinates(note)
-    return octave * 7 + STEPS.index(step)
+def written_pitch(note):
+    step, octave, alter = importer.document.pitch_coordinates(note)
+    return octave * 7 + STEPS.index(step), alter
 
 
 def natural_pitch(ink, groups, heads, truth, baseline):
     result = Counter(linked=len(heads), labelled=0, unsupported_clef_or_octava=0,
                      natural_errors=0, exact_diatonic_proposals=0, false_alerts=0,
                      wrong_proposals_on_errors=0, errors_with_no_action=0, no_support=0, ambiguous=0,
-                     baseline_detected_errors=0, baseline_false_alerts=0, baseline_proposals=0)
+                     baseline_detected_errors=0, baseline_false_alerts=0, baseline_proposals=0,
+                     alteration_only_errors=0, alteration_only_with_geometry_alert=0,
+                     alteration_only_with_baseline_alert=0)
     by_position = {key: Counter(dict.fromkeys(result, 0)) for key in ('between', 'outside', 'unknown_system')}
     matches = [[i for i, (point, *_) in enumerate(truth) if dist(point, centre) <= 6] for centre, *_ in heads]
     occurrences = Counter(i for choices in matches for i in choices)
-    for choices, (centre, exported_system, exported_pitch, source_id) in zip(matches, heads, strict=True):
+    for choices, (centre, exported_system, (exported_pitch, exported_alter), source_id) in zip(matches, heads, strict=True):
         system = exported_system - 1
         nearby = [pair for pair in zip(groups[::2], groups[1::2])
                   if pair[0][0] - (pair[0][1] - pair[0][0]) * .75 <= centre[1]
@@ -163,16 +166,19 @@ def natural_pitch(ink, groups, heads, truth, baseline):
         position['linked'] += 1
         if len(choices) != 1 or occurrences[choices[0]] != 1:
             continue
-        expected_staff, expected_pitch, supported = truth[choices[0]][1:]
+        expected_staff, expected_pitch, expected_alter, supported = truth[choices[0]][1:]
         count('labelled')
         if not supported:
             count('unsupported_clef_or_octava')
             continue
         error = expected_pitch != exported_pitch
+        alteration_only = not error and expected_alter != exported_alter
         count('natural_errors', error)
+        count('alteration_only_errors', alteration_only)
         if finding := baseline.get(source_id):
             count('baseline_detected_errors' if error else 'baseline_false_alerts')
             count('baseline_proposals', 'proposal' in finding)
+            count('alteration_only_with_baseline_alert', alteration_only)
         options = candidates(ink, pair, centre) if pair is not None else []
         if len(options) != 1:
             count('ambiguous' if options else 'no_support')
@@ -181,6 +187,7 @@ def natural_pitch(ink, groups, heads, truth, baseline):
             count('errors_with_no_action', error)
         elif not error:
             count('false_alerts')
+            count('alteration_only_with_geometry_alert', alteration_only)
         else:
             count('exact_diatonic_proposals' if options[0] == (expected_staff, expected_pitch)
                   else 'wrong_proposals_on_errors')
@@ -230,7 +237,7 @@ def cached(folder, reference=None):
                     left, top, w, h = hit['box']
                     dx, dy, dw, dh = hit['highlight']
                     heads.append((((left + (dx + dw / 2) * w) * size[0], (top + (dy + dh / 2) * h) * size[1]),
-                                  hit['system'], diatonic(note), (index, i)))
+                                  hit['system'], written_pitch(note), (index, i)))
             baseline = verification.geometric_pitches(measures, regions)
             results[path.parent.name]['natural'] = natural_pitch(ink, groups, heads, reference[1], baseline)
     if not results:
