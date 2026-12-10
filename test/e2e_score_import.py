@@ -1132,6 +1132,12 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
             compiled = work / 'traceability-draft.json'
             compiled.write_text(json.dumps(result['draft']), encoding='utf-8')
             print('PRACTICE FIDELITY [matched, reference, compiled]:', model_notes(importer.read_score(xml), compiled))
+        expect(page.locator('[data-review-document-image] img')).to_be_visible()
+        first_note = page.locator('[data-figure-id="m1:n1"]')
+        expect(first_note).to_be_visible()
+        first_note.click()
+        expect(page.locator('.import-region-highlight')).to_be_visible()
+        page.get_by_role('button', name='Así se practica').click()
         expect(page.locator('[data-review-score] svg')).to_be_visible()
         figure = page.locator('[data-review-score] [data-figure-staff="0"][data-figure-index="0"] .score-figure-hit').first
         highlight = page.locator('.import-region-highlight')
@@ -1290,7 +1296,12 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         expect(editor.get_by_label('Nota', exact=True)).to_have_value('D')
         related.click()
         page.get_by_role('button', name='Confirmar C5 tras cotejar').click()
-        expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)
+        try:
+            expect(page.locator('[data-review-score] [data-notes="72"]')).to_have_count(1, timeout=30_000)
+        except AssertionError as error:
+            latest = json.loads(state_path.read_bytes())
+            raise AssertionError((page.locator('[data-import-message]').text_content(), latest['status'],
+                                  latest.get('error'), latest['folder'] == state['folder'])) from error
         corrected = review()
         assert corrected['verifiedBars'] == [1]
         assert corrected['report']['review_document'] == report['review_document']
@@ -1311,9 +1322,11 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         header_pdf = header.pdf(format='A4')
         header.close()
         page.get_by_role('button', name='Volver al lote').click()
+        header_source = xml.read_text(encoding='utf-8').replace('</measure>',
+            f'{BACK}{note("G4", 8, "half", voice=2)}</measure>', 1)
         page.locator('[data-import-files]').set_input_files([
             {'name': 'cabecera.pdf', 'mimeType': 'application/pdf', 'buffer': header_pdf},
-            {'name': 'metronomo.musicxml', 'mimeType': 'application/xml', 'buffer': xml.read_bytes()},
+            {'name': 'metronomo.musicxml', 'mimeType': 'application/xml', 'buffer': header_source.encode()},
         ])
         page.locator('[data-import-source]').select_option(label='metronomo.musicxml')
         if not page.locator('[data-import-reference-source]').is_visible():
@@ -1356,6 +1369,11 @@ def run_valid_source_workflow(url, work, headed, screenshots=None, vector_eviden
         expect(image).to_be_visible()
         page.wait_for_function('() => document.querySelector("[data-review-document-image] img")?.naturalWidth > 0')
         expect(page.locator('[data-review-document-status]')).to_contain_text('no incorpora todos los ajustes')
+        secondary = page.locator('[data-figure-id="m1:n3"]')
+        expect(secondary).to_be_visible()
+        secondary.click()
+        expect(page.locator('[data-review-document-status]')).to_contain_text('voz 2')
+        expect(page.locator('[data-correction]').get_by_label('Nota', exact=True)).to_have_value('G')
         page.get_by_role('button', name='Así se practica').click()
         expect(notation).to_be_visible()
         assert notation.inner_html() == original_svg

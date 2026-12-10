@@ -1662,9 +1662,16 @@ export function bindScoreImport({ sound, midi, installed }) {
     const documentStatus = q('[data-review-document-status]');
     const documentImage = q('[data-review-document-image]');
     let documentRequest = 0;
-    async function showDocument() {
-      const request = ++documentRequest;
-      const isCurrent = () => request === documentRequest && pane.contains(form) && !documentPane.hidden;
+    function setDocumentVisible(visible) {
+      documentPane.hidden = !visible;
+      documentToggle.setAttribute('aria-expanded', String(visible));
+      documentToggle.textContent = visible ? 'Así se practica' : 'Ver documento guardado';
+      q('[data-review-score]').hidden = visible;
+    }
+    async function showDocument(automatic = false) {
+      const request = ++documentRequest, currentBar = current;
+      const isCurrent = () => request === documentRequest && currentBar === current && dialog.open &&
+        pane.contains(form) && (automatic || !documentPane.hidden);
       documentImage.replaceChildren();
       documentStatus.textContent = 'Grabando el MusicXML guardado…';
       try {
@@ -1672,11 +1679,16 @@ export function bindScoreImport({ sound, midi, installed }) {
         if (!Number.isInteger(measure?.index)) throw new Error('Este compás no tiene un vínculo con el MusicXML.');
         const params = new URLSearchParams({ attempt: job.folder, measure: measure.index });
         const result = await api(`jobs/${job.id}/engraving?${params}`);
-        if (!isCurrent()) return;
+        if (!isCurrent() || (automatic && (result.warnings || result.hasProjectionEdits ||
+          result.unmaterializedMeasures.length || !result.hitboxes.some(({ id }) =>
+            findPracticeFigure(measure, measure.notes?.findIndex((note) => note.id === id)))))) return;
         const blob = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
         const img = document.createElement('img');
         img.alt = `Página ${result.page} del MusicXML guardado`;
-        img.addEventListener('load', () => URL.revokeObjectURL(blob), { once: true });
+        img.addEventListener('load', () => {
+          URL.revokeObjectURL(blob);
+          if (automatic && isCurrent()) setDocumentVisible(true);
+        }, { once: true });
         img.addEventListener('error', () => {
           URL.revokeObjectURL(blob);
           if (isCurrent()) documentStatus.textContent = 'No se pudo mostrar el grabado. La vista de práctica sigue disponible.';
@@ -1684,23 +1696,80 @@ export function bindScoreImport({ sound, midi, installed }) {
         documentStatus.textContent = result.unmaterializedMeasures.length || result.hasProjectionEdits
           ? 'El documento no incorpora todos los ajustes de práctica o las correcciones en curso.'
           : result.warnings ? 'El grabador comunicó incidencias. Coteja este documento con el original.'
-            : 'MusicXML guardado. Usa la vista de práctica para editar o escuchar.';
+            : 'MusicXML guardado. Selecciona una figura vinculada del compás o vuelve a la vista de práctica.';
+        const sheet = document.createElement('div');
+        sheet.className = 'import-document-sheet';
+        const overlapChoices = document.createElement('div');
+        overlapChoices.className = 'import-actions';
+        const hits = result.hitboxes.flatMap(({ id, box }) => {
+          const source = measure.notes?.findIndex((note) => note.id === id);
+          const selection = findPracticeFigure(measure, source);
+          if (!selection) return [];
+          const note = measure.notes[source];
+          const label = `${note.rest ? 'Silencio' : writtenPitch(note)} · pentagrama ${note.staff}, voz ${note.voice}`;
+          return [{ id, source, box, label }];
+        });
+        function selectHit(hit) {
+          const match = findPracticeFigure(measure, hit.source);
+          if (!match) {
+            documentStatus.textContent = 'La figura ya no coincide con la edición actual. Revisa la vista de práctica.';
+            return;
+          }
+          editor.select(match.staff, match.ordinal);
+          if (!locateSourceNote(measure.index, hit.source, true)) locateMeasure(measure.index);
+          documentStatus.textContent = `Seleccionada: ${hit.label}.`;
+        }
+        for (const hit of hits) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'import-document-hit';
+          button.dataset.figureId = hit.id;
+          button.setAttribute('aria-label', hit.label);
+          button.title = hit.label;
+          const [x, y, w, h] = hit.box;
+          Object.assign(button.style, { left: `${100 * x}%`, top: `${100 * y}%`, width: `${100 * w}%`, height: `${100 * h}%` });
+          button.onclick = (event) => {
+            overlapChoices.replaceChildren();
+            const rect = sheet.getBoundingClientRect();
+            const px = (event.clientX - rect.left) / rect.width, py = (event.clientY - rect.top) / rect.height;
+            const candidates = event.detail ? hits.filter(({ box: [l, t, bw, bh] }) =>
+              px >= l && px <= l + bw && py >= t && py <= t + bh) : [];
+            if (candidates.length < 2) return selectHit(hit);
+            documentStatus.textContent = 'Hay varias figuras en este punto. Elige cuál quieres editar.';
+            for (const candidate of candidates) {
+              const choice = document.createElement('button');
+              choice.type = 'button';
+              choice.textContent = candidate.label;
+              choice.onclick = () => { overlapChoices.replaceChildren(); selectHit(candidate); };
+              overlapChoices.append(choice);
+            }
+            overlapChoices.firstElementChild.focus();
+          };
+          sheet.append(button);
+        }
         img.src = blob;
-        documentImage.replaceChildren(img);
+        sheet.prepend(img);
+        documentImage.replaceChildren(sheet, overlapChoices);
       } catch (error) {
         if (isCurrent()) documentStatus.textContent = error.message;
       }
     }
     if (documentToggle) documentToggle.onclick = () => {
-      documentPane.hidden = !documentPane.hidden;
-      documentToggle.setAttribute('aria-expanded', String(!documentPane.hidden));
-      documentToggle.textContent = documentPane.hidden ? 'Ver documento guardado' : 'Así se practica';
-      q('[data-review-score]').hidden = !documentPane.hidden;
+      setDocumentVisible(documentPane.hidden);
       if (documentPane.hidden) {
         documentRequest++;
         documentImage.replaceChildren();
       } else void showDocument();
     };
+    function findPracticeFigure(measure, source) {
+      if (!Number.isInteger(source) || source < 0) return null;
+      const matches = fields.flatMap(({ dataset: { voice } }, staff) => {
+        if (changedSourceBars?.[voice]?.includes(current) || voices[voice][current] !== openedVoices[voice][current]) return [];
+        return (measure.figure_sources?.[voice] ?? []).flatMap((identity, ordinal) =>
+          identity === source ? [{ staff, ordinal }] : []);
+      });
+      return matches.length === 1 ? matches[0] : null;
+    }
     function updateScore() {
       editableFragment = null;
       showOriginal(current);
@@ -1858,17 +1927,15 @@ export function bindScoreImport({ sound, midi, installed }) {
       message('');
       updateScore();
       if (Number.isInteger(event)) {
-        const sources = report.measures[index]?.figure_sources;
-        const matches = fields.flatMap((field, staff) => {
-          const key = field.dataset.voice;
-          if (changedSourceBars?.[key]?.includes(current) || voices[key][current] !== openedVoices[key][current]) return [];
-          return (sources?.[key] ?? []).flatMap((source, ordinal) => source === event ? [{ staff, ordinal }] : []);
-        });
-        if (matches.length === 1) editor.select(matches[0].staff, matches[0].ordinal);
+        const match = findPracticeFigure(report.measures[index], event);
+        if (match) editor.select(match.staff, match.ordinal);
         if (!locateSourceNote(index, event)) locateMeasure(index);
       } else locateMeasure(index);
       showCoverage();
     }, current);
+    if (documentToggle && job.pdf && !pendingFigures && !pendingRepair && !Object.keys(changedSourceBars ?? {}).length) {
+      void showDocument(true);
+    }
   }
 
   document.addEventListener('click', act(async (event) => {

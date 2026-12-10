@@ -1109,11 +1109,10 @@ def convert(root, args, report):
                         bars[staff, j] = render_voice(events, length, {**directives, **edited_clefs}, warn)
                         continue
                     replacement = corrected and corrected.get(voice_id)
-                    trace = [] if boxes and not replacement else None
+                    trace = [] if (review_source or boxes) and not replacement else None
                     bars[staff, j] = (' '.join([*directives.values(), replacement]) if replacement
                                       else render_voice(streams[staff, voice], length, directives, warn, trace))
                     if trace:
-                        trace = [ordinal if str(ordinal) in boxes else None for ordinal in trace]
                         if any(ordinal is not None for ordinal in trace):
                             voice_key = ('rh' if staff == 1 else 'lh') + ('2' if j else '')
                             info.setdefault('figure_sources', {})[voice_key] = trace
@@ -1122,12 +1121,12 @@ def convert(root, args, report):
                     if review_source:
                         info['practice_lanes'][lane] = {'staff': staff, 'voice': voices[0], 'hand': None,
                                                         'reason': 'mixed-duration-chord'}
-                    trace = [] if boxes else None
+                    trace = [] if review_source or boxes else None
                     bars[staff, 1] = render_voice(short_events, length, {}, warn, trace, spacer=True)
                     max_voices[staff] = 2
-                    if trace and any(str(ordinal) in boxes for ordinal in trace):
+                    if trace and any(ordinal is not None for ordinal in trace):
                         key2 = 'rh2' if staff == 1 else 'lh2'
-                        info.setdefault('figure_sources', {})[key2] = [n if str(n) in boxes else None for n in trace]
+                        info.setdefault('figure_sources', {})[key2] = trace
                     mixed_projection = True
             if not streams:
                 warn('Compás sin notas ni silencios reconocidos.')

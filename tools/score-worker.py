@@ -4,8 +4,10 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import math
 from pathlib import Path
 from fractions import Fraction
+import re
 import sys
 
 spec = importlib.util.spec_from_file_location('import_score', Path(__file__).with_name('import-score.py'))
@@ -129,7 +131,8 @@ def engrave_document(xml, note_ids, measure):
             raise
         raise ValueError('Falta Verovio en el entorno local de importación.') from exc
     toolkit = verovio.toolkit()
-    toolkit.setOptions({'breaks': 'auto', 'scale': 45, 'pageWidth': 1800, 'adjustPageHeight': True})
+    toolkit.setOptions({'breaks': 'auto', 'scale': 45, 'pageWidth': 1800, 'adjustPageHeight': True,
+                        'svgBoundingBoxes': True})
     if not toolkit.loadData(xml):
         raise ValueError('Verovio no pudo interpretar este MusicXML.')
     prefix = importer.document.measure_id(measure) + ':'
@@ -140,7 +143,50 @@ def engrave_document(xml, note_ids, measure):
     svg = toolkit.renderToSVG(page)
     if not svg:
         raise ValueError('No se pudo grabar la página del documento.')
-    return {'svg': svg, 'page': page, 'warnings': bool(toolkit.getLog().strip())}
+    return {'svg': svg, 'page': page, 'warnings': bool(toolkit.getLog().strip()),
+            'hitboxes': note_hitboxes(svg, {key: value for key, value in note_ids.items() if key.startswith(prefix)})}
+
+
+def note_hitboxes(svg, note_ids):
+    root = importer.ET.fromstring(svg)
+    ns = '{http://www.w3.org/2000/svg}'
+    canvas = root.find(f"{ns}svg[@class='definition-scale']")
+    if canvas is None:
+        return []
+    margin = canvas.find(f"{ns}g[@class='page-margin']")
+    if margin is None:
+        return []
+    offset = re.fullmatch(r'translate\((-?\d+),\s*(-?\d+)\)', margin.get('transform', ''))
+    viewport = canvas.get('viewBox', '').split()
+    if not offset or len(viewport) != 4:
+        return []
+    dx, dy = map(int, offset.groups())
+    x0, y0, width, height = map(float, viewport)
+    if width <= 0 or height <= 0:
+        return []
+    parents = {node: parent for parent in margin.iter() for node in parent}
+    by_id = {node.get('id'): node for node in margin.iter() if node.get('id')}
+    hits = []
+    for key, identity in note_ids.items():
+        node = by_id.get(identity)
+        box = by_id.get('bbox-' + identity)
+        if node is None or box is None or parents.get(box) is not node:
+            continue
+        rect = box.find(f'{ns}rect')
+        if rect is None or box.get('transform') or rect.get('transform'):
+            continue
+        while node is not margin and not node.get('transform'):
+            node = parents[node]
+        if node is not margin:
+            continue
+        x, y, w, h = (float(rect.get(attr, 'nan')) for attr in ('x', 'y', 'width', 'height'))
+        if not all(math.isfinite(n) for n in (x, y, w, h)) or w <= 0 or h <= 0:
+            continue
+        left, top = (x + dx - x0) / width, (y + dy - y0) / height
+        w, h = w / width, h / height
+        if 0 <= left < left + w <= 1 and 0 <= top < top + h <= 1:
+            hits.append({'id': key, 'box': [left, top, w, h]})
+    return hits
 
 
 def legacy_pitches(directory, source_folder):
