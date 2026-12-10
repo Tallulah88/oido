@@ -24,6 +24,18 @@ test('captures only the changed voice sequence, preserving unrelated checks and 
     operations), /otra lectura/);
   report.measures[1].practice_lanes.rh2 = { staff: 1, voice: 'A:1', reason: 'mixed-duration-chord' };
   assert.deepEqual(captureFigureEdits(draft, report, edit), { overrides: edit, operations: [] });
+
+  const mixed = { rh: 'F4h | D4q F4e G4e | E4h' };
+  const captured = captureFigureEdits(draft, report, mixed);
+  assert.deepEqual(captured.overrides, edit);
+  assert.deepEqual(captured.operations.map(({ target }) => target.id), ['m1']);
+  const reopened = projectFigureEdits(draft, report, captured.operations, captured.overrides);
+  assert.deepEqual(reopened, mixed);
+  assert.deepEqual(captureFigureEdits(draft, report, reopened), captured);
+  assert.deepEqual(projectFigureEdits(draft, report, captured.operations), { rh: 'F4h | D4h | E4h' });
+  assert.deepEqual(reviewCoverage(draft, { ...state, edits: reopened }, report), [2]);
+  const incomplete = { rh: 'C4h | F4h' };
+  assert.deepEqual(captureFigureEdits(draft, report, incomplete), { overrides: incomplete, operations: [] });
 });
 
 test('upgrades old confirmations and invalidates only the edited measure', () => {
