@@ -423,7 +423,8 @@ export function bindScoreImport({ sound, midi, installed }) {
           <button type="button" data-wedge-add>Añadir regulador</button>
         </details>
         <div class="import-actions"><button type="button" data-review-update>Comprobar cambios</button>
-          <button type="button" data-review-save>Guardar borrador</button></div>
+         <button type="button" data-review-save>Guardar borrador</button>
+         <p class="small" data-review-save-status role="status"></p></div>
         <label><input type="checkbox" name="approved" required> He cotejado esta versión y quiero usarla para practicar.</label>
         <button type="submit" class="primary">Añadir a la biblioteca</button>
       </form>${canReuse && !job.compare ? `<details>
@@ -1715,16 +1716,46 @@ export function bindScoreImport({ sound, midi, installed }) {
         showCoverage();
       } finally { verifyBar.disabled = false; }
     });
+    const checkChanges = q('[data-review-update]'), saveDraft = q('[data-review-save]');
+    const saveStatus = q('[data-review-save-status]');
+    let formRevision = 0;
+    function showSaveStatus(state, text) {
+      saveStatus.dataset.state = state;
+      saveStatus.textContent = text;
+      if (pane.contains(form)) message(text);
+    }
     form.oninput = (event) => {
       if (event.target.matches('[data-voice]')) locateSourceNote(current);
-      if (event.target !== form.elements.approved) form.elements.approved.checked = false;
+      if (event.target !== form.elements.approved) {
+        form.elements.approved.checked = false;
+        formRevision++;
+        saveStatus.textContent = '';
+      }
     };
-    q('[data-review-update]').onclick = act(() => { updateScore(); message('Cambios válidos. Falta el cotejo musical.'); });
-    q('[data-review-save]').onclick = act(async () => {
-      updateScore();
-      await persistEdits(changes());
-      message('Borrador guardado. No se ha añadido a la biblioteca.');
-    });
+    checkChanges.onclick = () => {
+      try {
+        updateScore();
+        showSaveStatus('valid', 'Cambios válidos. Falta el cotejo musical.');
+      } catch (error) {
+        showSaveStatus('error', error.message);
+      }
+    };
+    saveDraft.onclick = async () => {
+      if (saveDraft.disabled) return;
+      saveDraft.disabled = checkChanges.disabled = true;
+      const revision = formRevision;
+      try {
+        updateScore();
+        showSaveStatus('saving', 'Guardando borrador…');
+        await persistEdits(changes());
+        showSaveStatus('saved', formRevision === revision ? 'Borrador guardado. No se ha añadido a la biblioteca.'
+          : 'Borrador guardado. Hay cambios más recientes sin guardar.');
+      } catch (error) {
+        showSaveStatus('error', `No se pudo guardar el borrador: ${error.message}`);
+      } finally {
+        saveDraft.disabled = checkChanges.disabled = false;
+      }
+    };
     q('[data-review-play]').onclick = act(async () => {
       const sample = updateScore();
       const { events } = pieceQuestionScript({ compiled: sample, bpm: sample.tempo.bpm, song: true, mode: 'tempo' }, { model: true });
