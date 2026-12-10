@@ -316,10 +316,10 @@ def pitch_control(oracle, truth, heads, staves, exported=None):
     return result
 
 
-def public_excerpt(source, folder):
+def public_excerpt(source, folder, bars=6):
     reference = importer.read_score(source)
     part, = reference.findall('part')
-    for measure in part.findall('measure')[6:]:
+    for measure in part.findall('measure')[bars:]:
         part.remove(measure)
     for measure in part.findall('measure'):
         for mark in measure.findall('print'):
@@ -332,6 +332,38 @@ def public_excerpt(source, folder):
     return pdf, [(point, None, None) for point in heads]
 
 
+def degraded_image(image):
+    stream = BytesIO()
+    ImageEnhance.Contrast(image.filter(ImageFilter.GaussianBlur(1.2))).enhance(.40).save(
+        stream, format='JPEG', quality=42)
+    stream.seek(0)
+    with Image.open(stream) as degraded:
+        return degraded.convert('RGB')
+
+
+def natural_excerpt(folder, public, bars, replay, model):
+    vector, oracle = public_excerpt(public, folder, bars)
+    reference = importer.read_score(vector.with_suffix('.musicxml'))
+    image = page_image(vector, 200)
+    templates = calibrate(folder)
+    neural = segmentation_model(model) if model else None
+    truth = [(x * image.width, y * image.height) for (x, y), _, _ in oracle]
+    results = {}
+    for label, raster in (('render-200', image), ('degraded-200', degraded_image(image))):
+        report, exported = omr(raster, folder / label, reference, replay)
+        boxes = [point for point, _, _ in exported]
+        start = perf_counter()
+        heads, _ = detector(raster, templates)
+        entry = {'omr': report, 'templates': {'seconds': round(perf_counter() - start, 4),
+                                               **evidence(truth, heads, boxes, 7)}}
+        if neural:
+            start = perf_counter()
+            heads = neural(raster)
+            entry['neural'] = {'seconds': round(perf_counter() - start, 4), **evidence(truth, heads, boxes, 7)}
+        results[label] = entry
+    return results
+
+
 def run(folder, run_omr, public=None, replay=None, model=None, recognize_degraded=False):
     templates = calibrate(folder)
     neural = segmentation_model(model) if model is not None else None
@@ -341,11 +373,7 @@ def run(folder, run_omr, public=None, replay=None, model=None, recognize_degrade
         controls.append(('public', *public_excerpt(public, folder)))
     for font, vector, oracle in controls:
         original = page_image(vector, 200)
-        stream = BytesIO()
-        ImageEnhance.Contrast(original.filter(ImageFilter.GaussianBlur(1.2))).enhance(.40).save(
-            stream, format='JPEG', quality=42)
-        stream.seek(0)
-        with Image.open(stream) as degraded:
+        with degraded_image(original) as degraded:
             started = perf_counter()
             heads, staves = detector(degraded, templates)
             truth = [(x * degraded.width, y * degraded.height) for (x, y), _, _ in oracle]
@@ -448,11 +476,18 @@ if __name__ == '__main__':
     modes.add_argument('--copisteria', action='store_true', help='Run local Copisteria on each distinct preparation')
     modes.add_argument('--replay', type=Path, help='Use stored Copisteria exports after checking their input pixels')
     parser.add_argument('--public', type=Path, help='Authorized single-part reference MusicXML; engrave the first six measures')
+    parser.add_argument('--natural-bars', type=int, metavar='N',
+                        help='Only compare clean and degraded 200 DPI recognition of the first N public measures')
     parser.add_argument('--model', type=Path, help='Local scoredit-symbols-small.onnx; optionally compare its notehead masks')
     parser.add_argument('--recognize-degraded', action='store_true', help='Run Copisteria also on three low-contrast JPEG controls')
     args = parser.parse_args()
+    if args.natural_bars is not None and (args.natural_bars < 1 or not args.public or
+                                        not (args.copisteria or args.replay) or args.recognize_degraded):
+        parser.error('--natural-bars requires N >= 1, --public, and --copisteria or --replay; omit --recognize-degraded')
     args.output.mkdir()
-    result = run(args.output.resolve(), args.copisteria or args.replay is not None, args.public, args.replay, args.model,
-                 args.recognize_degraded)
+    result = (natural_excerpt(args.output.resolve(), args.public, args.natural_bars, args.replay, args.model)
+              if args.natural_bars is not None else
+              run(args.output.resolve(), args.copisteria or args.replay is not None, args.public, args.replay, args.model,
+                  args.recognize_degraded))
     (args.output / 'results.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     print(args.output / 'results.json')
