@@ -1824,6 +1824,44 @@ def test_unpitched_rhythm_policy(page, url, data):
     copy.get_by_role('button', name='Ver error').click()
 
 
+def test_unwritten_time(page, url, data):
+    # An OMR export that lost a notehead: the next attack stays in place and <forward> hides the gap.
+    source = data / 'figura-omitida.musicxml'
+    source.write_text(
+        '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part>'
+        f'</part-list><part id="P1"><measure number="1">{ATTR}{note("E5", 2, "eighth")}'
+        '<forward><duration>2</duration><voice>1</voice><staff>1</staff></forward>'
+        f'{note("C5", 4, "quarter")}{BACK}{note("C3", 8, "half", staff=2, voice=2)}</measure>'
+        f'<measure number="2">{note("C5", 8, "half")}{BACK}{note("C3", 8, "half", staff=2, voice=2)}</measure>'
+        '</part></score-partwise>', encoding='utf-8')
+    page.get_by_role('button', name='Volver al lote').click()
+    open_synthetic_review(page, source, 'Control de figura omitida')
+    row = page.locator('[data-import-jobs] li').filter(has_text='Control de figura omitida')
+    base = url + f'/api/score-import/jobs/{row.locator("[data-action=review]").get_attribute("data-job")}/review'
+    review = page.request.get(base).json()
+    assert review['draft'], review['report'].get('error')
+    gaps = [i for i in review['incidents'] if i.get('cause') == 'tiempo-sin-figura']
+    assert [(i['index'], i['kind']) for i in gaps] == [(0, 'Sospecha')], review['incidents']
+    status = page.locator('[data-review-issue-status]')
+    for _ in range(len(review['incidents'])):
+        if 'ni silencio escritos' in status.inner_text():
+            break
+        page.get_by_role('button', name='Siguiente incidencia').click()
+    expect(status).to_contain_text('entre ½ y 1 negras')
+    expect(page.locator('[data-review-bar]')).to_have_value('0')
+    voice = page.locator('[data-review-form] [data-voice="rh"]')
+    if not voice.is_visible():
+        page.get_by_text('Corregir título, tempo, notas o silencios', exact=True).click()
+    written = voice.input_value()
+    assert written.startswith('E5e re C5q'), written
+    voice.fill(written.replace('E5e re', 'E5e D5e', 1))
+    page.get_by_role('button', name='Guardar borrador', exact=True).click()
+    expect(page.locator('[data-review-save-status]')).to_have_attribute('data-state', 'saved')
+    corrected = page.request.get(base).json()
+    assert not [i for i in corrected['incidents'] if i.get('cause') == 'tiempo-sin-figura'], corrected['incidents']
+    print('Unwritten time: lost eighth reported in a bar that adds up, cleared after writing the figure')
+
+
 def run_rhythm_workflow(url, data, headed, screenshots=None):
     scanned_header = scanned_header_fixture(data.parent / 'fixtures-scanned')
     with sync_playwright() as playwright, playwright.chromium.launch(
@@ -1846,6 +1884,7 @@ def run_rhythm_workflow(url, data, headed, screenshots=None):
         test_locate_delayed_tie(page, url, data)
         test_scanned_header_tempo(page, scanned_header)
         test_unpitched_rhythm_policy(page, url, data)
+        test_unwritten_time(page, url, data)
         page.get_by_role('button', name='Volver al lote').click()
         test_cross_staff_tie(page, data, screenshots)
         assert not errors, errors
