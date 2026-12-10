@@ -876,8 +876,9 @@ def convert(root, args, report):
                             warn('Control de reproducción MusicXML no trasladado.', sound)
                 elif el.tag == 'note':
                     if el in suppressed_rests:
-                        cursor += document.decimal(el.findtext('duration')) / divisions
-                        end = max(end, cursor)
+                        if el.find('chord') is None:
+                            cursor += document.decimal(el.findtext('duration')) / divisions
+                            end = max(end, cursor)
                         continue
                     staff = int(el.findtext('staff', '1'))
                     if staff not in (1, 2):
@@ -1690,6 +1691,9 @@ def make_draft(source, args, workspace):
                           fingerprint=getattr(args, 'cached_fingerprint', None), profile=getattr(args, 'cached_profile', None))
             report.update(getattr(args, 'comparison_metadata', {}))
             source = Path(cached)
+            second = getattr(args, 'cached_second', None)
+            if second and Path(second).is_file() and (getattr(args, 'comparison_metadata', {}).get('second_reading') or {}).get('musicxml'):
+                shutil.copyfile(second, workspace / report['second_reading']['musicxml'])
         elif getattr(args, 'compare_engine', None):
             source = args.compare_recognize(source, args, workspace, report)
         elif source.suffix.lower() == '.pdf':

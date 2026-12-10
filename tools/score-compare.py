@@ -202,6 +202,58 @@ def recognize(importer, source, args, workspace, report):
     merged = workspace / 'original.musicxml'
     tracked = list(zip(images, pages)) if engine == 'copisteria' else None
     importer.ET.ElementTree(merge_pages(importer, outputs, report, tracked)).write(merged, encoding='utf-8', xml_declaration=True)
+    if engine == 'copisteria':
+        second_reading(importer, source, pages, merged, workspace, report, cancel)
     if len(pages) > 1:
         report['warnings'].append({'message': 'Lectura independiente por página. Coteja la continuidad de compases, voces y ligaduras entre páginas.'})
     return merged
+
+
+def crosscheck_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('score_crosscheck', Path(__file__).with_name('score-crosscheck.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def second_reading(importer, source, pages, primary, workspace, report, cancel):
+    """Runs HOMR on the same pages after the main reading. A failure never blocks the import."""
+    homr = lab_root() / 'homr-env/Scripts/python.exe'
+    if not homr.is_file():
+        report['second_reading'] = {'engine': 'homr', 'status': 'unavailable'}
+        return
+    started = time.monotonic()
+    state = {'engine': 'homr', 'status': 'failed', 'raster_dpi': 200}
+    report['second_reading'] = state
+    try:
+        env = {**os.environ, 'PYTHONUTF8': '1', 'HF_HUB_OFFLINE': '1'}
+        offline = ('from homr import main; '
+                   'main.download_utils.download_file = lambda *_: '
+                   '(_ for _ in ()).throw(RuntimeError("Faltan pesos locales de HOMR")); main.main()')
+        deadline = started + min(1200, 150 * len(pages))
+        outputs = []
+        with pypdfium2.PdfDocument(source) as pdf:
+            for number in pages:
+                image = workspace / f'homr-page-{number:03}.png'
+                with closing(pdf[number - 1]) as page, closing(page.render(scale=200 / 72)) as bitmap:
+                    bitmap.to_pil().convert('RGB').save(image)
+                invoke([str(homr), '-c', offline, '--no-title', '--write-staff-positions', str(image)], workspace,
+                       workspace / f'{image.stem}.log', cancel, deadline, env)
+                outputs.append(image.with_suffix('.musicxml'))
+        if any(not output.is_file() for output in outputs):
+            raise ValueError('HOMR no exportó MusicXML para todas las páginas.')
+        merged = workspace / 'second-homr.musicxml'
+        importer.ET.ElementTree(merge_pages(importer, outputs)).write(merged, encoding='utf-8', xml_declaration=True)
+        module = crosscheck_module()
+        result = module.crosscheck(importer.read_score(primary), importer.read_score(merged),
+                                   primary_sha=module.sha256(primary.read_bytes()),
+                                   secondary_sha=module.sha256(merged.read_bytes()))
+        report['crosscheck'] = result
+        state.update(status='ready', musicxml='second-homr.musicxml', musicxml_sha256=result['secondary_sha256'])
+    except Exception as exc:
+        if cancel.exists():
+            raise
+        state['message'] = str(exc)[:300]
+    finally:
+        state['seconds'] = round(time.monotonic() - started, 3)

@@ -279,10 +279,20 @@ export function bindScoreImport({ sound, midi, installed }) {
     try { await renderReview(job, selectedBar); } finally { openingReview = false; }
   }
   const reviewViews = new Map();
+  const quarterNames = { 4: 'redonda', 3: 'blanca con puntillo', 2: 'blanca', 1.5: 'negra con puntillo', 1: 'negra',
+    .75: 'corchea con puntillo', .5: 'corchea', .25: 'semicorchea', .125: 'fusa' };
+  const fraction = (text) => { const [n, d = 1] = String(text).split('/').map(Number); return n / d; };
+  const readingLines = (events, marked) => events.map((e, i) => ({ e, marked: marked.includes(i), at: fraction(e.onset) }))
+    .sort((a, b) => a.at - b.at || String(a.e.pitch).localeCompare(String(b.e.pitch)))
+    .map(({ e, marked: flag, at }) => {
+      const length = fraction(e.dur);
+      const name = quarterNames[length] ?? `${Number(length.toFixed(3))} negras`;
+      return `<li${flag ? ' class="import-diff"' : ''}>tiempo ${Number((at + 1).toFixed(3))} ? ${e.rest ? 'silencio' : escape(e.pitch)} ? ${name}</li>`;
+    }).join('');
   async function renderReview(job, selectedBar) {
     await repairSave;
     const { report, draft, pages, referencePdf, canReuse, savedRepair, savedPartial, pendingFigures, pendingRepair, changedSourceBars,
-      incidents = [], deferredIncidents = [], canPatchPitch, verifiedBars = [], sourceMarks = [], figureHistory } =
+      incidents = [], deferredIncidents = [], crosscheckDecisions = {}, canPatchPitch, verifiedBars = [], sourceMarks = [], figureHistory } =
       await api(`jobs/${job.id}/review`);
     const repair = !draft && report.repair;
     if (!dialog.open) return;
@@ -349,6 +359,7 @@ export function bindScoreImport({ sound, midi, installed }) {
         <button type="button" data-review-related-issue hidden>Siguiente del mismo tipo</button>
         <button type="button" data-review-defer-issue>Posponer esta</button><button type="button" data-review-restore-issues hidden>Recuperar pospuestas</button>
         <p class="small" data-review-issue-status aria-live="polite"></p>
+        <div class="import-discrepancy" data-review-crosscheck hidden></div>
         <button type="button" data-review-proposal hidden></button></div>` : ''}
       <div class="import-grid import-compare">
         <section class="import-pane"><h4>Original</h4>${referencePdf ? `<p class="small muted">${escape(referencePdf.name)} · PDF adjunto para cotejar</p>` : ''}${pages.length ?
@@ -1026,13 +1037,47 @@ export function bindScoreImport({ sound, midi, installed }) {
       const proposal = q('[data-review-proposal]');
       const focusIssue = q('[data-review-focus-issue]'), relatedIssue = q('[data-review-related-issue]');
       const saved = new Set(deferredIncidents);
+      const box = q('[data-review-crosscheck]');
       const deferred = new Set(reviewIssues.flatMap(({ id }, index) => saved.has(id) ? [index] : []));
       let currentIssue = reviewIssues.findIndex(({ index }, i) => !deferred.has(i) && positionOf(index) === selectedPosition);
       let saving = false;
       const active = () => reviewIssues.map((_, i) => i).filter((i) => !deferred.has(i));
       const relatedTo = (issue) => issue?.cause ? active().filter((i) => reviewIssues[i].cause === issue.cause) : [];
+      function renderDiscrepancy(issue) {
+        const unit = issue?.crosscheck;
+        box.hidden = !unit;
+        if (!unit) return;
+        const first = readingLines(unit.primary, unit.differences[0]), second = readingLines(unit.secondary, unit.differences[1]);
+        const hand = unit.staff === 1 ? 'superior (normalmente mano derecha)' : 'inferior (normalmente mano izquierda)';
+        box.innerHTML = `<p class="small"><strong>Compás ${escape(measures[issue.index].oido ?? issue.index + 1)} · pentagrama ${hand}.</strong>
+          ${escape(issue.message)} Compara con el original; lo resaltado es lo que no coincide.</p>
+          <div class="import-grid"><div><h5>Copisteria</h5><ol>${first || '<li>Sin figuras</li>'}</ol></div>
+          <div><h5>HOMR</h5><ol>${second || '<li>Sin figuras</li>'}</ol></div></div>
+          <div class="import-actions"><button type="button" data-cc-primary>Es correcto lo de Copisteria</button>
+          ${unit.adopt && !referencePdf && canPatchPitch ? '<button type="button" data-cc-homr>Usar lo de HOMR en este pentagrama</button>' : ''}
+          <span class="small muted">Si ninguna es correcta, usa «Ver esta figura» y corrige el compás. «Posponer» la deja para después.</span></div>`;
+        const resolve = (fn) => act(async () => {
+          if (saving) return;
+          saving = true;
+          update();
+          try { await fn(); } finally { saving = false; }
+        });
+        box.querySelector('[data-cc-primary]').onclick = resolve(async () => {
+          await api(`jobs/${job.id}/crosscheck-decision`, 'POST',
+            { attempt: job.folder, bar: unit.bar, staff: unit.staff, decision: 'primary' });
+          const done = currentIssue;
+          deferred.add(done);
+          currentIssue = -1;
+          update();
+          const pending = active(), after = pending.find((i) => i > done) ?? pending[0];
+          if (after !== undefined) showIssue(after);
+        });
+        const adopt = box.querySelector('[data-cc-homr]');
+        if (adopt) adopt.onclick = resolve(() => recheckSource('adopt-reading', { bar: unit.bar, staff: unit.staff, confirmed: true }));
+      }
       function update() {
         const pending = active(), issue = reviewIssues[currentIssue];
+        renderDiscrepancy(issue);
         previous.disabled = next.disabled = pending.length === 0;
         defer.disabled = saving || !issue;
         focusIssue.hidden = !Number.isInteger(issue?.event);

@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 from fractions import Fraction
+F = Fraction
 import re
 from xml.etree import ElementTree as ET
 
@@ -228,7 +229,7 @@ def validate_measure_edits(measures, records, current_source):
             raise ValueError('La corrección de compás pertenece a otro MusicXML, parte o compás. No se aplicó.') from None
 
 
-SOURCE_REPAIR_KINDS = {'transfer-tied-note', 'remove-overlapping-rest', 'unlink-interrupted-tie', 'source-measure-edits'}
+SOURCE_REPAIR_KINDS = {'adopt-secondary-staff', 'transfer-tied-note', 'remove-overlapping-rest', 'unlink-interrupted-tie', 'source-measure-edits'}
 
 
 def replay_source_edits(measures, repairs, edits, bound_source, identity):
@@ -291,6 +292,9 @@ def materialize_document(root, identity, *, repairs=None, edits=None, bound_sour
         for note in measure.findall('note'):
             identity_key = identities[note]
             if note in suppressed:
+                if note.find('chord') is not None:
+                    measure.remove(note)
+                    continue
                 # Removing the note must not also remove the original cursor advance.
                 forward = ET.Element('forward')
                 for tag in ('duration', 'voice', 'staff'):
@@ -519,6 +523,71 @@ def interrupted_tie_candidates(measures, divisions, bar, suppressed=()):
     return {key: item for key, item in candidates.items() if counts[item['destination']] == 1}
 
 
+TYPES = {F(4): 'whole', F(2): 'half', F(1): 'quarter', F(1, 2): 'eighth', F(1, 4): '16th', F(1, 8): '32nd'}
+
+
+def adopt_secondary_staff(measure, divisions, step, suppressed):
+    """Replace every figure of one staff with the second reading's single voice, keeping the first reading intact."""
+    try:
+        staff, events = step['staff'], step['events']
+        if (step.get('version') != 1 or staff not in (1, 2) or not isinstance(events, list) or not events or
+                set(step) - {'kind', 'version', 'staff', 'events', 'source'}):
+            raise ValueError
+        for attrs in measure.findall('attributes'):
+            divisions = read_divisions(attrs, divisions)
+        cursor, parsed = F(0), []
+        for event in events:
+            at, dur = F(event['at']), F(event['dur'])
+            if at != cursor or dur <= 0 or (dur * divisions).denominator != 1 or set(event) - {'at', 'dur', 'notes'}:
+                raise ValueError
+            notes = event['notes']
+            if not isinstance(notes, list) or any(
+                    not (isinstance(n, list) and len(n) == 3 and n[0] in LETTERS and len(n[0]) == 1 and
+                         isinstance(n[1], int) and -2 <= n[1] <= 2 and isinstance(n[2], int) and 0 <= n[2] <= 9)
+                    for n in notes):
+                raise ValueError
+            parsed.append((dur, notes))
+            cursor += dur
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        raise ValueError('La lectura alternativa no es una voz v?lida para sustituir este pentagrama.') from None
+    old = [n for n in measure.findall('note') if n not in suppressed and n.findtext('staff', '1') == str(staff)]
+    if not old:
+        raise ValueError('El pentagrama no tiene figuras en esta lectura.')
+    voice = old[0].findtext('voice', '1')
+    length = sum(dur for dur, _ in parsed)
+    end = F(0)
+    for el in measure:
+        if el.tag in ('backup', 'forward') or (el.tag == 'note' and el.find('chord') is None and el.find('grace') is None):
+            delta = decimal(el.findtext('duration', '0')) / divisions
+            end += -delta if el.tag == 'backup' else delta
+    if end > 0:
+        backup = ET.SubElement(measure, 'backup')
+        ET.SubElement(backup, 'duration').text = str(int(end * divisions))
+    suppressed.update(old)
+    for dur, notes in parsed:
+        for i, (step_name, alter, octave) in enumerate(notes or [None]):
+            note = ET.SubElement(measure, 'note')
+            if i:
+                ET.SubElement(note, 'chord')
+            if notes:
+                pitch = ET.SubElement(note, 'pitch')
+                ET.SubElement(pitch, 'step').text = step_name
+                if alter:
+                    ET.SubElement(pitch, 'alter').text = str(alter)
+                ET.SubElement(pitch, 'octave').text = str(octave)
+            else:
+                ET.SubElement(note, 'rest')
+            ET.SubElement(note, 'duration').text = str(int(dur * divisions))
+            ET.SubElement(note, 'voice').text = voice
+            plain = dur / F(3, 2) if (dur / F(3, 2)) in TYPES else None
+            if dur in TYPES or plain:
+                ET.SubElement(note, 'type').text = TYPES[dur if dur in TYPES else plain]
+                if plain:
+                    ET.SubElement(note, 'dot')
+            ET.SubElement(note, 'staff').text = str(staff)
+    return length
+
+
 def apply_source_measure_edits(measures, repairs):
     """Apply confirmed operations without moving XML nodes or renumbering notes."""
     if not repairs:
@@ -535,6 +604,9 @@ def apply_source_measure_edits(measures, repairs):
             nodes = {event_id(bar, i): node for i, node in enumerate(measure.findall('note'))}
             for step in operations:
                 kind = step.get('kind') if isinstance(step, dict) else None
+                if kind == 'adopt-secondary-staff':
+                    adopt_secondary_staff(measure, divisions, step, suppressed)
+                    continue
                 if kind == 'transfer-tied-note':
                     candidates = tied_transfer_candidates(measure, divisions, bar, suppressed)
                 elif kind == 'remove-overlapping-rest':

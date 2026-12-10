@@ -298,3 +298,8 @@ En ese control Copisteria produjo 6 errores de altura entre 43 pares; la geometr
 | Chopin: tiempo / borrador instalable tras cotejo | 41,09 s / no | 21,45 s / no | 29,47 s / no |
 
 Los controles de Beethoven y Chopin son ediciones digitales publicadas, no facsímiles históricos. En Chopin se exportaron las cuatro páginas en los tres motores; Audiveris bloqueó por cabecera sin métrica, Copisteria por notas solapadas y HOMR por duración inicial no confirmada. Los resultados reservados usan dos grabados digitales y no las simulaciones JPEG de la tanda anterior. En ese control sintético ningún motor conservó los cuatro eventos de tempo de la referencia; no todos se imprimen en el PDF. En Bach, Copisteria acertó 599/601 notas pero bloqueó el primer compás por un solapamiento real. En HOMR, la cabecera vacía fue el primer bloqueo de las cuatro pruebas sintéticas: su traslado confirmado habilitó un borrador, mientras los otros tres conservaron errores de duración o de adorno. LEGATO sigue fuera de la clasificación: sus exportaciones ABC → MusicXML multiparte no establecen una correspondencia inequívoca entre voces del piano. Estas pruebas no miden tiempo humano de cotejo y no bastan para elegir un motor principal.
+
+## Doble lectura (Copisteria + HOMR)
+
+Al convertir un PDF, Oído ejecuta HOMR en segundo plano y compara ambas lecturas por compás y pentagrama. Las discrepancias aparecen como incidencias de tipo «Discrepancia» con las dos lecturas y las diferencias resaltadas. Puedes confirmar Copisteria, usar la lectura de HOMR en ese pentagrama (reversible con «Deshacer cambio de compás»; solo si HOMR lo lee como una voz sin huecos) o corregir el compás a mano. Que ambas coincidan no demuestra fidelidad: es solo aceptación provisional.
+

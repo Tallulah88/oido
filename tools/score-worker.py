@@ -186,6 +186,8 @@ def run(action, directory, value):
     workspace = Path(value)
     if job.get('cached_xml'):
         job['cached_xml'] = workspace.parent / job['cached_xml']
+    if job.get('cached_second'):
+        job['cached_second'] = workspace.parent / job['cached_second']
     pickup = job.pop('pickup', None)
     options = argparse.Namespace(**job, audiveris=importer.find_audiveris(),
                                  pickup=Fraction(pickup) if pickup is not None else None,
