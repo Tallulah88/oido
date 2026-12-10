@@ -1,6 +1,7 @@
 """Private subprocess protocol for the Oído import panel."""
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -24,6 +25,30 @@ def run(action, directory, value):
         return comparison_module().capabilities(importer)
     if action == 'legacy-pitches':
         return legacy_pitches(directory, Path(value))
+    if action == 'corrected-document':
+        state = json.loads((directory.parent / 'state.json').read_text(encoding='utf-8'))
+        report = json.loads((directory / 'revision.json').read_text(encoding='utf-8'))
+        if directory.name != state['folder']:
+            raise ValueError('La revisión activa ha cambiado.')
+        name = report.get('musicxml')
+        if not isinstance(name, str) or Path(name).name != name or Path(name).suffix.lower() not in ('.xml', '.mxl', '.musicxml'):
+            raise ValueError('No se encontró la exportación MusicXML de la revisión.')
+        export = directory / name
+        with export.open('rb') as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(64 * 1024), b''):
+                digest.update(chunk)
+        identity = {'sha256': digest.hexdigest(), 'part': report.get('preview_part')}
+        if identity['sha256'] != report.get('musicxml_sha256'):
+            raise ValueError('La exportación MusicXML no coincide con la revisión guardada.')
+        options = state['options']
+        corrected, ids, deferred = importer.document.materialize_document(importer.read_score(export), identity,
+            repairs=options.get('repairs'), edits=options.get('note_edits'), bound_source=options.get('note_edit_source'))
+        return {'source': identity, 'xml': importer.ET.tostring(corrected, encoding='unicode'), 'noteIds': ids,
+                'unmaterializedMeasures': sorted(set(deferred) | {int(bar) for bar in options.get('partials', {})}),
+                'hasProjectionEdits': bool(state.get('figureEdits') or state.get('pendingFigures') or state.get('pendingRepair')
+                                           or any(options.get(key) is not None for key in ('tempo', 'meter', 'key', 'pickup'))
+                                           or set(state.get('edits') or {}) - {'title', 'composer', 'level'})}
     if action == 'legacy-preview':
         report = json.loads((directory.parent / 'revision.json').read_text(encoding='utf-8'))
         parts = importer.read_score(directory).findall('part')

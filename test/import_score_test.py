@@ -1,5 +1,6 @@
 """Run with: python -m unittest discover -s test -p import_score_test.py"""
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -469,6 +471,63 @@ class ImportScoreTests(unittest.TestCase):
         self.assertFalse(candidates(4, 1))
         self.assertFalse(candidates(2, 2))
         self.assertFalse(candidates(2, 1, '<notations><fermata/></notations>'))
+
+    def test_corrected_document_preserves_time_ink_and_source_identities(self):
+        document = importer.document
+        source = importer.xml_root((f'<score-partwise><part id="P1"><measure>{ATTR}'
+            '<note id="kept"><rest/><duration>4</duration><voice>1</voice><staff>1</staff></note>'
+            '<backup><duration>4</duration></backup>'
+            '<note><rest/><duration>2</duration><voice>1</voice><staff>1</staff></note>'
+            '<direction><direction-type><words>espressivo</words></direction-type></direction>'
+            f'{note("C4", 2, "eighth", other="<beam number=\'1\'>begin</beam>")}'
+            f'{note("D4", 2, "eighth", staff=2, other="<beam number=\'1\'>end</beam>")}'
+            '</measure><measure><print new-page="yes"/>'
+            f'{note("E4", 8, "half")}</measure></part></score-partwise>').encode())
+        identity = {'sha256': 'fixture', 'part': 'P1'}
+        before = importer.ET.tostring(source)
+        corrected, ids, deferred = document.materialize_document(source, identity, bound_source=identity,
+            edits={'m1:n3': {'step': 'B', 'alter': 0, 'octave': 3}},
+            repairs={'0': {'target': {**identity, 'id': 'm1'}, 'operation': {
+                'kind': 'remove-overlapping-rest', 'version': 1, 'note': 'm1:n2', 'covering': 'm1:n1'}},
+                '1': {'operation': {'kind': 'replace-measure'}}})
+        self.assertEqual(importer.ET.tostring(source), before)
+        self.assertEqual(ids, {'m1:n1': 'kept', 'm1:n3': 'oido-m1-n3', 'm1:n4': 'oido-m1-n4', 'm2:n1': 'oido-m2-n1'})
+        self.assertEqual(deferred, [1])
+        bar = corrected.find('part/measure')
+        self.assertEqual([node.tag for node in bar], ['attributes', 'note', 'backup', 'forward', 'direction', 'note', 'note'])
+        self.assertEqual(bar.findtext('forward/duration'), '2')
+        self.assertEqual(bar.findtext('direction/direction-type/words'), 'espressivo')
+        notes, _ = document.review_notes(bar)
+        self.assertEqual([(node.findtext('pitch/step'), node.findtext('staff'), node.findtext('beam'), at, duration)
+                          for node, at, duration in notes[1:]],
+                         [('B', '1', 'begin', Fraction(1, 2), Fraction(1, 2)), ('D', '2', 'end', 1, Fraction(1, 2))])
+        self.assertIsNotNone(corrected.find('part/measure/print[@new-page="yes"]'))
+
+    def test_document_worker_replays_saved_pitch_without_writing_or_accepting_a_changed_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'attempt'
+            folder.mkdir()
+            export = folder / 'original.musicxml'
+            contents = FIXTURE.encode()
+            export.write_bytes(contents)
+            sha = hashlib.sha256(contents).hexdigest()
+            identity = {'sha256': sha, 'part': 'P1'}
+            (folder / 'revision.json').write_text(json.dumps({
+                'musicxml': export.name, 'musicxml_sha256': sha, 'preview_part': 'P1'}), encoding='utf-8')
+            state = {'folder': folder.name, 'options': {'note_edit_source': identity,
+                'note_edits': {'m1:n1': {'step': 'B', 'alter': 0, 'octave': 4}}}, 'edits': {'rh2': 'projection'}}
+            (folder.parent / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+            command = [sys.executable, str(ROOT / 'tools' / 'score-worker.py'), 'corrected-document', str(folder)]
+            result = json.loads(subprocess.check_output(command))
+            self.assertEqual(result['source'], identity)
+            amended = importer.ET.fromstring(result['xml'])
+            self.assertEqual(amended.find(f".//note[@id='{result['noteIds']['m1:n1']}']/pitch/step").text, 'B')
+            self.assertTrue(result['hasProjectionEdits'])
+            self.assertEqual(export.read_bytes(), contents)
+            export.write_bytes(contents + b'\n')
+            stale = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn('no coincide', json.loads(stale.stdout)['error'])
 
     def test_repeat_path_preserves_written_bars_and_reports_ambiguous_when_combined_with_an_ending(self):
         args = SimpleNamespace(title=None, part=None, level=2, meter=None, key=None, pickup=None, tempo=None)

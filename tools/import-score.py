@@ -568,11 +568,8 @@ def convert(root, args, report):
     note_edits = getattr(args, 'note_edits', {}) or {}
     identity = {'sha256': report.get('musicxml_sha256'), 'part': parts[0].get('id')}
     try:
-        edited_notes = document.apply_pitch_edits(measures, note_edits, getattr(args, 'note_edit_source', None), identity)
-        source_repairs = {address: record for address, record in repairs.items()
-                          if record.get('operation', {}).get('kind') in document.SOURCE_REPAIR_KINDS}
-        document.validate_measure_edits(measures, source_repairs, identity)
-        suppressed_rests, source_repaired_bars = document.apply_source_measure_edits(measures, source_repairs)
+        edited_notes, suppressed_rests, source_repaired_bars = document.replay_source_edits(
+            measures, repairs, note_edits, getattr(args, 'note_edit_source', None), identity)
     except ValueError as exc:
         raise ImportError(str(exc)) from exc
     for bar in source_repaired_bars:

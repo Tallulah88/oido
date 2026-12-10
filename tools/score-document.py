@@ -1,5 +1,6 @@
 """MusicXML note index for review; the source tree remains the authority."""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from copy import deepcopy
 from fractions import Fraction
 import re
 from xml.etree import ElementTree as ET
@@ -96,6 +97,55 @@ def validate_measure_edits(measures, records, current_source):
 
 
 SOURCE_REPAIR_KINDS = {'transfer-tied-note', 'remove-overlapping-rest', 'source-measure-edits'}
+
+
+def replay_source_edits(measures, repairs, edits, bound_source, identity):
+    edited_notes = apply_pitch_edits(measures, edits, bound_source, identity)
+    source_repairs = {address: record for address, record in repairs.items()
+                      if record.get('operation', {}).get('kind') in SOURCE_REPAIR_KINDS}
+    validate_measure_edits(measures, source_repairs, identity)
+    suppressed, changed = apply_source_measure_edits(measures, source_repairs)
+    return edited_notes, suppressed, changed
+
+
+def materialize_document(root, identity, *, repairs=None, edits=None, bound_source=None):
+    """Build the renderer input and an explicit link from its notes to source identities."""
+    if not identity.get('sha256'):
+        raise ValueError('No se puede identificar la exportación MusicXML.')
+    root = deepcopy(root)
+    parts = [part for part in root.findall('part') if part.get('id') == identity['part']]
+    if len(parts) != 1 or not (measures := parts[0].findall('measure')):
+        raise ValueError('No se puede identificar la parte MusicXML del documento.')
+    repairs = repairs or {}
+    _, suppressed, changed = replay_source_edits(measures, repairs, edits or {}, bound_source, identity)
+    xml_id = '{http://www.w3.org/XML/1998/namespace}id'
+    taken = {value for node in root.iter() for attr in ('id', xml_id) if (value := node.get(attr))}
+    note_id_counts = Counter(node.get('id') or node.get(xml_id) for node in root.iter('note'))
+    note_ids = {}
+    for mi, measure in enumerate(measures):
+        for ni, note in enumerate(measure.findall('note')):
+            identity_key = event_id(mi, ni)
+            if note in suppressed:
+                # Removing the note must not also remove the original cursor advance.
+                forward = ET.Element('forward')
+                for tag in ('duration', 'voice', 'staff'):
+                    if (child := note.find(tag)) is not None:
+                        forward.append(deepcopy(child))
+                position = list(measure).index(note)
+                measure.remove(note)
+                measure.insert(position, forward)
+                continue
+            identifier = note.get('id') or note.get(xml_id)
+            if identifier and note_id_counts[identifier] > 1:
+                raise ValueError('Los identificadores MusicXML de las notas no son únicos.')
+            if not identifier:
+                identifier = f'oido-{identity_key.replace(":", "-")}'
+                while identifier in taken:
+                    identifier += '-'
+                taken.add(identifier)
+                note.set('id', identifier)
+            note_ids[identity_key] = identifier
+    return root, note_ids, sorted(int(address) for address in repairs if int(address) not in changed)
 
 
 def tied_transfer_candidates(measure, divisions, bar, suppressed=()):
