@@ -1,5 +1,6 @@
 """Real Edge and Audiveris import test with a public-domain PDF and synthetic MusicXML."""
 import argparse
+from collections import deque
 from hashlib import sha256
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from threading import Thread
 import time
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
@@ -1536,6 +1538,9 @@ if __name__ == '__main__':
                     url = line.strip().split('Oído at ')[1]
                     break
             assert url, 'Oído no inició'
+            server_log = deque(maxlen=30)
+            log_reader = Thread(target=lambda: server_log.extend(server.stdout), daemon=True)
+            log_reader.start()
             if args.compare:
                 run_comparison(url, args.pdf, work / 'data', args.headed, args.screenshots)
                 print('COMPARISON E2E OK: Edge, tres motores, PDF original y esfuerzo local')
@@ -1549,9 +1554,15 @@ if __name__ == '__main__':
             else:
                 run(url, pdf, work / 'weak.pdf', work / 'data', args.headed)
                 print('IMPORT E2E OK: Edge, Audiveris, reintento, cancelación, revisión, audio e instalación en caliente')
+        except Exception:
+            if url:
+                print(''.join(server_log), end='')
+            raise
         finally:
             if url and server.poll() is None:
                 with urlopen(Request(f'{url}/api/shutdown', method='POST'), timeout=5):
                     pass
             if server.poll() is None:
                 server.wait(15)
+            if url:
+                log_reader.join(timeout=2)

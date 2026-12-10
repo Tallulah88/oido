@@ -28,7 +28,8 @@ def run(action, directory, value):
     if action == 'legacy-pitches':
         return legacy_pitches(directory, Path(value))
     if action in ('corrected-document', 'engrave-document'):
-        state = json.loads((directory.parent / 'state.json').read_text(encoding='utf-8'))
+        state = (json.loads(sys.stdin.buffer.read()) if action == 'engrave-document'
+                 else json.loads((directory.parent / 'state.json').read_text(encoding='utf-8')))
         report = json.loads((directory / 'revision.json').read_text(encoding='utf-8'))
         if directory.name != state['folder']:
             raise ValueError('La revisión activa ha cambiado.')
