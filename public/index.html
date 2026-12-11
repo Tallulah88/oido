@@ -185,7 +185,7 @@
   </main>
 
   <dialog id="song-import" aria-labelledby="song-import-title">
-    <header class="import-header">
+    <header class="song-import-header">
       <div><h2 id="song-import-title">Importar canciones</h2>
         <p class="muted small">Archivos JSON de Oído, por ejemplo transcritos con una IA a partir de un PDF. Se comprueban antes de guardar nada y todo se queda en este equipo.</p></div>
       <button type="button" data-song-import-close>Cerrar</button>
@@ -208,7 +208,6 @@
         <li>Dale a la IA el PDF de la partitura y el contenido del kit, y pídele el JSON.</li>
         <li>Suelta aquí el JSON: lo verás, lo escucharás y decidirás antes de añadirlo.</li>
       </ol>
-      <p class="small muted">¿Tienes un MusicXML o prefieres el reconocimiento automático del PDF? <button type="button" class="link" data-song-import-omr>Usar el importador de partituras</button></p>
     </div>
     <ol class="song-import-list" data-song-import-list aria-label="Archivos para importar"></ol>
     <footer class="song-import-footer" data-song-import-footer hidden>
@@ -216,84 +215,6 @@
       <span class="small muted">Válido para Oído no significa fiel a la partitura: escúchala y cotéjala.</span>
       <button type="button" class="primary" data-song-import-install disabled>Importar</button>
     </footer>
-  </dialog>
-
-  <dialog id="score-import" aria-labelledby="score-import-title">
-    <header class="import-header">
-      <div><h2 id="score-import-title">Importar MusicXML o reconocer PDF</h2><p class="muted small">Alternativa al JSON: convierte, revisa y corrige. Los archivos se quedan en este equipo.</p></div>
-      <button type="button" data-import-close>Cerrar</button>
-    </header>
-    <p data-import-message role="status" aria-live="polite"></p>
-    <div data-import-setup>
-      <section class="import-pane import-lot" aria-labelledby="import-batch-title">
-        <div class="import-header" data-import-batch-controls><h3 id="import-batch-title">Lote guardado</h3><div class="import-actions">
-          <button type="button" data-import-retry-failed hidden>Reintentar solo fallidas</button>
-          <button type="button" data-import-recognize hidden>Volver a reconocer todos los PDF</button>
-          <button type="button" class="primary" data-import-start disabled>Convertir lote</button>
-        </div></div>
-        <details data-import-restart hidden>
-          <summary>Confirmar reconocimiento desde cero</summary>
-          <p class="small">Copisteria volverá a leer los PDF pendientes del lote. Las correcciones anteriores se conservan aparte: no se aplican a una lectura nueva. Las piezas instaladas, los MusicXML directos y las comparaciones no cambian.</p>
-          <button type="button" data-import-confirm-restart>Iniciar reconocimiento desde cero</button>
-        </details>
-        <details data-import-manifests>
-          <summary>Cargar un lote preparado</summary>
-          <p class="small muted">Guarda un manifiesto llamado <code>lote-nombre.json</code> en la carpeta local <code>data</code>. Al cargarlo, las piezas se añaden sin convertirlas.</p>
-          <div class="import-actions">
-            <div><label for="import-manifest">Lote local</label><select id="import-manifest" data-import-manifest></select></div>
-            <button type="button" data-import-load disabled>Cargar lote</button>
-          </div>
-        </details>
-        <div class="import-actions"><progress data-import-progress aria-label="Avance del lote"></progress><span data-import-progress-text class="small"></span>
-          <span data-import-progress-detail class="small muted"></span></div>
-        <ul data-import-jobs></ul>
-      </section>
-      <div class="import-grid">
-        <section class="import-pane" aria-labelledby="import-source-title">
-          <h3 id="import-source-title">Archivo y páginas</h3>
-          <label>Elegir archivos PDF o MusicXML <input data-import-files type="file" multiple accept=".pdf,.xml,.musicxml,.mxl"></label>
-          <label>Asociar MIDI opcional <input data-import-midi-files type="file" multiple accept=".mid,.midi"></label>
-          <label>Archivo <select data-import-source></select></label>
-          <div data-import-pdf hidden>
-            <div class="import-actions">
-              <button type="button" data-import-prev aria-label="Página anterior">‹</button>
-              <label>Página <input data-import-page type="number" min="1" value="1"></label>
-              <button type="button" data-import-next aria-label="Página siguiente">›</button>
-              <label><input data-import-page-check type="checkbox"> Incluir esta página</label>
-            </div>
-            <div data-import-image></div>
-            <label>Páginas elegidas <input data-import-pages placeholder="Ej.: 2-4,7"></label>
-          </div>
-        </section>
-        <section class="import-pane" aria-labelledby="import-plan-title">
-          <h3 id="import-plan-title">Añadir una pieza al lote</h3>
-          <form data-import-add>
-            <label>Título <input name="title" maxlength="80" required></label>
-            <label>MIDI correspondiente (opcional, solo PDF)
-              <select name="midiSource" data-import-midi-source><option value="">Sin MIDI asociado</option></select>
-            </label>
-            <details data-import-reference-pdf hidden><summary>Adjuntar PDF original para cotejar el MusicXML</summary>
-              <label>PDF original <select aria-label="PDF original" data-import-reference-source></select></label>
-              <label>Páginas del original <input data-import-reference-pages placeholder="Ej.: 2-4,7" disabled></label>
-              <p class="small muted">El PDF se usa solo como referencia. Elige sus páginas al revisar; no se deduce la correspondencia con los compases.</p>
-            </details>
-            <label>Compositor (opcional) <input name="composer" maxlength="120"></label>
-            <label>Arreglista (opcional) <input name="arranger" maxlength="120"></label>
-            <label>Tempo de estudio (opcional) <input name="tempo" type="number" min="30" max="260"></label>
-            <details><summary>Si el motor no lee la cabecera</summary>
-              <label>Parte de piano (ID, opcional; varias con +) <input name="part" maxlength="80" placeholder="P1 o P1+P2"></label>
-              <label>Compás inicial (opcional)
-                <select name="meter"><option value="">Detectar</option><option>2/4</option><option>3/4</option><option>4/4</option>
-                  <option>5/4</option><option>6/4</option><option>7/4</option><option>2/2</option><option>3/2</option>
-                  <option>3/8</option><option>6/8</option><option>9/8</option><option>12/8</option></select>
-              </label>
-            </details>
-            <button type="submit" data-import-save>Guardar pieza en el lote</button>
-          </form>
-        </section>
-      </div>
-    </div>
-    <section data-import-review hidden></section>
   </dialog>
 
   <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">

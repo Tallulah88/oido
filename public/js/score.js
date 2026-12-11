@@ -1214,7 +1214,7 @@ export function expressionWindows(c, { includeFermatas = false } = {}) {
  * Engrave a compiled piece. statuses: {perfIndex: 'ok'|'wrong'|'missed'|'timing'|'extra'|'cursor'}.
  * Each attack group carries data-ev so the practice screen can mark it without re-engraving.
  */
-export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '', editEvents = false } = {}) {
+export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, sys = 'es', statuses = {}, barMarks = {}, trackBars = false, title = '' } = {}) {
   const c = compiled;
   const swingText = c.swing && `Swing ${c.swing.unit === 's' ? '(semicorcheas)' : '(corcheas)'}${c.swing.ratio === 'triplet' ? '' : ` ${Math.round(c.swing.long * 100)} %`}`;
   const openingText = [c.openingTempoText, swingText].filter(Boolean).join(' · ');
@@ -1414,25 +1414,20 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const d = drawnAt(e);
       const k = bars[e.bar].system, t = staffTop(k, d), x = xOf(e), { base, dotted } = shapeOf(e);
       const above = layer2 ? false : isTwo(e) ? true : upperDraw(d);
-      const edit = editEvents ? ` data-figure-staff="${e.staff}" data-figure-index="${e.index}"` : '';
-      const hit = (left, top, width, height) => edit
-        ? `<rect class="score-figure-hit" x="${left}" y="${top}" width="${width}" height="${height}"/>` : '';
       if (e.rest) {
         if (layer2 && !isTwo(e)) continue; // an idle second voice is not printed
         const shared = isTwo(e) && (layer2 ? rests1 : rests2).has(restKey(d, e));
         if (shared && layer2) continue;
         const dy = isTwo(e) && !shared ? (layer2 ? 16 : -16) : 0;
-        const rest = restGlyph(e, x, t + dy, st.clef);
-        out += edit ? `<g${edit}>${rest}${hit(x - 3, t + dy + (base >= 4 ? 9 : 15), 30, 34)}</g>` : rest;
+        out += restGlyph(e, x, t + dy, st.clef);
         if (e.fermata) out += above ? glyph(0xe4c0, x, Math.min(t - 8, t + dy - 8)) : glyph(0xe4c1, x, Math.max(t + 64 + 10, t + dy + 64 + 10));
         continue;
       }
       const cls = ['score-event', ...(e.perf !== undefined && statuses[e.perf] ? [`ev-${statuses[e.perf]}`] : [])].join(' ');
-      out += `<g class="${cls}"${edit}${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
+      out += `<g class="${cls}"${e.perf !== undefined ? ` data-ev="${e.perf}"` : ''} data-bar="${e.bar + 1}" data-notes="${e.notes.map((n) => n.midi).join(' ')}">`;
       if (e.freeEnding) {
         const middle = t + 32, sx = above ? x + HEAD_W : x;
         out += `<g class="free-ending">${glyph(0xe104, x, middle)}${line(sx, middle, sx, middle + (above ? -3 : 3) * SP, 1.6)}</g>`;
-        out += hit(x - 3, middle - 10, HEAD_W + 6, 20);
         if (e.fermata) out += glyph(above ? 0xe4c0 : 0xe4c1, x - 3, above ? t - 12 : t + 76);
         if (d === 0 && above) highest[k] = Math.min(highest[k], t - 28);
         out += '</g>';
@@ -1471,7 +1466,6 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
           const title = n.optional ? 'Nota opcional (entre paréntesis)' : 'Paréntesis editorial: la nota sigue siendo obligatoria';
           out += `<g class="${type}"><title>${title}</title>${glyph(0xe0f5, nx - 8, ny)}${glyph(0xe0f6, nx + width + 1, ny)}</g>`;
         }
-        out += hit(nx - 3, ny - 8, width + 6, 16);
         if (tied) out += '</g>';
       });
       if (e.ornament?.kind === 'g') {

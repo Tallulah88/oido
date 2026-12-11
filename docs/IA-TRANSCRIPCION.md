@@ -26,7 +26,7 @@ Adjunta a la IA el PDF y el ZIP (o sus archivos), y pega el prompt indicando el 
 
 - **Validación.** Los errores (por ejemplo, un compás que no suma) indican el compás afectado. La auditoría añade observaciones sobre señales de una lectura dudosa: una armadura sospechosa (muchas notas con la misma alteración accidental), acordes que una mano no abarca, saltos de octava improbables, notas fuera del piano, compases sin notas y campos que Oído ignoraría.
 - **Vista previa.** La partitura tal como se practicará y **Escuchar** para oírla antes de añadirla. También se muestran el resumen musical, los metadatos y las funcionalidades que usa.
-- **Original.** Puedes vincular el PDF y sus páginas y adjuntar el informe de la IA. No se ejecuta reconocimiento óptico. La ficha de la canción enlaza después ambos documentos.
+- **Original.** Puedes vincular el PDF y sus páginas y adjuntar el informe de la IA. Son documentos de referencia: Oído no los convierte en partituras. La ficha de la canción enlaza después ambos documentos.
 - **Duplicados y versiones.** Oído compara título, compositor, arreglista y contenido. Si es la misma partitura, lo indica. Si es una versión de una canción existente, propone una **actualización** (se conservan el archivo, el identificador y el progreso; la versión anterior se guarda) o **Añadir como canción aparte**. Un arreglo distinto se añade como canción nueva.
 - **Deshacer.** Cada importación queda registrada y se puede deshacer mientras no hayas modificado el archivo después.
 
@@ -61,4 +61,3 @@ Transcribe siempre la tonalidad escrita en el PDF. Después, **Canciones → Tra
 - Grupos irregulares distintos de tresillo y dosillo, doble puntillo, dobles alteraciones, trinos, trémolos, glissandos, más de dos voces por pentagrama, pedales distintos del de resonancia y repeticiones anidadas no se representan. La IA debe documentar en su informe cómo los ha resuelto.
 - El cifrado se muestra pero no se evalúa durante la práctica.
 - La posición vertical de las barras cruzadas es fija, y el recorrido desplegado supone que ambos pentagramas tienen los mismos compases (el validador lo exige).
-- La importación por reconocimiento óptico sigue disponible en **MusicXML o reconocer PDF** ([guía](IMPORTAR-PARTITURAS.md)), pero ya no es la vía principal.

@@ -166,7 +166,7 @@ Detalle y evidencia en [Fase 8](PHASE8.md) y [investigación](RESEARCH.md).
 
 ## Transcripción con IA externa y formatos 1–3
 
-- **El JSON nativo es la vía principal; el reconocimiento óptico, la alternativa.** Las IAs multimodales externas transcriben con más fidelidad que el OMR local en las pruebas reales (Home, Casa Asteroide). Oído no integra ninguna API comercial: entrega un kit independiente del proveedor e importa el resultado. El OMR se conserva sin cambios funcionales.
+- **La transcripción se hace fuera de Oído; la importación usa JSON nativo.** Oído entrega un kit independiente del proveedor, valida y audita el JSON, y permite verlo y escucharlo antes de incorporarlo. No integra ninguna API comercial. El PDF y el informe de la IA se conservan solo como referencias.
 - **Versionado explícito del formato.** Un archivo sin `format` es formato 1 y conserva exactamente su comportamiento. Formato 2 conserva también su semántica; las nuevas capacidades de opcionalidad mixta, paréntesis editoriales y cierres libres extendidos requieren `"format": 3`. Una versión desconocida se rechaza en lugar de interpretarse a medias.
 - **Repeticiones: escritas por defecto en formato 1, desplegadas en formato 2.** Los archivos antiguos se practicaban tal como estaban escritos; cambiarlo alteraría progreso y secciones. En formato 2 el recorrido real (casillas, D.C., D.S., Coda, Fine) es el que se practica, y el progreso y las secciones siguen el recorrido con los números de compás impresos.
 - **Mano, voz y pentagrama son conceptos distintos.** El pentagrama decide dónde se dibuja; la mano, quién toca y qué se practica en «una mano»; la voz, la plica y la polifonía. Una nota con `:lh` en el pentagrama superior se practica con la izquierda.

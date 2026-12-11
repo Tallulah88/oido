@@ -137,7 +137,7 @@ export function bindSongImport({ sound, installed, practice }) {
           <label>Páginas <input data-pages="${item.key}" value="${esc(assets.pages ?? '')}" placeholder="Ej.: 3-5" inputmode="numeric" size="8"></label>
           <label>Informe de transcripción <input type="file" accept=".md,.txt,.html,.pdf,.json" data-asset="report" data-for="${item.key}"></label>
         </div>
-        <p class="small muted">${item.uploading ? 'Subiendo…' : [assets.pdfName && `PDF: ${esc(assets.pdfName)}`, assets.reportName && `Informe: ${esc(assets.reportName)}`].filter(Boolean).join(' · ') || 'Se guardan junto a la canción para consultarlos al practicar. No se reconoce nada: el PDF es solo de referencia.'}</p>
+        <p class="small muted">${item.uploading ? 'Subiendo…' : [assets.pdfName && `PDF: ${esc(assets.pdfName)}`, assets.reportName && `Informe: ${esc(assets.reportName)}`].filter(Boolean).join(' · ') || 'Se guardan junto a la canción como referencia para la práctica.'}</p>
       </details>
       ${item.open ? `<div class="notation song-import-preview" data-svg="${item.key}">${preview(item)}</div>` : ''}
     </li>`;
@@ -264,7 +264,6 @@ export function bindSongImport({ sound, installed, practice }) {
   $('pick').onclick = () => $('files').click();
   $('install').onclick = act(install);
   $('close').onclick = () => dialog.close();
-  $('omr').onclick = () => { dialog.close(); document.querySelector('[data-score-import]')?.click(); };
   dialog.addEventListener('close', () => { stopAudio(); say(''); });
   const zone = $('drop');
   for (const type of ['dragenter', 'dragover']) zone.addEventListener(type, (e) => { e.preventDefault(); zone.classList.add('over'); });

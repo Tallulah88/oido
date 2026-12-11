@@ -18,7 +18,6 @@ import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, RATES, normalizeProfile, matchP
 import { parseWav, analyzeIr, irWarnings } from './ir-analysis.js';
 import { ProgressStore } from './store.js';
 import { bindProgressRestore } from './progress-restore.js';
-import { bindScoreImport } from './score-import.js';
 import { bindSongImport } from './song-import.js';
 
 const $ = (s) => document.querySelector(s);
@@ -480,7 +479,6 @@ function songSetup(es) {
     <div class="song-library-actions">
       <button type="button" data-song-import title="Archivos JSON de Oído, por ejemplo transcritos por una IA. También puedes soltarlos sobre esta pantalla.">Importar canciones (JSON)</button>
       <a class="button" href="/api/ai-kit" download title="Especificación, validador, prompt y ejemplos para pedir a una IA la transcripción de un PDF">Kit de transcripción para IA</a>
-      <button type="button" class="ghost" data-score-import title="Alternativa: importar MusicXML o reconocer un PDF automáticamente">MusicXML o reconocer PDF</button>
     </div>`;
 }
 /** Links to the original PDF (at its first page) and the AI report saved with a library song. */
@@ -499,14 +497,6 @@ bindSongImport({ sound,
     $('#card-songs')?.scrollIntoView({ block: 'center' });
     $('[data-song]')?.focus({ preventScroll: true });
   } });
-
-bindScoreImport({ sound, midi, installed: async (id) => {
-  await loadSongLibrary();
-  renderHome();
-  if (!allSongs().some((song) => song.file === `import-${id}.json`)) {
-    throw new Error('La pieza se guardó, pero Oído no pudo cargarla. Consulta los avisos de la biblioteca.');
-  }
-} });
 
 /** Setup controls that belong to one exercise: level (with evidence marks), mode and tempo, right where you choose. */
 function cardSetup(ex, es, sys) {

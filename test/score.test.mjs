@@ -4,15 +4,12 @@ import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, tieChains,
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
 import { barExtract, pieceClicks, pieceQuestionScript, tieProgressEvents } from '../public/js/piece-session.js';
 import { songPiece, validateSong } from '../public/js/songs.js';
-import { correctionToken, moveFigureToRest } from '../public/js/score-correction.js';
-import { measureEditorVoices, readMeasureSequence } from '../lib/score-measure-edit.mjs';
 
-test('standard short figures preserve exact timing through editing, engraving and playback', () => {
+test('standard short figures preserve exact timing through engraving and playback', () => {
   for (const [token, base, level] of [['u', 1 / 16, 4], ['v', 1 / 32, 5], ['a', 1 / 64, 6],
     ['b', 1 / 128, 7], ['c', 1 / 256, 8]]) {
     assert.equal(parseToken(`r${token}`).dur, base);
     assert.equal(parseToken(`C4${token}.`).dur, base * 1.5);
-    assert.equal(correctionToken('C4q/3', { pitches: ['C4'], duration: token, dotted: true }), `C4${token}./3`);
     const voice = Array(1 / base).fill(`C4${token} r${token} C4${token} r${token}`).join(' ');
     const piece = songPiece(validateSong({ title: 'Short figures', key: 'C', time: [4, 4], bpm: 60, rh: voice }));
     const c = compilePiece(piece);
@@ -20,31 +17,10 @@ test('standard short figures preserve exact timing through editing, engraving an
     const svg = pieceSVG(c);
     assert.ok(svg.includes(String.fromCodePoint(0xe4e5 + level)));
     assert.equal(pieceScript(c, 60)[1].t - pieceScript(c, 60)[0].t, base * 2);
-    const sequence = readMeasureSequence(voice);
-    assert.equal(sequence[1].at, base * 48);
-    assert.equal(sequence[0].ticks, base * 48);
   }
   assert.equal(parseToken('rd').dur, 8);
   assert.equal(parseToken('C4l').dur, 16);
   assert.equal(parseToken('rm').dur, 32);
-});
-
-test('moves a marked figure only into a rest of matching onset and duration', () => {
-  const voice = 'C4q {bass} [D4 F4]q!up E4h';
-  assert.deepEqual(moveFigureToRest(voice, 2, 'G3q rq G3h'), ['C4q {bass} rq E4h', 'G3q [D4 F4]q!up G3h']);
-  assert.equal(moveFigureToRest(voice, 2, 'rh G3h'), null);
-  assert.equal(moveFigureToRest(voice, 2, 'G3q rq^ G3h'), null);
-});
-
-test('figure corrections replace selected marks without discarding fingering or fermata', () => {
-  const note = { pitches: ['C4'], duration: 'q' };
-  assert.equal(correctionToken('C4q/2^@mB3%staccato', { ...note,
-    marks: { ornament: 'p', auxiliary: 'D4', articulation: 'tenuto' } }), 'C4q/2^@pD4%tenuto');
-  assert.equal(correctionToken('C4q/2^@mB3%staccato', { ...note, marks: {} }), 'C4q/2^');
-  assert.equal(correctionToken('[C4 E4]q/13!down', { ...note, pitches: ['C4', 'E4'],
-    marks: { arpeggio: 'plain' } }), '[C4 E4]q/13!');
-  assert.throws(() => correctionToken('C4q', { ...note, marks: { ornament: 'p', auxiliary: 'C4' } }),
-    /alturas distintas/);
 });
 
 // Expected values below are written by hand from the notation, not produced by the compiler or the scorer.
@@ -398,18 +374,13 @@ const ADV = { key: 'D', time: [3, 4], pickup: 1, changes: [{ bar: 3, key: 'F', t
   { clef: 'treble', hand: 'right', layer: 2, voice: 'rq | rh. | rh. | D4w | rw' },
   { clef: 'bass', hand: 'left', voice: 'rq | D3h. | {treble} A4h. | {bass} D3w | {8vb} C2w' }] };
 
-test('duplets retain written eighths, playback timing and their figure correction', () => {
-  const voice = `${correctionToken('D4e2', { pitches: ['E4'], duration: 'e', tuplet: '2' })} F4e2 G4q.`;
+test('duplets retain written eighths and playback timing', () => {
+  const voice = 'E4e2 F4e2 G4q.';
   const compiled = compilePiece({ key: 'C', time: [6, 8], staves: [{ clef: 'treble', hand: 'right', voice }] });
   assert.deepEqual(compiled.perf.map((event) => event.beat), [0, 0.75, 1.5]);
   assert.deepEqual(compiled.staves[0].events.map(({ base, dotted }) => [base, dotted]),
     [[0.5, false], [0.5, false], [1, true]]);
   assert.match(pieceSVG(compiled), /class="tuplet"[^>]*>2<\/text>/);
-  const events = readMeasureSequence(voice, 3);
-  assert.deepEqual(events.slice(0, 2).map(({ at, ticks, duplet }) => [at, ticks, duplet]),
-    [[0, 36, true], [36, 36, true]]);
-  assert.deepEqual(measureEditorVoices({ operation: { sequences: [{ staff: 1, voice: '1', events }] } }),
-    { '1:1': 'E4e2 F4e2 G4q.' });
 });
 
 test('song notation: tuplets, 32nds, metre and key changes, a second voice, clef and octave directives', () => {

@@ -14,8 +14,8 @@ test('mixed chord values share one attack and keep independent releases without 
   assert.deepEqual(pieceScript(compiled, 60).map(({ t, notes, dur }) => [t, notes, dur]), [
     [0, [60], 1.84], [0, [67], 0.92],
   ]);
-  const svg = pieceSVG(compiled, { editEvents: true });
-  assert.equal((svg.match(/data-figure-index=/g) ?? []).length, 2);
+  const svg = pieceSVG(compiled);
+  assert.deepEqual([...svg.matchAll(/class="score-event"[^>]+data-notes="([^"]+)"/g)].map(([, notes]) => notes), ['60', '67']);
 });
 
 test('cross-staff tied notes are drawn and sustained, not expected as a second attack', () => {
