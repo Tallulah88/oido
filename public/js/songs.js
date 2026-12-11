@@ -4,6 +4,7 @@
 //   tempo («Con ritmo»): count-in, optional metronome and the other hand as accompaniment, scored by performance.js.
 import { compilePiece, handPiece, keyName, barNo, barLabel, KEYS, indexAttacks, markFreeEnding, EXPRESSION, TEMPO_DIRECTIONS, tempoUnit, hasForm, unfoldPiece } from './score.js';
 import { barExtract } from './piece-session.js';
+import { songTransport, transposeScore, pianoRange } from './transpose.js';
 
 /** Newest song format this version reads. Files without «format» are format 1 and keep their original behaviour. */
 export const SONG_FORMAT = 2;
@@ -499,11 +500,13 @@ export function songPlayback(song, settings = {}) {
  * Everything one take needs: the played hand(s) of the chosen section, the other hand as accompaniment, tempo and mode.
  */
 export function songMaterial(song, settings) {
+  const transport = songTransport(song, settings);
+  const transported = (c) => transposeScore(c, transport);
   const hands = songHands(song);
   const hand = hands.length === 1 ? hands[0] : hands.includes(settings.songHand) ? settings.songHand : 'both';
   const playback = songPlayback(song, settings), how = { unfold: playback.unfold, optional: playback.optional };
-  const full = compiledSong(song, hand, how);
-  const other = hand !== 'both' && hands.length === 2 ? compiledSong(song, hand === 'right' ? 'left' : 'right', how) : null;
+  const full = transported(compiledSong(song, hand, how));
+  const other = hand !== 'both' && hands.length === 2 ? transported(compiledSong(song, hand === 'right' ? 'left' : 'right', how)) : null;
   const cut = (c, s) => s.id === 'all' ? c : barExtract(c, s.from, s.to, { restartTies: true });
   // Preserve section ids when filtering so saved takes still refer to the same section.
   const sections = songSections(song, compiledSong(song, 'both', how)).filter((s) => s.id === 'all' || full.perf.some((e) => e.bar >= s.from && e.bar <= s.to)
@@ -512,10 +515,11 @@ export function songMaterial(song, settings) {
   const compiled = cut(full, section);
   const tempo = SONG_TEMPOS.includes(settings.songTempo) ? settings.songTempo : 100;
   const mode = settings.songMode === 'tempo' ? 'tempo' : 'study';
-  return { song, hand, hands, sections, section, compiled, mode, tempo, playback,
+  const model = hand === 'both' ? compiled : cut(transported(compiledSong(song, 'both', how)), section);
+  return { song, hand, hands, sections, section, compiled, mode, tempo, playback, transport, outside: pianoRange(model),
     bpm: Math.round((compiled.tempo.bpm * tempo) / 100),
     accomp: other && settings.songAccomp !== false ? cut(other, section) : null,
-    model: hand === 'both' ? compiled : cut(compiledSong(song, 'both', how), section),
+    model,
     click: settings.songClick !== false };
 }
 
@@ -538,12 +542,12 @@ export const songs = {
     const song = currentSong(ctx.settings, ctx.state.level), m = songMaterial(song, ctx.settings);
     return { item: song.id, piece: true, song: true, material: m, compiled: m.compiled, mode: m.mode, bpm: m.bpm,
       accomp: m.mode === 'tempo' ? m.accomp : null, click: m.mode === 'tempo' && m.click,
-      variant: `${m.hand}|${m.section.id}|${m.tempo}${m.playback.unfold ? '|rep' : ''}${m.playback.hasOptional && m.playback.optional === 'required' ? '|opt' : ''}`,
+      variant: `${m.hand}|${m.section.id}|${m.tempo}${m.playback.unfold ? '|rep' : ''}${m.playback.hasOptional && m.playback.optional === 'required' ? '|opt' : ''}${m.transport.scope}`,
       visualOnly: true, wildcard: false, target: 60 };
   },
   pieceIntro(item, level, settings) {
     const song = settings ? currentSong(settings, level) : songById(item);
-    const full = compiledSong(song);
+    const full = transposeScore(compiledSong(song), songTransport(song, settings));
     return { compiled: barExtract(full, 0, Math.min(full.bars - 1, (full.pickup ? 1 : 0) + 3)), bpm: song.bpm,
       text: song.crossStaffTies?.length
         ? 'Esta pieza se practica con ambos pentagramas: algunas ligaduras pasan de uno al otro. Mantén la nota ligada sin volver a pulsarla. Empieza <b>A mi ritmo</b> y después prueba <b>Con ritmo</b> a un tempo más lento.'
@@ -552,7 +556,7 @@ export const songs = {
           : 'Elige la canción, la mano y la sección en la tarjeta. <b>A mi ritmo</b>: la partitura espera todo lo que necesites en cada nota o acorde y te muestra el nombre si fallas dos veces. <b>Con ritmo</b>: hay una cuenta previa, metrónomo opcional y, si tocas una sola mano, la otra suena de acompañamiento; puedes bajar o subir el tempo. Lo que más ayuda: primero manos separadas a tu ritmo, después juntas despacio y, al final, subir poco a poco hacia el tempo recomendado.' };
   },
   lessonQuestion: () => null,
-  describe: (q) => `${q.material.song.title} · ${keyName(q.material.song.key)}`,
+  describe: (q) => `${q.material.song.title} · ${keyName(q.compiled.key)}`,
   contextText(q) {
     const m = q.material, c = m.compiled;
     return [m.song.title, keyName(c.key), c.time.join('/'), songPracticeLabel(m.song, m.hand), m.section.id === 'all' ? `${c.bars - Number(!!c.pickup)} compases${c.pickup ? ' y anacrusa' : ''}${m.playback.unfold ? ' con repeticiones' : ''}` : m.section.name,

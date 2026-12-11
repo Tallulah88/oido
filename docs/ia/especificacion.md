@@ -222,6 +222,10 @@ Código de salida: 0 válido, 1 no válido, 2 error de uso o lectura. El resulta
 
 El **listado** muestra por compás el compás, la armadura, el número de ataques y los símbolos de cada voz: compáralo con el PDF compás a compás para detectar octavas, alteraciones y figuras erróneas.
 
+### Transporte en la aplicación
+
+El JSON debe conservar la tonalidad y las notas del arreglo original. No añadas un campo de transporte: **Canciones → Transportar** permite al estudiante cambiar de tonalidad o de semitonos sin reescribir el archivo. Esta transformación conserva el modo, transporta también modulaciones, alteraciones, cifrados, bajos y adornos, y se aplica por igual al dibujo, reproducción, práctica y acompañamiento. Las digitaciones originales permanecen y pueden no resultar ergonómicas; no se generan alternativas. Un PDF vinculado corresponde siempre a la tonalidad original. El progreso se separa por intervalo y tonalidad; restaurar el original recupera sus datos anteriores.
+
 ## 15. Limitaciones reales
 
 {{LIMITACIONES}}

@@ -455,7 +455,7 @@ def midi_drop_reason(message):
 
 class Timeline:
     """Sample-clock scheduling and note ownership: stopping a script preserves live keys."""
-    MAX_EVENTS = 8192
+    MAX_EVENTS = 65536
     def __init__(self, rate=RATE):
         self.rate = rate
         self.frame = 0
@@ -466,7 +466,7 @@ class Timeline:
         self.immediate = []
         self.releases = []
         self.sequence = 0
-        self.max_events = self.MAX_EVENTS
+        self.max_events = 8192  # independent bound for the immediate live-MIDI queue
 
     def _emit(self, message, owner, offset, output):
         message = tuple(message)
@@ -518,8 +518,8 @@ class Timeline:
             if not isinstance(event, dict):
                 raise ValueError("Invalid scheduled event")
             ms = event.get("atMs")
-            if type(ms) not in (float, int) or not math.isfinite(ms) or not 0 <= ms <= 300000:
-                raise ValueError("atMs must be finite and between 0 and 300000")
+            if type(ms) not in (float, int) or not math.isfinite(ms) or not 0 <= ms <= 7200000:
+                raise ValueError("atMs must be finite and between 0 and 7200000")
             message = midi_bytes(event.get("bytes"))
             if message[0] & 0xF0 not in (0x80, 0x90):
                 raise ValueError("Scheduled scripts accept only notes; pedals remain live MIDI")

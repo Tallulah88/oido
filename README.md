@@ -60,6 +60,8 @@ También puedes copiar archivos `.json` en `data\songs\` (junto a `progress.json
 
 **Importar MusicXML o reconocer un PDF (alternativa).** Abre **MusicXML o reconocer PDF** en **Canciones**. Elige páginas, guarda el lote y revisa cada resultado junto al original. Puedes escuchar un fragmento, corregir el borrador y añadirlo a la biblioteca sin reiniciar. Audiveris procesa los PDF en tu equipo. Consulta la [guía de importación local](docs/IMPORTAR-PARTITURAS.md) para la preparación y los límites musicales.
 
+**Transportar una canción.** En **Canciones → Transportar**, elige una tonalidad del mismo modo mayor o menor, o introduce semitonos positivos o negativos. La vista previa, el modelo sonoro, las teclas, la práctica MIDI y el acompañamiento usan la misma partitura transportada, incluidas las modulaciones y los cifrados. **Restaurar original** recupera exactamente el original; nunca se reescribe el JSON. El progreso se separa por intervalo y tonalidad, conservando el anterior. Se mantienen los dedos escritos (pueden resultar incómodos); el PDF vinculado sigue siendo el original y así se identifica. Si alguna nota de la sección sale del piano de 88 teclas, se avisa y no se inicia la práctica: no se cambian octavas ni se borran notas. No se cambia el modo ni se exporta una copia transportada.
+
 ### Formato de canción local
 
 ```json

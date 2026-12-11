@@ -4,7 +4,7 @@
 //  • SampleEngine — recorded notes via Web Audio (any browser output via setSinkId, optional correction)
 //  • MidiOutEngine — sends the notes to a MIDI instrument so they sound from its own engine
 // events: [{t: seconds offset, notes: [midi], dur: seconds, vel: 0..1}]
-import { schedule } from './midi-events.js';
+import { schedule, validateEvents } from './midi-events.js';
 import { dbToGain } from './audio-profile.js';
 
 /** Samples at 0 dB sit at the same level as the live Pianoteq engine at 0 dB in demanding chords (see PHASE7). */
@@ -145,12 +145,17 @@ export class SampleEngine {
   async resume() { if (this.ctx.state !== 'running') await this.ctx.resume(); }
 
   async play(events) {
+    validateEvents(events);
     const epoch = this.epoch ?? 0;
     await this.resume();
     if (epoch !== (this.epoch ?? 0)) return { endsIn: 0, cancelled: true };
+    for (const n of new Set(events.flatMap((e) => e.notes))) {
+      if (!this.buffers.has(n) && this.synthetic) this._synth(n);
+      if (!this.buffers.has(n)) throw new Error(`La nota ${n} todavía no está cargada`);
+    }
     const t0 = this.ctx.currentTime + 0.03;
     let end = 0;
-    for (const e of events) {
+    for (const e of [...events].sort((a, b) => a.t - b.t)) {
       for (const n of e.notes) this._voice(n, t0 + e.t, e.dur, (e.vel ?? 1) * (e.notes.length > 1 ? 0.7 : 1));
       end = Math.max(end, e.t + e.dur);
     }
@@ -160,7 +165,10 @@ export class SampleEngine {
   _voice(n, when, dur, vel, live = false) {
     const buf = this.buffers.get(n) ?? (this.synthetic ? this._synth(n) : null);
     if (!buf) throw new Error(`La nota ${n} todavía no está cargada`);
-    if (this.voices.size >= 96) this._release(this.voices.values().next().value);
+    // Polyphony is simultaneous sound, not every note scheduled for the rest of the song.
+    // Steal at the new onset, never now: stopping future sources here silenced long songs.
+    const sounding = [...this.voices].filter((v) => v.when <= when && v.end > when);
+    if (sounding.length >= 96) this._release(sounding[0], when);
     const src = this.ctx.createBufferSource(); src.buffer = buf;
     const g = this.ctx.createGain();
     g.gain.value = vel * vel; // perceptual-ish velocity curve
@@ -169,7 +177,7 @@ export class SampleEngine {
     const off = Math.min(when + dur, when + buf.duration - 0.05);
     g.gain.setTargetAtTime(0, off, 0.07); // damper: ~0.3 s release
     src.stop(off + 0.6);
-    const v = { src, g, live }; this.voices.add(v);
+    const v = { src, g, live, when, end: off }; this.voices.add(v);
     src.onended = () => { this.voices.delete(v); this.tails.delete(v); src.disconnect(); g.disconnect(); };
     return v;
   }
@@ -193,9 +201,9 @@ export class SampleEngine {
     return buf;
   }
 
-  _release(voice) {
+  _release(voice, at = this.ctx.currentTime) {
     if (!voice) return;
-    const now = this.ctx.currentTime;
+    const now = Math.max(at, this.ctx.currentTime);
     voice.g.gain.cancelScheduledValues(now);
     voice.g.gain.setTargetAtTime(0, now, 0.03);
     this.voices.delete(voice);

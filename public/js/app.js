@@ -6,6 +6,8 @@ import { scorePerformance, StudyFollower } from './performance.js';
 import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, songTiming, STUDY_PASS } from './piece-session.js';
 import { APPLY_STEPS } from './apply.js';
 import { registerLibrary, songById, songMaterial, songHands, SONG_LEVELS, SONG_TEMPOS, allSongs, currentSong } from './songs.js';
+import { songTransport, sameModeKeys, keyInterval, keyBySemitones } from './transpose.js';
+import { validateEvents } from './midi-events.js';
 import { dueItems, practiceScope, masteryScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
 import { scoreSVG } from './notation.js';
 import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio.js';
@@ -255,6 +257,7 @@ const sound = {
   async play(events) {
     if (this.busy || this.switching) return { endsIn: 0, cancelled: true };
     if (!this.current) throw new Error('No hay un motor de sonido preparado');
+    validateEvents(events);
     const generation = this.playGeneration = (this.playGeneration ?? 0) + 1;
     const engine = this.current;
     await engine.stopAll(false);
@@ -375,17 +378,19 @@ function syncSongLevel() {
   if (S().song !== song.id) S().song = song.id;
   if (es.level !== song.level) setLevel(es, song.level);
 }
-function songRecord(es, song) {
-  const takes = (es.trials ?? []).filter((t) => t.item === song.id && t.score);
+function songRecord(es, song, transport) {
+  const takes = (es.trials ?? []).filter((t) => t.item === song.id && t.score &&
+    (transport.active ? t.variant?.endsWith(transport.scope) : !t.variant?.includes('|transpose:')));
   const whole = takes.filter((t) => t.ok && t.score.mode === 'tempo' && t.variant.startsWith(`${songHands(song).length === 2 ? 'both' : songHands(song)[0]}|all|`));
   const best = whole.length ? Math.max(...whole.map((t) => t.score.bpm)) : 0;
   return !takes.length ? 'Todavía sin tocar'
     : `${takes.length} ${takes.length === 1 ? 'intento' : 'intentos'}${best ? ` · entera con ritmo a ${best} ${tempoUnit(song)}${best >= song.bpm ? ' ✓' : ` (recomendado ${song.bpm})`}` : ''}`;
 }
+let songPreviewOpen = false;
 function songSetup(es) {
   syncSongLevel();
   const s = S(), song = currentSong(s);
-  const { hands, sections, section, compiled, click, accomp, playback } = songMaterial(song, s);
+  const { hands, sections, section, compiled, model, click, accomp, playback, transport, outside } = songMaterial(song, s);
   const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
   const select = (key, label, options, attrs = '', value = s[key]) => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(value) === String(v))).join('')}</select></label>`;
   const groups = SONG_LEVELS.map((name, level) => {
@@ -410,6 +415,15 @@ function songSetup(es) {
   }
   const errors = songLibrary.errors.length ? `<details class="small song-errors"><summary>⚠ ${songLibrary.errors.length} ${songLibrary.errors.length === 1 ? 'archivo' : 'archivos'} de la biblioteca con errores</summary><ul>${songLibrary.errors.map((e) => `<li><b>${escapeHtml(e.file)}</b> ${escapeHtml(e.error)}</li>`).join('')}</ul></details>` : '';
   const credit = [song.composer, song.arranger && `arr. ${song.arranger}`, song.source].filter(Boolean).join(' · ');
+  const interval = `${transport.semitones > 0 ? '+' : ''}${transport.semitones} semitonos`;
+  const transportControls = `<fieldset class="song-transport"><legend>Transportar</legend>
+    <label>Tonalidad <select data-song-key>${sameModeKeys(song.key).map((key) => opt(key, `${keyName(key)}${key === song.key ? ' (original)' : ''}`, key === transport.key)).join('')}</select></label>
+    <label>Semitonos <input data-song-semitones type="number" min="-87" max="87" step="1" value="${transport.semitones}"></label>
+    <button type="button" data-song-restore ${!transport.active ? 'disabled' : ''}>Restaurar original</button>
+    <p class="small" role="status" data-song-transport-status>Original: ${keyName(song.key)} → ${keyName(transport.key)} · ${interval}.
+      ${transport.active ? 'El original no se modifica. Progreso independiente; las digitaciones se conservan, pero pueden resultar incómodas.' : ''}</p>
+    ${outside.length ? `<p class="small song-range-warning" role="alert">${outside.length} notas fuera del piano (La0–Do8), empezando en el compás ${barNo(model, outside[0].bar)}. No se cambian octavas ni se omiten notas. Reduce el transporte o restaura el original para escuchar y practicar esta sección.</p>` : ''}
+    </fieldset>`;
   const modeHelp = s.songMode === 'study' ? (s.songGuide
     ? 'Sin reloj. La partitura muestra todos los nombres y el piano marca las teclas del siguiente ataque.'
     : 'Sin reloj. Mantén juntas las teclas de cada acorde para avanzar; los arpegios se pueden tocar nota a nota.')
@@ -417,10 +431,12 @@ function songSetup(es) {
       ? 'Con una guía sonora, la corrección y el cursor siguen su pulso, también en los calderones. Desactiva las guías para frasear sin seguir ese reloj.'
       : 'Sin guías: la corrección admite flexibilidad en los pasajes marcados y los calderones. Desplaza la partitura a mano; sigue tocando aunque falles.')
       : `La cuenta marca la entrada. Sigue tocando aunque falles; la corrección llega al final.${compiled.tempo.changes.length ? ' El porcentaje se aplica a todos los cambios de tempo.' : ''}`;
-  return `<div class="card-setup">${controls.join('')}</div>
+  return `<div class="card-setup">${controls.join('')}</div>${transportControls}
     <p class="small muted">${modeHelp}</p>
-    <p class="small muted level-detail">${escapeHtml(`${keyName(song.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
-    <b>${escapeHtml(songRecord(es, song))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${originals(song)}${errors}
+    <p class="small muted level-detail">${escapeHtml(`${keyName(transport.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
+    <b>${escapeHtml(songRecord(es, song, transport))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${originals(song, transport)}${errors}
+    <details class="song-preview" ${songPreviewOpen ? 'open' : ''}><summary>Ver partitura${transport.active ? ' transportada' : ''}</summary>
+      <div class="notation">${songPreviewOpen ? pieceSVG(model, { width: 920, maxBars: 4, sys: s.notation }) : ''}</div></details>
     <div class="song-library-actions">
       <button type="button" data-song-import title="Archivos JSON de Oído, por ejemplo transcritos por una IA. También puedes soltarlos sobre esta pantalla.">Importar canciones (JSON)</button>
       <a class="button" href="/api/ai-kit" download title="Especificación, validador, prompt y ejemplos para pedir a una IA la transcripción de un PDF">Kit de transcripción para IA</a>
@@ -428,18 +444,18 @@ function songSetup(es) {
     </div>`;
 }
 /** Links to the original PDF (at its first page) and the AI report saved with a library song. */
-function originals(song) {
+function originals(song, transport) {
   const a = song.assets;
   if (!a?.pdf && !a?.report) return '';
   const file = encodeURIComponent(song.file), first = /^\d+/.exec(a.pages ?? '')?.[0];
-  return `<p class="small song-originals">${a.pdf ? `<a href="/api/song-library/asset?file=${file}&amp;kind=pdf${first ? `#page=${first}` : ''}" target="_blank" rel="noopener">Partitura original${a.pages ? ` (págs. ${escapeHtml(a.pages)})` : ''}</a>` : ''}${a.pdf && a.report ? ' · ' : ''}${a.report ? `<a href="/api/song-library/asset?file=${file}&amp;kind=report" target="_blank" rel="noopener">Informe de transcripción</a>` : ''}</p>`;
+  return `<p class="small song-originals">${a.pdf ? `<a href="/api/song-library/asset?file=${file}&amp;kind=pdf${first ? `#page=${first}` : ''}" target="_blank" rel="noopener">Partitura original${transport?.active ? ` · ${keyName(song.key)}, no transportada` : ''}${a.pages ? ` (págs. ${escapeHtml(a.pages)})` : ''}</a>` : ''}${a.pdf && a.report ? ' · ' : ''}${a.report ? `<a href="/api/song-library/asset?file=${file}&amp;kind=report" target="_blank" rel="noopener">Informe de transcripción</a>` : ''}</p>`;
 }
 
 bindSongImport({ sound,
   installed: async () => { await loadSongLibrary(); renderHome(); return allSongs(); },
   practice: (id) => {
     if (!songById(id)) return;
-    S().song = id; S().songSection = 'all'; syncSongLevel(); store.save(true); renderHome();
+    S().song = id; S().songSection = 'all'; S().songTranspose = 0; S().songTransposeKey = ''; syncSongLevel(); store.save(true); renderHome();
     $('#card-songs')?.scrollIntoView({ block: 'center' });
     $('[data-song]')?.focus({ preventScroll: true });
   } });
@@ -539,9 +555,30 @@ function renderHome() {
     $(`[data-practice-setting="${key}"]`)?.focus({ preventScroll: true });
   });
   document.querySelectorAll('[data-song]').forEach((el) => el.onchange = () => {
-    S().song = Number(el.value); S().songSection = 'all'; syncSongLevel(); store.save(true); renderHome();
+    S().song = Number(el.value); S().songSection = 'all'; S().songTranspose = 0; S().songTransposeKey = ''; syncSongLevel(); store.save(true); renderHome();
     $('[data-song]')?.focus({ preventScroll: true });
   });
+  const transport = (semitones, key, focus) => {
+    S().songTranspose = semitones; S().songTransposeKey = key; store.save(); renderHome();
+    $(focus)?.focus({ preventScroll: true });
+  };
+  const keySelect = $('[data-song-key]'), semitones = $('[data-song-semitones]');
+  keySelect.onchange = () => transport(keyInterval(currentSong(S()).key, keySelect.value), keySelect.value, '[data-song-key]');
+  semitones.onchange = () => {
+    if (!semitones.checkValidity() || semitones.value === '') { semitones.reportValidity(); return; }
+    const n = Number(semitones.value);
+    transport(n, keyBySemitones(currentSong(S()).key, n), '[data-song-semitones]');
+  };
+  $('[data-song-restore]').onclick = () => transport(0, '', '[data-song-key]');
+  const songModel = songMaterial(currentSong(S()), S());
+  $('[data-start="songs"]').disabled = songModel.outside.length > 0;
+  $('[data-learn="songs"]').disabled = songModel.outside.length > 0;
+  $('.song-preview').ontoggle = (event) => {
+    songPreviewOpen = event.target.open;
+    if (songPreviewOpen && !event.target.querySelector('svg')) {
+      event.target.querySelector('.notation').innerHTML = pieceSVG(songModel.model, { width: 920, maxBars: 4, sys: S().notation });
+    }
+  };
   const transfer = $('#btn-transfer');
   if (transfer) transfer.onclick = () => trainer.start('functional', { transfer: true, limit: 6 });
 }
@@ -632,6 +669,9 @@ const trainer = {
     this.q = null; this.session = null;
     this.active = true; this.phase = 'playing';
     try {
+      if (id === 'songs' && songMaterial(currentSong(S()), S()).outside.length) {
+        throw new Error('El transporte deja notas fuera del piano. Reduce los semitonos, elige otra sección o restaura la tonalidad original.');
+      }
       if (['reading', 'rhythm', 'apply', 'songs'].includes(id)) {
         const fonts = await document.fonts.load('64px OidoMusic');
         if (!fonts.length) throw new Error('No se pudo cargar la fuente musical local. Reabre Oído o comprueba public\\fonts\\Bravura.otf.');
@@ -1287,7 +1327,9 @@ const trainer = {
       // The aid fades in only when needed: the written name appears after a second miss on the same attack.
       if (r.errors >= 2) {
         const attack = t.compiled.perf[r.i], names = expectedNames(t.compiled, attack, sys).join('-');
-        if (!attack.freeEnding) for (const m of attack.notes) kb.mark(m, 'target', noteName(m, sys, true));
+        if (!attack.freeEnding) for (const [s, e] of attack.refs) for (const note of t.compiled.staves[s].events[e].notes) {
+          if (!note.tieIn && attack.notes.includes(note.midi)) kb.mark(note.midi, 'target', `${spelled(note, sys)}${note.octave}`);
+        }
         this.setFeedback(attack.freeEnding ? `Cierre libre: usa notas del acorde ${names}, en cualquier octava` : `Está escrito ${names}`, 'bad');
       }
     } else if (r.type === 'partial') kb.mark(n, 'ok');
@@ -1517,10 +1559,13 @@ const trainer = {
     if (src.hideScore) { $('#p-score').classList.remove('hidden'); $('#p-score').innerHTML = pieceSVG(src.compiled, { width: 920, maxBars: 4, sys: S().notation }); }
     this.setPrompt(src.compiled.tempoDirections?.length ? 'Escucha un ejemplo de fraseo…' : 'Escucha el modelo…');
     const songModel = q.song && (src.model ?? q.material.model);
-    const script = pieceQuestionScript({ ...src, mode: 'tempo', ...(songModel ? { compiled: songModel, accomp: null } : {}) },
-      { model: true, subdivide: !!src.subdivide });
-    const show = script.demonstration ? (elapsed) => this.demonstrate(songModel, script.demonstration, elapsed, src, tok) : undefined;
-    try { if (!(await this.play(script.events, tok, script.endAt, null, show))) return; }
+    try {
+      const script = pieceQuestionScript({ ...src, mode: 'tempo', ...(songModel ? { compiled: songModel, accomp: null } : {}) },
+        { model: true, subdivide: !!src.subdivide });
+      if (!script.events.length) throw new Error('Esta partitura no contiene notas reproducibles');
+      const show = script.demonstration ? (elapsed) => this.demonstrate(songModel, script.demonstration, elapsed, src, tok) : undefined;
+      if (!(await this.play(script.events, tok, script.endAt, null, show))) return;
+    }
     catch (e) { this.playbackFailed(tok, e, fromIdle ? 'idle' : 'answering'); return; }
     finally { if (tok === this.token) this.stopDemonstration(); }
     if (fromIdle) { this.phase = 'idle'; this.setPrompt('Enter o pedal central: siguiente paso'); return; }

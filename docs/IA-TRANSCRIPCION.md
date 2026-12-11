@@ -50,6 +50,10 @@ Los archivos sin `"format"` son formato 1 y se comportan exactamente igual que a
 
 La sintaxis exacta está en [`ia/especificacion.md`](ia/especificacion.md) y en los ejemplos de [`ia/ejemplos/`](ia/ejemplos/).
 
+## Practicar en otra tonalidad
+
+Transcribe siempre la tonalidad escrita en el PDF. Después, **Canciones → Transportar** permite cambiar a cualquier tonalidad del mismo modo o indicar semitonos ascendentes y descendentes, sin modificar el JSON ni necesitar otra transcripción. La escritura, los cifrados y los cambios de armadura se transportan junto con lo que suena y se evalúa. Las digitaciones no se inventan ni se adaptan automáticamente. El PDF continúa en su tonalidad original; el progreso de cada transporte queda separado y **Restaurar original** recupera el original íntegro. El formato sigue siendo 1 o 2: el transporte es un ajuste de práctica, no un campo del JSON.
+
 ## Límites conocidos
 
 - Grupos irregulares distintos de tresillo y dosillo, doble puntillo, dobles alteraciones, trinos, trémolos, glissandos, más de dos voces por pentagrama, pedales distintos del de resonancia y repeticiones anidadas no se representan. La IA debe documentar en su informe cómo los ha resuelto.

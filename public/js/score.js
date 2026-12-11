@@ -6,7 +6,9 @@ const STEPS = 'CDEFGAB';
 const STEP_PC = [0, 2, 4, 5, 7, 9, 11];
 const STEP_NAMES = { es: ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'], en: [...STEPS] };
 /** Name as written (B♭ stays B♭ even though it is the A♯ key). */
-export const spelled = (n, sys = 'es') => STEP_NAMES[sys][STEPS.indexOf(n.step)] + ({ 1: '♯', [-1]: '♭', 2: '𝄪', 0: '' }[n.alter]);
+const accidentalName = (alter) => ({ 1: '♯', [-1]: '♭', 2: '𝄪', [-2]: '𝄫', 0: '' }[alter]
+  ?? (alter > 0 ? '♯' : '♭').repeat(Math.abs(alter)));
+export const spelled = (n, sys = 'es') => STEP_NAMES[sys][STEPS.indexOf(n.step)] + accidentalName(n.alter);
 export const DUR = { m: 32, l: 16, d: 8, w: 4, h: 2, q: 1, e: 0.5, s: 0.25, t: 0.125,
   u: 1 / 16, v: 1 / 32, a: 1 / 64, b: 1 / 128, c: 1 / 256 };
 export const KEYS = { C: 0, G: 1, D: 2, A: 3, E: 4, F: -1, Bb: -2, Eb: -3, Ab: -4,
@@ -140,7 +142,7 @@ export function parseChordSymbol(text) {
     bass: m[4] ? { step: m[4], alter: { '#': 1, b: -1 }[m[5]] ?? 0 } : null };
 }
 const QUALITY_LABEL = { es: { aug: '+', m7b5: 'm7♭5', mmaj7: 'm(maj7)' }, en: { aug: '+', m7b5: 'm7♭5', mmaj7: 'm(maj7)' } };
-const stepName = (p, sys) => STEP_NAMES[sys][STEPS.indexOf(p.step)] + ({ 1: '♯', [-1]: '♭', 0: '' }[p.alter]);
+const stepName = (p, sys) => spelled(p, sys);
 export function chordLabel(ch, sys = 'es') {
   const q = QUALITY_LABEL[sys]?.[ch.quality] ?? ch.quality.replace(/b(?=5|9|11|13)/g, '♭').replace(/#/g, '♯').replace(/^aug/, '+');
   return `${ch.root ? stepName(ch.root, sys) + q : ''}${ch.bass ? `/${stepName(ch.bass, sys)}` : ''}`;
@@ -859,7 +861,7 @@ export function handPiece(piece, hand, staff, { mixed = false } = {}) {
   if (mixed && !staff) return { ...piece, onlyHand: hand, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
   const staves = piece.staves.filter((st) => staff ? st.practiceStaff === staff : (st.hand ?? (st.clef === 'bass' ? 'left' : 'right')) === hand);
   if (!staves.length) throw new Error(staff ? 'La pieza no tiene ese pentagrama' : 'La pieza no tiene esa mano');
-  return { ...piece, staves, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
+  return { ...piece, staves, pruned: true, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
 }
 
 export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false, trackScore = false } = {}) {
@@ -950,7 +952,9 @@ const escape = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};
 const glyph = (code, x, y, extra = '') => `<text class="music-glyph" x="${x.toFixed(1)}" y="${y.toFixed(1)}"${/font-size=/.test(extra) ? '' : ' font-size="64"'}${extra}>${String.fromCodePoint(code)}</text>`;
 const line = (x1, y1, x2, y2, w = 1.3) => `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="currentColor" stroke-width="${w}"/>`;
 const HEAD_W = 18.9;
-const ACC = { 1: 0xe262, [-1]: 0xe260, 0: 0xe261, 2: 0xe263 };
+const ACC = { 1: 0xe262, [-1]: 0xe260, 0: 0xe261, 2: 0xe263, [-2]: 0xe264 };
+const accidentalGlyph = (alter, x, y) => ACC[alter] !== undefined ? glyph(ACC[alter], x, y)
+  : Array.from({ length: Math.abs(alter) }, (_, i) => glyph(ACC[Math.sign(alter)], x - i * 12, y)).join('');
 const BOTTOM_REF = { treble: 30, bass: 18 };
 const SHARP_POS = { treble: [38, 35, 39, 36, 33, 37, 34], bass: [24, 21, 25, 22, 19, 23, 20] };
 const FLAT_POS = { treble: [34, 37, 33, 36, 32, 35, 31], bass: [20, 23, 19, 22, 18, 21, 17] };
@@ -1394,7 +1398,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         const n = e.notes[i];
         if (n.show === null || n.show === undefined) continue;
         column = lastAccD - n.d < 6 ? column + 1 : 0; lastAccD = n.d;
-        out += glyph(ACC[n.show], x - 19 - column * 14, ys[i]);
+        out += accidentalGlyph(n.show, x - 19 - column * 14, ys[i]);
       }
       const head = base >= 8 ? 0xe0a0 : base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
       e.notes.forEach((n, i) => {
@@ -1411,7 +1415,7 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         for (let ly = t + 64 + SP; ly <= gy + 0.1; ly += SP) out += line(gx - 3, ly, gx + 15, ly, 1.4);
         for (let ly = t - SP; ly >= gy - 0.1; ly -= SP) out += line(gx - 3, ly, gx + 15, ly, 1.4);
         const alter = keyAlter(fifthsAt(c, e.bar), note.step);
-        if (note.alter !== alter) out += `<g transform="translate(${gx - 10} ${gy}) scale(.62)">${glyph(ACC[note.alter], 0, 0)}</g>`;
+        if (note.alter !== alter) out += `<g transform="translate(${gx - 10} ${gy}) scale(.62)">${accidentalGlyph(note.alter, 0, 0)}</g>`;
         out += `<g transform="translate(${gx} ${gy}) scale(.62)">${glyph(ORNAMENTS.g[0], 0, 0)}</g>`;
         out += `<path d="M${gx + 6} ${gy + 8}Q${x - 5} ${Math.max(gy, ys[0]) + 20} ${x + 6} ${ys[0] + 9}" fill="none" stroke="currentColor" stroke-width="1.4"/></g>`;
       }

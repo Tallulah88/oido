@@ -55,6 +55,15 @@ button.primary { background: linear-gradient(135deg, var(--btn1), var(--btn2)); 
 button.ghost { background: transparent; border-color: transparent; }
 kbd { font: 12px/1 ui-monospace, Consolas, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 2px 5px; color: var(--muted); margin-left: .3em; }
 .muted { color: var(--muted); } .small { font-size: .85rem; } .hidden { display: none !important; }
+.song-transport { margin: .8rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; min-width: 0; }
+.song-transport legend { font-weight: 600; padding: 0 .3rem; }
+.song-transport label { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.song-transport input { width: 5rem; }
+.song-transport p { flex-basis: 100%; margin: 0; line-height: 1.5; }
+.song-range-warning { color: var(--accent); }
+.song-preview { margin: .7rem 0; }
+.song-preview summary { cursor: pointer; padding: .35rem 0; }
+.song-preview .notation { width: 100%; max-height: 26rem; overflow: auto; margin-top: .5rem; }
 code { color: var(--accent); }
 
 .topbar { display: flex; align-items: center; gap: 1rem; padding: .6rem 1.2rem; border-bottom: 1px solid var(--line); background: var(--bg2); }

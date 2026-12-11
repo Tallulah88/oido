@@ -115,6 +115,10 @@ def run(url, data, headed=False):
         assert href.endswith('#page=1'), href
         res = page.request.get(url + href.split('#')[0])
         assert res.status == 200 and res.headers['content-type'] == 'application/pdf'
+        page.select_option('[data-song-key]', 'D')
+        assert 'no transportada' in link.inner_text()
+        assert link.get_attribute('href') == href, 'transporting never replaces the source PDF'
+        page.click('[data-song-restore]')
         assert page.locator('#card-songs [data-practice-setting="songRepeats"]').count() == 0  # no repeats in this example
 
         # Undo the whole import: the version goes back, the new song leaves the library.

@@ -1,8 +1,11 @@
 import { EXERCISES } from './exercises.js';
 import { evidenceSummary, itemAccuracy, itemHistory } from './progress.js';
+import { currentSong } from './songs.js';
+import { songTransport } from './transpose.js';
 
 export function practiceScope(id, settings, level = 0) {
   const s = settings;
+  const transport = id === 'songs' ? songTransport(currentSong(s), s).scope : '';
   const detail = id === 'functional' ? [s.keyMode, s.keyMode === 'fixed' ? s.fixedKey : '*',
     s.keyMode === 'random' ? s.keyChangeEvery : '-', s.contextMode, s.range, s.exactOctave]
     : id === 'intervals' ? [s.intervalMode]
@@ -11,7 +14,7 @@ export function practiceScope(id, settings, level = 0) {
     : id === 'melodies' ? [level]
     : id === 'reading' ? [s.readingClef, ...(EXERCISES.reading.levels[level]?.piece && s.readingMode === 'study' ? ['study'] : [])]
     : id === 'rhythm' ? [s.rhythmMode, s.rhythmBpm]
-    : id === 'songs' ? [s.songMode, s.songHand]
+    : id === 'songs' ? [s.songMode, s.songHand, ...(transport ? [transport.slice(1)] : [])]
     : [s.range, s.exactOctave, s.wash];
   return [id, ...detail, `level:${level}`].join('|');
 }

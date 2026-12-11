@@ -40,9 +40,9 @@ const fake = (delay = 0) => {
 
 test('live scheduler keeps every overlapping release and bounds the final positive note', () => {
   const events = liveEvents([{ t: 0, dur: 1, notes: [60] }, { t: 0.5, dur: 1, notes: [60] },
-    { t: 299.9999, dur: 0.0001, notes: [61] }]);
+    { t: 7199.9999, dur: 0.0001, notes: [61] }]);
   assert.deepEqual(events.filter((e) => e.bytes[1] === 60).map((e) => e.atMs), [0, 500, 1000, 1500]);
-  assert.deepEqual(events.slice(-2).map((e) => e.atMs), [299999, 300000]);
+  assert.deepEqual(events.slice(-2).map((e) => e.atMs), [7199999, 7200000]);
   assert.throws(() => liveEvents([{ t: 0, dur: -1, notes: [60] }]), /inválid/);
 });
 

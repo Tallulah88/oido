@@ -334,8 +334,11 @@ def run(url, headed=False):
         assert page.locator('#kb .key.model').count() == 0
         assert targets() == [41, 44, 48, 61]
         page.keyboard.press('Space')
-        page.wait_for_selector('#kb .key.model[data-note="61"]')
-        assert sharp.evaluate('el => el.getAnimations().length') == 1
+        # Observe the 150 ms strike and the sounding key atomically; two browser round-trips can outlive the pulse.
+        page.wait_for_function('''() => {
+            const key = document.querySelector('#kb .key.model[data-note="61"]');
+            return key && key.querySelector('.model-attack').getAnimations().length === 1;
+        }''')
         page.keyboard.press('p')
         wait_phase(page, 'paused')
         assert page.locator('#kb .key.model').count() == 0

@@ -38,17 +38,20 @@ export function filterMusicalMidi(bytes) {
   }
   return { bytes: kept, dropped };
 }
+export const AUDIO_LIMITS = Object.freeze({ events: 16384, notes: 32768, seconds: 7200 });
 export function validateEvents(events) {
-  if (!Array.isArray(events) || events.length > 512) throw new Error('Guion de audio inválido');
+  if (!Array.isArray(events)) throw new Error('El guion de audio no es una lista de eventos');
+  if (events.length > AUDIO_LIMITS.events) throw new Error(`La reproducción supera ${AUDIO_LIMITS.events} eventos; elige una sección más corta`);
   let count = 0;
-  for (const e of events) {
-    if (!e || !Number.isFinite(e.t) || e.t < 0 || !Number.isFinite(e.dur) || e.dur <= 0 || e.t + e.dur > 300 ||
+  for (const [i, e] of events.entries()) {
+    if (!e || !Number.isFinite(e.t) || e.t < 0 || !Number.isFinite(e.dur) || e.dur <= 0 ||
         !Array.isArray(e.notes) || !e.notes.length || e.notes.length > 32 ||
         e.notes.some((n) => !Number.isInteger(n) || n < 0 || n > 127) ||
-        (e.vel !== undefined && (!Number.isFinite(e.vel) || e.vel < 0 || e.vel > 1))) throw new Error('Nota o duración inválida');
+        (e.vel !== undefined && (!Number.isFinite(e.vel) || e.vel < 0 || e.vel > 1))) throw new Error(`Nota o duración inválida en el evento de audio ${i + 1}`);
+    if (e.t + e.dur > AUDIO_LIMITS.seconds) throw new Error('La reproducción supera dos horas; elige una sección más corta');
     count += e.notes.length;
   }
-  if (count > 2048) throw new Error('Demasiadas notas');
+  if (count > AUDIO_LIMITS.notes) throw new Error(`La reproducción supera ${AUDIO_LIMITS.notes} notas; elige una sección más corta`);
   return events;
 }
 /** Reference counts prevent the first release cutting off a later overlapping note of the same pitch. */

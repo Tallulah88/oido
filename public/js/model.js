@@ -15,6 +15,7 @@ export const DEFAULTS = {
   readingClef: 'treble', rhythmMode: 'ear', rhythmBpm: 80, readingMode: 'study', readingBpm: 60,
   song: 0, songMode: 'study', songTempo: 100, songHand: 'both', songSection: 'all', songClick: true, songAccomp: true, songGuide: false,
   songRepeats: 'auto', songOptional: 'free', // repeats played as written ('auto' follows the song format) and parenthesised notes
+  songTranspose: 0, songTransposeKey: '',
   pianoteqPreset: null, // {name, bank} chosen in Sonido for the standalone engine; null = the default SK-EX Warm
   latencyChecks: [], // the player's own verdicts from the guided playing-latency check (no microphone)
 };
@@ -94,6 +95,8 @@ export function normalizeProgress(raw) {
   s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';
   s.song = Number.isInteger(s.song) && s.song >= 0 && s.song < 1e6 ? s.song : DEFAULTS.song;
   s.songSection = typeof s.songSection === 'string' && /^(all|x?\d{1,2})$/.test(s.songSection) ? s.songSection : 'all';
+  s.songTranspose = Number.isInteger(s.songTranspose) && Math.abs(s.songTranspose) <= 87 ? s.songTranspose : 0;
+  s.songTransposeKey = typeof s.songTransposeKey === 'string' && /^[A-G][#b]?m?$/.test(s.songTransposeKey) ? s.songTransposeKey : '';
   s.sessionLength = Math.round(bounded(s.sessionLength, 5, 200, DEFAULTS.sessionLength));
   s.keyChangeEvery = Math.round(bounded(s.keyChangeEvery, 2, 50, DEFAULTS.keyChangeEvery));
   s.rhythmBpm = Math.round(bounded(s.rhythmBpm, 40, 160, DEFAULTS.rhythmBpm));

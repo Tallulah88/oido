@@ -603,10 +603,11 @@ def main():
               "devices": host.devices(), "midiPorts": host.midi_ports(),
               "nativeMidiInput": rtmidi is not None, "midiInputsOpen": 0, "outputStreams": 0})
         while True:
-            line = sys.stdin.buffer.readline(1048577)
+            # A complete two-hour score may contain 65,536 bounded MIDI on/off messages.
+            line = sys.stdin.buffer.readline(8388609)
             if not line:
                 break
-            if len(line) > 1048576:
+            if len(line) > 8388608:
                 emit({"ok": False, "error": "JSONL line too long; closing host"})
                 break
             request = {}

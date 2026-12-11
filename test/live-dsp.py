@@ -153,6 +153,18 @@ class LiveTests(unittest.TestCase):
             timeline.play([{"atMs": float("nan"), "bytes": [0x90, 60, 72]}])
         self.assertEqual(timeline.pending, before)
 
+    def test_long_score_capacity_and_time_horizon_match_the_shared_audio_validator(self):
+        events = [{"atMs": i * 100, "bytes": [0x90 if i % 2 == 0 else 0x80, 60, 72]}
+                  for i in range(65536)]
+        timeline = core.Timeline()
+        timeline.play(events)
+        self.assertEqual(len(timeline.pending), 65536)
+        self.assertEqual(timeline.max_events, 8192)  # a larger script must not loosen live input backpressure
+        for invalid in (events + [events[-1]], [{"atMs": 7200001, "bytes": [0x90, 60, 72]}]):
+            with self.assertRaises(ValueError):
+                timeline.play(invalid)
+            self.assertEqual(len(timeline.pending), 65536)
+
     def test_sample_clock_boundaries_and_panic(self):
         timeline = core.Timeline()
         timeline.play([{"atMs": 128 / core.RATE * 1000, "bytes": [0x90, 60, 72]},
