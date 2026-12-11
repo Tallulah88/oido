@@ -509,12 +509,14 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/live/') && req.method === 'POST') {
       const op = url.pathname.slice('/api/live/'.length);
       try {
-        if (op === 'play') await live.request('play', { events: liveEvents((await readJson(req)).events) });
-        else if (op === 'midi') await live.midi((await readJson(req)).bytes);
-        else if (op === 'stop') { if (live.state === 'ready' && live.info?.configured) await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
+        let result;
+        if (op === 'play') result = await live.request('play', { events: liveEvents((await readJson(req)).events) });
+        else if (op === 'midi') result = await live.midi((await readJson(req)).bytes);
+        else if (op === 'stop') { if (live.state === 'ready' && live.info?.configured) result = await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
+        else if (op === 'pause' || op === 'resume') result = await live.request(op);
         else return send(res, 404, { error: 'Operación de directo desconocida' });
+        return send(res, 200, { ok: true, ...(result ?? {}) });
       } catch (error) { if (/inválid|no admitido|incompleto|Demasiadas notas/.test(error.message)) error.status = 400; throw error; }
-      return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/pianoteq/play' && req.method === 'POST') {
       const { events, stop } = await readJson(req);

@@ -30,8 +30,8 @@ test('cross-staff tied notes are drawn and sustained, not expected as a second a
   assert.deepEqual(compiled.perf.map((e) => [e.beat, e.notes]), [[0, [60]], [2, [62]]]);
   const script = pieceScript(compiled, 60);
   assert.deepEqual(script.map((e) => [e.t, e.notes]), [[0, [60]], [2, [62]]]);
-  assert.equal(script[0].dur, 6 * 0.92);
-  assert.equal(pieceScript(barExtract(compiled, 0, 1), 60)[0].dur, 4 * 0.92);
+  assert.equal(script[0].dur, 6);
+  assert.equal(pieceScript(barExtract(compiled, 0, 1), 60)[0].dur, 4);
   const isolated = barExtract(compiled, 1, 1, { restartTies: true });
   assert.deepEqual(isolated.perf.map((e) => e.notes), [[60, 62]]);
   assert.match(pieceSVG(isolated), /class="tie tie-cross-staff"/);
@@ -506,7 +506,7 @@ test('song demonstration uses the audio timeline, not the unrolled notation or c
     rh: 'C4h.~ C4q~ | C4w | rw', lh: 'rw | [F3 A3]w!down | rw' }), settings()).compiled;
   const { events, demonstration: demo } = pieceQuestionScript({ compiled: c, bpm: 120, mode: 'tempo', song: true }, { model: true });
   assert.deepEqual(demo.barTimes, [2, 4, 6]);
-  assert.deepEqual(demo.notes.map(({ attack, ...note }) => note), events.slice(4));
+  assert.deepEqual(demo.notes.map(({ attack, tieProgress, ...note }) => note), events.slice(4));
   assert.deepEqual(demo.notes.flatMap((e) => e.notes), [60, 57, 53]);
   assert.equal(demo.notes[1].t, demo.barTimes[1]);
   assert.ok(demo.notes[2].t > demo.notes[1].t);

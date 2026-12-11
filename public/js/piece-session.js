@@ -106,7 +106,13 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   // The model plays the accompaniment too, so «Escuchar» sounds like the whole song.
   if (q.accomp) along.push(...pieceScript(q.accomp, q.bpm, { velocity: model ? 0.6 : 0.5 }));
   const clock = model && q.song ? listeningClock(c, beat) : (t) => t;
-  const shift = ({ t, dur, ...event }) => ({ ...event, t: offset + clock(t), dur: clock(t + dur) - clock(t) });
+  const shift = ({ t, dur, tieProgress, ...event }) => {
+    const start = clock(t);
+    return { ...event, t: offset + start, dur: clock(t + dur) - start,
+      ...(tieProgress ? { tieProgress: { ...tieProgress, segments: tieProgress.segments.map((segment) => ({
+        ...segment, start: clock(t + segment.start) - start, end: clock(t + segment.end) - start,
+      })) } } : {}) };
+  };
   let end = offset + clock(heldBeat(c, c.totalBeats) * beat);
   const shifted = along.map(shift);
   if (!audible) {
@@ -132,7 +138,11 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
           barTimes.push(end + (written[bar] - start));
         }
         for (const e of original) if (e.t >= start && e.t < stop) {
-          notes.push({ ...e, t: end + (e.t - start), dur: Math.min(e.dur, stop - e.t) });
+          const dur = Math.min(e.dur, stop - e.t);
+          notes.push({ ...e, t: end + (e.t - start), dur,
+            ...(e.tieProgress ? { tieProgress: { ...e.tieProgress, segments: e.tieProgress.segments
+              .filter((segment) => segment.start < dur && segment.end > 0)
+              .map((segment) => ({ ...segment, start: Math.max(0, segment.start), end: Math.min(dur, segment.end) })) } } : {}) });
         }
         end += stop - start;
       };
@@ -145,9 +155,20 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
         k = j + 1;
       }
     }
-    demonstration = { notes, barTimes: barTimes.length ? barTimes : written, barOrder };
+    demonstration = { notes, barTimes: barTimes.length ? barTimes : written, barOrder, tieProgress: tieProgressEvents(notes) };
   }
-  return { events: [...lead, ...notes.map(({ attack, ...event }) => event), ...shifted], endAt: end, responseAt: end, demonstration };
+  return { events: [...lead, ...notes.map(({ attack, tieProgress, ...event }) => event), ...shifted], endAt: end, responseAt: end, demonstration };
+}
+
+/** Ordered written tie-head transitions; the same ref can recur when a passage repeats. */
+export function tieProgressEvents(notes) {
+  const transitions = [];
+  for (const event of notes) for (const segment of event.tieProgress?.segments ?? []) {
+    transitions.push({ at: event.t + segment.start, ...segment, state: 'sounding' });
+    transitions.push({ at: event.t + segment.end, ...segment, state: 'complete' });
+  }
+  return transitions.sort((a, b) => a.at - b.at ||
+    Number(a.state !== 'complete') - Number(b.state !== 'complete') || a.ref.localeCompare(b.ref));
 }
 
 /** One bar (or a few) as a stand-alone exercise, rebased to start at beat 0: the correction loop's material. */
@@ -325,8 +346,13 @@ export function pieceFeedback(result, q, sys = 'es') {
   }
   for (const e of subdivision?.problems ?? []) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
     text: `${where(c, e.bar, e.inBar)}: subdivisión ${e.early ? 'adelantada' : 'retrasada'} entre los ataques vecinos` });
-  for (const x of result.extras) problems.push({ bar: x.bar ?? 0, inBar: ((x.beat ?? 1) - 1), kind: 'extra',
-    text: x.bar === null ? 'ataques sin relación con la partitura' : `${where(c, x.bar, x.beat - 1)}: ${q.wildcard ? 'ataque de más' : `tecla de más (${x.notes.map((m) => noteName(m, sys, true)).join('-')})`}` });
+  for (const x of result.extras) {
+    const reattack = q.tieReattacks?.find((a) => a.bar === x.bar && Math.abs(a.inBar - ((x.beat ?? 1) - 1)) < 0.3 && x.notes.includes(a.midi));
+    problems.push({ bar: x.bar ?? 0, inBar: ((x.beat ?? 1) - 1), kind: 'extra',
+      text: x.bar === null ? 'ataques sin relación con la partitura' : reattack
+        ? `${where(c, x.bar, x.beat - 1)}: reatacaste ${noteName(reattack.midi, sys, true)}; debía seguir ligada`
+        : `${where(c, x.bar, x.beat - 1)}: ${q.wildcard ? 'ataque de más' : `tecla de más (${x.notes.map((m) => noteName(m, sys, true)).join('-')})`}` });
+  }
   problems.sort((a, b) => a.bar - b.bar || a.inBar - b.inBar);
   const counts = problems.reduce((m, p) => ({ ...m, [p.kind]: (m[p.kind] ?? 0) + 1 }), {});
   const scores = [

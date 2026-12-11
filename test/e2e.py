@@ -461,7 +461,13 @@ def run(url, headed=False):
         assert page.evaluate('window.oido.trainer.session.n') == count
         page.keyboard.press('p')
         wait_phase(page, 'answering')
-        assert page.evaluate('window.oido.trainer.q.assisted')
+        assert page.evaluate('window.oido.trainer.q.assisted'), page.evaluate('''() => {
+          const t = oido.trainer, p = t.playback;
+          return {ex:t.ex.id, phase:t.phase, pausedPhase:t.pausedPhase, piece:t.q?.piece, apply:t.q?.apply,
+            assisted:t.q?.assisted, token:t.token, playback:p && {paused:p.paused, cancelled:p.cancelled,
+              waitResolved:p.waitResolved, offset:p.offset, generation:p.pauseGeneration, audioPause:p.audioPause},
+            pauseMode:t.audioPause?.mode};
+        }''')
         page.keyboard.press('Escape')
 
         # Supersede an unfinished introduction with the same exercise.
@@ -484,7 +490,13 @@ def run(url, headed=False):
         introductions(page)
         assert page.evaluate('!!window.oido.trainer.plan')
         pedal(67, True); pedal(67, False)
-        assert page.evaluate('window.oido.trainer.q.assisted')
+        assert page.evaluate('window.oido.trainer.q.assisted'), page.evaluate('''() => {
+          const t = oido.trainer, p = t.playback;
+          return {ex:t.ex.id, phase:t.phase, pausedPhase:t.pausedPhase, piece:t.q?.piece, apply:t.q?.apply,
+            assisted:t.q?.assisted, token:t.token, playback:p && {paused:p.paused, cancelled:p.cancelled,
+              waitResolved:p.waitResolved, offset:p.offset, generation:p.pauseGeneration, audioPause:p.audioPause},
+            pauseMode:t.audioPause?.mode};
+        }''')
         page.focus('#btn-pause'); page.keyboard.press('Enter'); wait_phase(page, 'paused')
         page.keyboard.press('Enter'); wait_phase(page, 'answering')
         assert page.evaluate('window.oido.trainer.session.n') == 0

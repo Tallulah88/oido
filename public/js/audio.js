@@ -143,6 +143,7 @@ export class SampleEngine {
   get gainDb() { return this._gainDb ?? 0; }
   set gainDb(db) { this._gainDb = db; this.master.gain.setTargetAtTime(SAMPLE_LEVEL * dbToGain(db), this.ctx.currentTime, 0.02); }
   async resume() { if (this.ctx.state !== 'running') await this.ctx.resume(); }
+  async suspend() { if (this.ctx.state === 'running') await this.ctx.suspend(); }
 
   async play(events) {
     validateEvents(events);
@@ -333,6 +334,15 @@ export class PianoteqEngine {
 
 export class LiveEngine extends PianoteqEngine {
   constructor(onError) { super(onError, '/api/live'); }
+  async play(events) {
+    const result = await this.request(this.base + '/play', { events });
+    const endsIn = Math.max(0, ...events.map((event) => event.t + event.dur));
+    return { endsIn, targetLead: 0,
+      ...(Number.isInteger(result.acceptedAtAudioFrame) && Number.isFinite(result.rate)
+        ? { startFrame: result.acceptedAtAudioFrame, sampleRate: result.rate } : {}) };
+  }
+  pausePlayback() { return this.request(this.base + '/pause'); }
+  resumePlayback() { return this.request(this.base + '/resume'); }
   async configure(fields) {
     this.info = await this.request(this.base + '/configure', fields, 65000);
     this.state = this.info.state;

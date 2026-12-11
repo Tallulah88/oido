@@ -80,6 +80,7 @@ def run(url, headed=False):
         page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
         page.wait_for_function('() => window.oido.sound.samples?.ready')
         page.wait_for_function('() => window.oido.midi.status !== "init"')
+        assert page.evaluate('oido.store.data.settings.pauseOnFocusLoss') is True, 'new and migrated users pause on focus loss by default'
         page.evaluate('''() => { const m=oido.midi; for (const port of m.inputs) port.onmidimessage=null; if(m.access) m.access.onstatechange=null; }''')
 
         # The card: built-ins grouped by level, the library song marked, the broken file reported by name.
@@ -318,6 +319,11 @@ def run(url, headed=False):
         assert page.locator('#p-score .arpeggio[data-direction=down]').count() == 1
         page.keyboard.press('Space')
         page.wait_for_function('() => oido.trainer.demonstration && !document.querySelector("#kb .key.model")')
+        source_ref, continuation_ref = page.evaluate('() => oido.trainer.take.tieChains[0].segments.map(s => s.ref)')
+        source_head = page.locator(f'#p-score [data-note-ref="{source_ref}"]')
+        continuation_head = page.locator(f'#p-score [data-note-ref="{continuation_ref}"]')
+        page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-sounding`)', arg=source_ref)
+        assert 'tie-pending' in continuation_head.get_attribute('class')
         page.wait_for_selector('#kb .key.model[data-note="61"]')
         page.wait_for_selector('#p-score [data-score-bar="0"].bar-current')
         assert page.locator('#p-score .ev-cursor').count() == 2
@@ -325,11 +331,29 @@ def run(url, headed=False):
         page.wait_for_selector('#kb .key.model[data-note="43"]')
         assert page.locator('#kb .key.model[data-note="61"]').count() == 1, 'the tied key stays lit'
         sharp = page.locator('#kb .key[data-note="61"] .model-attack')
-        assert sharp.evaluate('el => el.getAnimations().length') == 0, 'the tie is not a second strike'
         page.wait_for_function('''() => {
-            const key = document.querySelector('#kb .key.model[data-note="61"]');
-            return key && +getComputedStyle(key.querySelector('.model-attack')).opacity > 0.5;
+            const animations = document.querySelector('#kb .key[data-note="61"] .model-attack')?.getAnimations() ?? [];
+            return animations.length === 1 && animations[0].startTime !== null;
         }''')
+        initial_strike = sharp.evaluate('el => el.getAnimations()[0].startTime')
+        page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-sounding`)', arg=continuation_ref)
+        assert sharp.evaluate('el => el.getAnimations()[0]?.startTime') == initial_strike, 'the tied continuation is not a second strike'
+        assert 'tie-complete' in source_head.get_attribute('class')
+        page.evaluate('() => window.dispatchEvent(new Event("blur"))')
+        page.wait_for_function('() => oido.trainer.phase === "paused" && oido.trainer.playback?.paused')
+        paused_at = page.evaluate('oido.trainer.playback.offset')
+        assert paused_at > 2.5, paused_at
+        page.wait_for_timeout(200)
+        assert abs(page.evaluate('oido.trainer.playbackElapsed(oido.trainer.playback)') - paused_at) < 0.01
+        page.keyboard.press('p')
+        page.wait_for_function('() => oido.trainer.phase === "playing" && oido.trainer.playback && !oido.trainer.playback.paused')
+        page.wait_for_function('(t) => oido.trainer.playbackElapsed(oido.trainer.playback) > t + 0.1', arg=paused_at)
+        page.evaluate('() => window.dispatchEvent(new Event("blur"))')
+        page.wait_for_function('() => oido.trainer.phase === "paused" && oido.trainer.playback?.paused')
+        paused_again = page.evaluate('oido.trainer.playback.offset')
+        assert paused_again > paused_at, (paused_at, paused_again)
+        page.keyboard.press('p')
+        page.wait_for_function('() => oido.trainer.phase === "playing" && oido.trainer.playback && !oido.trainer.playback.paused')
         wait_phase(page, 'answering')
         assert page.locator('#kb .key.model').count() == 0
         assert targets() == [41, 44, 48, 61]
@@ -346,6 +370,11 @@ def run(url, headed=False):
         page.keyboard.press('p')
         wait_phase(page, 'answering')
         assert targets() == [41, 44, 48, 61]
+        page.evaluate('(n) => oido.midi.simulate("noteon", {note: n, source: "screen"})', 61)
+        assert 'tie-sounding' in source_head.get_attribute('class')
+        assert 'tie-pending' in continuation_head.get_attribute('class'), 'future tie heads remain pending while the first key is held'
+        page.evaluate('(n) => oido.midi.simulate("noteoff", {note: n, source: "screen"})', 61)
+        assert 'tie-released' in source_head.get_attribute('class')
         press(page, [62])
         assert targets() == [41, 44, 48, 61]
         press(page, [48])
@@ -356,14 +385,76 @@ def run(url, headed=False):
         page.keyboard.press('p')
         wait_phase(page, 'answering')
         assert targets() == [41, 44, 48, 61]
+        page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: true})')
         for midi in (48, 44, 41, 61):
             press(page, [midi])
         assert targets() == [43], 'the tied C sharp is not a new target'
+        assert 'tie-pedal' in source_head.get_attribute('class'), 'CC64 sustains sound but does not pretend the key is held'
+        page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: false})')
+        assert 'tie-released' in source_head.get_attribute('class')
+        source_errors = page.evaluate('() => oido.trainer.take.follower.errors[oido.trainer.take.follower.i]')
+        press(page, [61])
+        assert page.evaluate('() => oido.trainer.take.follower.i') == 1, 'a redundant tied-note attack is guidance, not a counted study error'
+        assert page.evaluate('() => oido.trainer.take.follower.errors[1]') == source_errors
+        assert 'tie-reattack' in source_head.get_attribute('class')
         press(page, [43])
         assert targets() == [43, 61], 'only the independent attack asks for C sharp again'
         press(page, [43, 61])
         report(page)
         assert targets() == []
+        home(page)
+
+        # Tempo practice advances each tied head by its score clock and preserves it when manual focus-pause interrupts accompaniment.
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'tempo')
+        set_select(page, '#card-songs [data-practice-setting="songHand"]', 'right')
+        page.select_option('#card-songs [data-song-key]', 'D')
+        page.check('#card-songs [data-practice-setting="songAccomp"]')
+        start(page)
+        t = take(page)
+        assert page.evaluate('() => oido.trainer.take.timing.followClock')
+        tie_midi = page.evaluate('() => oido.trainer.take.tieChains[0].midi')
+        assert tie_midi == 63, 'the tie map follows the transported score'
+        source_ref, continuation_ref = page.evaluate('() => oido.trainer.take.tieChains[0].segments.map(s => s.ref)')
+        page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-sounding`)', arg=source_ref)
+        page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-sounding`)', arg=continuation_ref)
+        page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: true})')
+        page.evaluate('(n) => oido.midi.simulate("noteoff", {note: n, source: "screen"})', tie_midi)
+        assert 'tie-pedal' in page.locator(f'#p-score [data-note-ref="{continuation_ref}"]').get_attribute('class')
+        page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: false})')
+        assert 'tie-released' in page.locator(f'#p-score [data-note-ref="{continuation_ref}"]').get_attribute('class')
+        page.evaluate('() => window.dispatchEvent(new Event("blur"))')
+        page.wait_for_function('() => oido.trainer.phase === "paused" && oido.trainer.playback?.paused')
+        musical_time = page.evaluate('oido.trainer.playback.offset')
+        page.keyboard.press('p')
+        page.wait_for_function('() => oido.trainer.phase === "answering" && oido.trainer.playback && !oido.trainer.playback.paused')
+        assert page.evaluate('oido.trainer.take.entryTime') > 0
+        assert page.evaluate('oido.trainer.take.played.length') == 0
+        assert page.evaluate('oido.trainer.playback.offset') == musical_time
+        home(page)
+        page.click('[data-song-restore]')
+        set_select(page, '#card-songs [data-practice-setting="songHand"]', 'both')
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'study')
+
+        # The global focus preference is editable, saved across reloads, and truly disables auto-pause.
+        page.locator('button[data-go="settings"]').click()
+        focus_pause = page.locator('#settings-form [name="pauseOnFocusLoss"]')
+        assert focus_pause.is_checked()
+        focus_pause.uncheck()
+        page.wait_for_function('() => oido.store.data.settings.pauseOnFocusLoss === false && !oido.store.pending && !oido.store.inFlight')
+        page.reload()
+        page.wait_for_function('() => window.oido && oido.sound.samples?.ready && oido.store.data.settings.pauseOnFocusLoss === false')
+        page.locator('button[data-go="settings"]').click()
+        assert not page.locator('#settings-form [name="pauseOnFocusLoss"]').is_checked()
+        page.locator('button[data-go="home"]').click()
+        page.wait_for_selector('#home.active')
+        choose_song(page, next(o['id'] for o in ids if 'Ayuda de notas' in o['text']))
+        start(page)
+        page.keyboard.press('Space')
+        page.wait_for_function('() => oido.trainer.phase === "playing" && oido.trainer.playback')
+        page.evaluate('() => window.dispatchEvent(new Event("blur"))')
+        page.wait_for_timeout(250)
+        assert phase(page) == 'playing', 'disabling the setting lets the model continue when the window blurs'
+        wait_phase(page, 'answering')
         home(page)
 
         # Screenshots: both themes, wide and narrow; no horizontal overflow.

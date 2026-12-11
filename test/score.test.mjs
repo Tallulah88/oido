@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, handPiece, keyAlter, barOfBeat, barLen, dynamicAt } from '../public/js/score.js';
+import { compilePiece, parseToken, parsePitch, pieceSVG, pieceScript, tieChains, handPiece, keyAlter, barOfBeat, barLen, dynamicAt } from '../public/js/score.js';
 import { scorePerformance, groupOnsets, StudyFollower } from '../public/js/performance.js';
-import { barExtract, pieceClicks, pieceQuestionScript } from '../public/js/piece-session.js';
+import { barExtract, pieceClicks, pieceQuestionScript, tieProgressEvents } from '../public/js/piece-session.js';
 import { songPiece, validateSong } from '../public/js/songs.js';
 import { correctionToken, moveFigureToRest } from '../public/js/score-correction.js';
 import { measureEditorVoices, readMeasureSequence } from '../lib/score-measure-edit.mjs';
@@ -62,9 +62,15 @@ test('simple repeat visits the same written bars and cuts ties at the jump but n
   assert.deepEqual(demonstration.barTimes, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.deepEqual(demonstration.notes.map((e) => [e.t, e.notes[0], e.attack]),
     [[1, 60, 0], [2, 62, 1], [3, 64, 2], [4, 62, 1], [5, 64, 2], [6, 62, 1], [7, 64, 2], [9, 65, 3]]);
+  const chain = tieChains(c)[0], progress = demonstration.tieProgress.filter((item) => item.ref === chain.segments[0].ref);
+  assert.deepEqual(progress.map(({ at, state }) => [at, state]), [
+    [3, 'sounding'], [4, 'complete'], [5, 'sounding'], [6, 'complete'], [7, 'sounding'], [8, 'complete'],
+  ], 'the written source head resets on each repeat, but the skipped continuation is not played early');
+  const continuation = demonstration.tieProgress.filter((item) => item.ref === chain.segments[1].ref);
+  assert.deepEqual(continuation.map(({ at, state }) => [at, state]), [[8, 'sounding'], [9, 'complete']]);
   const durations = demonstration.notes.filter((e) => e.notes[0] === 64).map((e) => e.dur);
   assert.deepEqual(durations.slice(0, 2), [1, 1]);
-  assert.ok(Math.abs(durations[2] - 1.84) < 1e-9);
+  assert.equal(durations[2], 2, 'the final pass sustains the tie for its full written duration');
   assert.equal(endAt, 10);
   assert.equal(pieceQuestionScript(q).scoreEndAt, 6);
   assert.deepEqual(pieceQuestionScript({ ...q, mode: 'study' }).events, []);
@@ -75,6 +81,26 @@ test('simple repeat visits the same written bars and cuts ties at the jump but n
   assert.doesNotMatch(pieceSVG(barExtract(c, 2, 4)), /class="repeat-(?:start|end)"/);
   assert.throws(() => validateSong({ ...song, repeats: [...song.repeats, { from: 3, to: 4, times: 2, explicitStart: true }] }),
     /no solaparse/);
+});
+
+test('tie progress follows individual chord notes and written time, independently of phrase slurs', () => {
+  const song = validateSong({ title: 'Ligadura parcial', key: 'C', time: [4, 4], bpm: 60,
+    rh: '[C4~ E4]h [C4 G4]h', lh: 'C3w',
+    slurs: [{ hand: 'right', voice: 1, side: 'above', start: { bar: 1, beat: 1 }, end: { bar: 1, beat: 3 } }] });
+  const c = compilePiece(songPiece(song)), chains = tieChains(c);
+  assert.equal(chains.length, 1);
+  assert.deepEqual(chains[0].segments.map(({ ref, beat, dur }) => [ref, beat, dur]), [['0:0:0', 0, 2], ['0:1:0', 2, 2]]);
+  const script = pieceScript(c, 60, { trackScore: true });
+  assert.deepEqual(script.filter((e) => e.notes[0] === 60).map((e) => e.dur), [4]);
+  assert.match(pieceSVG(c), /class="score-note tie-note tie-pending" data-note-ref="0:0:0"/);
+  assert.match(pieceSVG(c), /class="score-note tie-note tie-pending" data-note-ref="0:1:0"/);
+  assert.match(pieceSVG(c), /class="phrase-slur"/);
+  assert.match(pieceSVG(c), /class="tie"/);
+  const demo = pieceQuestionScript({ compiled: c, bpm: 60, song: true, mode: 'tempo' }, { model: true }).demonstration;
+  assert.deepEqual(tieProgressEvents(demo.notes).map(({ at, ref, state }) => [at, ref, state]), [
+    [4, '0:0:0', 'sounding'], [6, '0:0:0', 'complete'],
+    [6, '0:1:0', 'sounding'], [8, '0:1:0', 'complete'],
+  ]);
 });
 
 test('first and second endings follow the written branches without altering practice bars', () => {

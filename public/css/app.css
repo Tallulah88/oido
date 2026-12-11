@@ -33,6 +33,12 @@
 .score .ev-cursor { color: var(--target); }
 .score .guide-label { paint-order: stroke; stroke: #f5eedf; stroke-width: 3px; }
 .score .ev-cursor .guide-label { font-weight: 700; }
+.score .tie-note { transition: color .12s, opacity .12s; }
+.score .tie-note.tie-pending { opacity: .5; }
+.score .tie-note.tie-sounding { color: var(--target); opacity: 1; }
+.score .tie-note.tie-complete { color: var(--ok); opacity: .9; }
+.score .tie-note.tie-released, .score .tie-note.tie-pedal { color: var(--accent); opacity: 1; }
+.score .tie-note.tie-reattack { color: var(--bad); opacity: 1; }
 .score .bar-mark { fill: none; stroke: none; }
 .score .bar-current { fill: color-mix(in srgb, var(--target) 6%, transparent); stroke: var(--target); stroke-width: 1.5; }
 .score .bar-focus { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }

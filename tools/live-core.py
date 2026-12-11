@@ -459,6 +459,8 @@ class Timeline:
     def __init__(self, rate=RATE):
         self.rate = rate
         self.frame = 0
+        self.paused = False
+        self.pause_frame = None
         self.serial = itertools.count()
         self.pending = []
         self.live = collections.Counter()
@@ -509,6 +511,21 @@ class Timeline:
         self.releases.extend(output)
         return self.sequence
 
+    def pause(self):
+        if not self.paused:
+            self.paused = True
+            self.pause_frame = self.frame
+        return {"acceptedAtAudioFrame": self.pause_frame, "sequence": self.sequence, "rate": self.rate}
+
+    def resume(self):
+        if self.paused:
+            elapsed = self.frame - (self.pause_frame if self.pause_frame is not None else self.frame)
+            self.pending = [(frame + elapsed, serial, message) for frame, serial, message in self.pending]
+            heapq.heapify(self.pending)
+            self.paused = False
+            self.pause_frame = None
+        return {"acceptedAtAudioFrame": self.frame, "sequence": self.sequence, "rate": self.rate}
+
     @staticmethod
     def prepare(events, rate=RATE):
         if not isinstance(events, list) or len(events) > Timeline.MAX_EVENTS:
@@ -536,6 +553,8 @@ class Timeline:
 
     def play_prepared(self, validated):
         self.stop()
+        self.paused = False
+        self.pause_frame = None
         self.sequence += 1
         self.pending = [(self.frame + offset, next(self.serial), message) for offset, message in validated]
         heapq.heapify(self.pending)
@@ -547,6 +566,13 @@ class Timeline:
     def block(self, frames):
         output, self.releases = self.releases, []
         immediate, self.immediate = self.immediate, []
+        if self.paused:
+            for message in immediate:
+                kind = message[0] & 0xF0
+                if kind == 0x80 or (kind == 0x90 and message[2] == 0) or (kind == 0xB0 and message[1] in (64, 66, 67)):
+                    self._emit(message, self.live, 0, output)
+            self.frame += frames
+            return output
         for message in immediate:
             self._emit(message, self.live, 0, output)
         end = self.frame + frames

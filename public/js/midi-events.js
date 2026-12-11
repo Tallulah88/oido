@@ -54,6 +54,17 @@ export function validateEvents(events) {
   if (count > AUDIO_LIMITS.notes) throw new Error(`La reproducción supera ${AUDIO_LIMITS.notes} notas; elige una sección más corta`);
   return events;
 }
+/** Remaining audio after a pause; active notes resume with only their unplayed duration. */
+export function remainingEvents(events, elapsed) {
+  validateEvents(events);
+  if (!Number.isFinite(elapsed) || elapsed < 0) throw new Error('La posición de pausa no es válida');
+  return events.flatMap((event) => {
+    const end = event.t + event.dur;
+    if (end <= elapsed + 1e-9) return [];
+    const start = Math.max(event.t, elapsed);
+    return [{ ...event, t: Math.max(0, event.t - elapsed), dur: end - start }];
+  });
+}
 /** Reference counts prevent the first release cutting off a later overlapping note of the same pitch. */
 export function schedule(events, channel = 1) {
   validateEvents(events);

@@ -63,6 +63,12 @@ El formato está documentado en el README («Tus propias canciones»).
 - Se puntúan ataques y alturas, no duraciones, dinámica ni pedal (igual que en la lectura).
 - En esta fase no se codificaron ralentizaciones escritas (*rall.*). El formato actual admite cambios metronómicos y pasajes expresivos explícitos (véase el README); eso no implica que las ediciones de esta fase los tengan anotados.
 
+## 8. Seguimiento visual y pausa/reanudación
+
+Las cabezas de una cadena de prolongación avanzan por separado en **Escuchar modelo** y en las tomas a tempo, también en acordes parciales y ligaduras entre pentagramas. «A mi ritmo» no recibe un reloj artificial: la cadena muestra qué figuras pertenecen a la tecla sostenida y completa el progreso al avanzar el alumno. El arco de fraseo sigue siendo independiente. La tecla física y CC64 se distinguen en la señal visual; ninguna liberación ni pedal cambia la nota obtenida.
+
+Ajustes añade **Pausar automáticamente al perder el foco de la ventana**, activado para progreso antiguo. Pausar/continuar conserva eventos, cursor y take. WebAudio suspende su reloj; LiveEngine conserva el VST y su cola con la Timeline de sample clock, también con ASIO/WASAPI. En Pianoteq standalone o MIDI externo, que no exponen pausa de voz, Oído recompone solo el tramo pendiente y puede reatacar una nota que estaba sonando; no reinicia la pieza. La ruta física no se abrió: el host disponible no expone ASIO y la única salida WASAPI no coincide con la ruta configurada.
+
 ## 7. Ampliación: seis piezas de MuseScore (biblioteca local)
 
 Seis arreglos de piano descargados de MuseScore (PDF + MIDI) se transcribieron a `data/songs` de la instalación. Como son arreglos de terceros, **no se publican**. Para leerlos hizo falta ampliar el motor de partituras (`score.js`) con:

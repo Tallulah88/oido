@@ -747,6 +747,38 @@ function crossTieTargets(staves) {
   return targets;
 }
 
+/** Written noteheads in each tie chain. Phrase slurs never enter this structure. */
+export function tieChains(compiled) {
+  const targets = crossTieTargets(compiled.staves), chains = [];
+  for (const [staffIndex, staff] of compiled.staves.entries()) for (const event of staff.events) {
+    for (const [noteIndex, source] of event.notes.entries()) {
+      if (!source.tieOut || source.tieIn) continue;
+      const segments = [], seen = new Set();
+      let currentEvent = event, currentStaff = staff, currentNote = source;
+      while (currentNote && !seen.has(currentNote)) {
+        seen.add(currentNote);
+        const index = currentEvent.notes.indexOf(currentNote), owner = compiled.staves.indexOf(currentStaff);
+        segments.push({ ref: `${owner}:${currentEvent.index}:${index}`, beat: currentEvent.beat, dur: currentEvent.dur,
+          bar: currentEvent.bar, inBar: currentEvent.inBar, midi: currentNote.midi });
+        if (!currentNote.tieOut) break;
+        if (currentNote.crossTieTo !== undefined) {
+          const target = targets.get(currentNote.crossTieTo);
+          if (!target) break;
+          ({ event: currentEvent, st: currentStaff, note: currentNote } = target);
+        } else {
+          currentEvent = currentStaff.events[currentEvent.index + 1];
+          currentNote = currentEvent?.notes.find((note) => note.midi === source.midi && note.tieIn);
+        }
+      }
+      if (segments.length > 1) chains.push({
+        id: `${staffIndex}:${event.index}:${noteIndex}`, midi: source.midi,
+        startBeat: segments[0].beat, endBeat: segments.at(-1).beat + segments.at(-1).dur, segments,
+      });
+    }
+  }
+  return chains;
+}
+
 /**
  * Expected attacks. Optional (parenthesised) notes: 'required' expects them like any other note; otherwise ('free', the
  * default) they are accepted but never required, and an attack made only of optional notes is not expected at all — its
@@ -867,7 +899,7 @@ export function handPiece(piece, hand, staff, { mixed = false } = {}) {
 export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false, trackScore = false } = {}) {
   const beat = 60 / bpm, events = [], shared = new Map(), t0 = heldBeat(compiled, from);
   const at = (b) => (heldBeat(compiled, b) - t0) * beat;
-  const targets = compiled.crossStaffTies?.length ? crossTieTargets(compiled.staves) : null;
+  const tieByStart = new Map(tieChains(compiled).map((chain) => [chain.id, chain]));
   // One roll across both staves: each note's place in the whole chord, low to high (or high to low).
   const jointRolls = new Map();
   for (const st of compiled.staves) for (const e of st.events) if (e.jointArpeggio !== undefined) {
@@ -879,27 +911,10 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
     const down = compiled.staves.some((st) => st.events.some((e) => e.jointArpeggio === id && e.arpeggio === 'down'));
     jointRolls.set(id, [...new Set(list)].sort((a, b) => down ? b - a : a - b));
   }
-  for (const st of compiled.staves) for (const e of st.events) {
+  for (const [staffIndex, st] of compiled.staves.entries()) for (const e of st.events) {
     if (e.rest || e.beat < from || e.beat >= to) continue;
     const notes = e.notes.filter((n) => !n.tieIn);
     if (!notes.length) continue;
-    // A tied note sounds for the sum of its tied durations.
-    const durFor = (n) => {
-      let d = e.dur, event = e, staff = st, cur = n;
-      while (cur?.tieOut) {
-        if (cur.crossTieTo !== undefined) {
-          const target = targets?.get(cur.crossTieTo);
-          if (!target) break;
-          ({ event, st: staff, note: cur } = target);
-        } else {
-          event = staff.events[event.index + 1];
-          if (!event) break;
-          cur = event.notes.find((x) => x.midi === n.midi);
-        }
-        d += event.dur;
-      }
-      return d;
-    };
     const rolled = rollArpeggios && e.arpeggio;
     const joint = rolled && e.jointArpeggio !== undefined ? jointRolls.get(e.jointArpeggio) : null;
     const ordered = rolled && e.arpeggio === 'down' ? [...notes].reverse() : notes;
@@ -909,21 +924,28 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
     const level = velocity * dynamicAt(compiled, st.hand ?? (st.clef === 'bass' ? 'left' : 'right'), e.beat);
     for (const [i, n] of ordered.entries()) {
       let delay = (joint ? joint.indexOf(n.midi) : i) * step;
-      const length = !n.tieOut && !e.fermata && !e.ornament && !rolled
+      const chain = tieByStart.get(`${staffIndex}:${e.index}:${e.notes.indexOf(n)}`);
+      const tiedDuration = chain?.segments.reduce((sum, segment) => sum + segment.dur, 0) ?? e.dur;
+      const length = n.tieOut ? 1 : !e.fermata && !e.ornament && !rolled
         ? (e.articulation === 'staccato' ? 0.55 : e.articulation === 'tenuto' ? 0.99 : 0.92) : 0.92;
-      const written = e.beat + durFor(n);
+      const written = e.beat + tiedDuration;
       // A held pedal sustains a released key until the pedal rises; a key released as the pedal goes down
       // (a pedal change, or a pedal taken on the next chord) is not caught.
       const held = compiled.pedal?.find((p) => written > p.start.beat + 1e-9 && written < p.end.beat - 1e-9);
       const duration = held ? at(held.end.beat) - t : (at(written) - t) * length;
-      const noteEvent = (midi, start, end) => ({ t: t + start, notes: [midi], dur: end - start, vel: Math.min(1, level * (e.articulation === 'accent' ? 1.17 : 1)),
-        ...(trackScore ? { attack: e.perf } : {}) });
+      const noteEvent = (midi, start, end, includeTieProgress = true) => ({ t: t + start, notes: [midi], dur: end - start, vel: Math.min(1, level * (e.articulation === 'accent' ? 1.17 : 1)),
+        ...(trackScore ? { attack: e.perf, ...(includeTieProgress && chain ? { tieProgress: {
+          chain: chain.id, segments: chain.segments.map((segment) => ({
+            ref: segment.ref, bar: segment.bar, inBar: segment.inBar, midi: segment.midi,
+            start: delay + at(segment.beat) - t, end: delay + at(segment.beat + segment.dur) - t,
+          })),
+        } } : {}) } : {}) });
       if (trackScore && e.ornament) {
         const { kind, note } = e.ornament;
         const figures = kind === 'g' ? [note.midi] : [n.midi, note.midi];
         const part = Math.min(beat * (kind === 'g' ? 0.5 : 0.125), (at(e.beat + e.dur) - t) / (figures.length + 2));
         for (const midi of figures) {
-          events.push(noteEvent(midi, delay, delay + part * 0.9));
+          events.push(noteEvent(midi, delay, delay + part * 0.9, false));
           delay += part;
         }
         events.push(noteEvent(n.midi, delay, duration));
@@ -1403,11 +1425,14 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
       const head = base >= 8 ? 0xe0a0 : base >= 4 ? 0xe0a2 : base >= 2 ? 0xe0a3 : 0xe0a4;
       e.notes.forEach((n, i) => {
         const nx = x + shift[i], ny = ys[i], width = base >= 32 ? 2 * HEAD_W : HEAD_W;
+        const tied = n.tieIn || n.tieOut;
+        if (tied) out += `<g class="score-note tie-note tie-pending" data-note-ref="${si}:${e.index}:${i}">`;
         out += base >= 16
           ? `<rect x="${nx}" y="${ny - 5}" width="${width}" height="10" fill="none" stroke="currentColor" stroke-width="2"/>${line(nx + width, ny - 5, nx + width, ny + 40, 2)}`
           : glyph(head, nx, ny);
         if (n.optional) out += `<g class="optional-note"><title>Nota opcional (entre paréntesis)</title>${glyph(0xe0f5, nx - 8, ny)}${glyph(0xe0f6, nx + width + 1, ny)}</g>`;
         out += hit(nx - 3, ny - 8, width + 6, 16);
+        if (tied) out += '</g>';
       });
       if (e.ornament?.kind === 'g') {
         const { note } = e.ornament, gx = x - (e.notes[0].show == null ? 24 : 44), gy = yOf(e, note, t);

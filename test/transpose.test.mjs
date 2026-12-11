@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { compilePiece, pieceSVG, pieceScript, KEYS, spelled } from '../public/js/score.js';
+import { compilePiece, pieceSVG, pieceScript, tieChains, KEYS, spelled } from '../public/js/score.js';
 import { validateSong, songMaterial, songs, registerLibrary } from '../public/js/songs.js';
 import { sameModeKeys, keyInterval, keyBySemitones, songTransport, transposeScore, pianoRange } from '../public/js/transpose.js';
 import { practiceScope } from '../public/js/practice.js';
@@ -32,6 +32,23 @@ test('Bb major to C major is a written whole-tone transposition, without touchin
   assert.deepEqual(c.chords.map((ch) => [ch.root.step, ch.quality, ch.bass?.step]), [['C', '', undefined], ['G', '7', 'B'], ['A', 'sus4(add9)', 'E']]);
   assert.equal(JSON.stringify(source), before);
   assert.equal(songMaterial(song, { songTranspose: 0 }).compiled, source, 'restore uses the source, not a second lossy transformation');
+});
+
+test('tie progress keeps its written heads and durations after transposition', () => {
+  const song = validateSong({ title: 'Cadena transpuesta', format: 2, key: 'Bb', time: [4, 4], bpm: 60,
+    rh: 'Bb4h~ Bb4h', lh: 'Bb2w' });
+  const source = songMaterial(song, {}).compiled;
+  const shifted = songMaterial(song, { songTranspose: 2, songTransposeKey: 'C' }).compiled;
+  const a = tieChains(source), b = tieChains(shifted);
+  assert.equal(a.length, 1);
+  assert.deepEqual(b.map((chain) => chain.segments.map((segment) => segment.ref)),
+    a.map((chain) => chain.segments.map((segment) => segment.ref)));
+  assert.deepEqual(b[0].segments.map((segment) => segment.midi), a[0].segments.map((segment) => segment.midi + 2));
+  const eventA = pieceScript(source, 60, { trackScore: true }).find((event) => event.tieProgress);
+  const eventB = pieceScript(shifted, 60, { trackScore: true }).find((event) => event.tieProgress);
+  assert.equal(eventB.dur, eventA.dur);
+  assert.deepEqual(eventB.tieProgress.segments.map(({ ref, start, end }) => [ref, start, end]),
+    eventA.tieProgress.segments.map(({ ref, start, end }) => [ref, start, end]));
 });
 
 test('all supported major/minor keys preserve mode, exact pitches and harmonic degree', () => {
@@ -81,7 +98,9 @@ test('all v2 examples retain rhythm, voices, hands, form, pedal, dynamics and ar
       assert.deepEqual(cb.staves.map((st) => st.events.map((e) => [e.dur, e.base, e.dotted, e.rest, e.fermata, e.articulation, e.drawStaff])),
         ca.staves.map((st) => st.events.map((e) => [e.dur, e.base, e.dotted, e.rest, e.fermata, e.articulation, e.drawStaff])));
       const pa = pieceScript(a.model, a.bpm, { trackScore: true, rollArpeggios: true }), pb = pieceScript(b.model, b.bpm, { trackScore: true, rollArpeggios: true });
-      assert.deepEqual(pb, pa.map((e) => ({ ...e, notes: e.notes.map((m) => m + 2) })), `${name}: audio`);
+      assert.deepEqual(pb, pa.map((e) => ({ ...e, notes: e.notes.map((m) => m + 2),
+        ...(e.tieProgress ? { tieProgress: { ...e.tieProgress,
+          segments: e.tieProgress.segments.map((segment) => ({ ...segment, midi: segment.midi + 2 })) } } : {}) })), `${name}: audio`);
     }
   }
 });

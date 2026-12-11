@@ -7,6 +7,7 @@ export const PROGRESS_LIMIT = 4_000_000;
 
 export const DEFAULTS = {
   notation: 'es', theme: 'system',
+  pauseOnFocusLoss: true,
   keyMode: 'fixed', fixedKey: 'C', keyChangeEvery: 8, contextMode: 'always',
   range: 'narrow', sessionLength: 20, wash: false, autoNext: true,
   profiles: [normalizeProfile({})], profile: 'main', // named audio output profiles and the active one
@@ -89,7 +90,7 @@ export function normalizeProgress(raw) {
     fixedKey: ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'],
   };
   for (const [k, choices] of Object.entries(enums)) if (!choices.includes(s[k])) s[k] = DEFAULTS[k];
-  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency', 'songClick', 'songAccomp', 'songGuide']) {
+  for (const k of ['wash', 'autoNext', 'exactOctave', 'exactInversion', 'pedalControls', 'strictLatency', 'pauseOnFocusLoss', 'songClick', 'songAccomp', 'songGuide']) {
     if (typeof s[k] !== 'boolean') s[k] = DEFAULTS[k];
   }
   s.midiIn = typeof s.midiIn === 'string' ? s.midiIn.slice(0, 200) : '';

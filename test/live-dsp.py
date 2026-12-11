@@ -144,6 +144,98 @@ class LiveTests(unittest.TestCase):
         timeline.stop()
         self.assertEqual(timeline.block(128), [((0x80, 48, 64), 0)])
 
+    def test_pause_freezes_script_notes_and_shifts_pending_events_without_restriking(self):
+        timeline = core.Timeline(rate=1000)
+        timeline.play([{"atMs": 0, "bytes": [0x90, 60, 72]},
+                       {"atMs": 500, "bytes": [0x80, 60, 64]},
+                       {"atMs": 800, "bytes": [0x90, 62, 72]},
+                       {"atMs": 1000, "bytes": [0x80, 62, 64]}])
+        self.assertEqual(timeline.block(100), [((0x90, 60, 72), 0)])
+        paused = timeline.pause()
+        self.assertEqual(paused["acceptedAtAudioFrame"], 100)
+        for _ in range(3):
+            self.assertEqual(timeline.block(100), [])
+        self.assertTrue(timeline.paused)
+        self.assertEqual(timeline.pause()["acceptedAtAudioFrame"], 100, "repeated pause requests do not move the musical cursor")
+        self.assertEqual(timeline.script[(0, 60)], 1, "the held voice remains inside the frozen plugin state")
+        self.assertEqual(sorted(frame for frame, _, _ in timeline.pending), [500, 800, 1000])
+        resumed = timeline.resume()
+        self.assertEqual(resumed["acceptedAtAudioFrame"], 400)
+        self.assertFalse(timeline.paused)
+        self.assertEqual(sorted(frame for frame, _, _ in timeline.pending), [800, 1100, 1300])
+        self.assertEqual(timeline.block(400), [])
+        self.assertEqual(timeline.block(1), [((0x80, 60, 64), 0)])
+        self.assertFalse(timeline.script)
+
+    def test_paused_live_input_drops_new_attacks_but_applies_key_releases_and_damper(self):
+        timeline = core.Timeline(rate=1000)
+        timeline.midi([0x90, 60, 90])
+        self.assertEqual(timeline.block(10), [((0x90, 60, 90), 0)])
+        timeline.pause()
+        timeline.midi([0x90, 62, 90])
+        timeline.midi([0x80, 60, 0])
+        timeline.midi([0xB0, 64, 127])
+        self.assertEqual(timeline.block(10), [((0x80, 60, 0), 0), ((0xB0, 64, 127), 0)])
+        self.assertFalse(timeline.live)
+        timeline.resume()
+        self.assertEqual(timeline.block(10), [])
+
+    def test_live_callback_mutes_and_freezes_the_plugin_without_stopping_or_retriggering_its_voice(self):
+        spec = importlib.util.spec_from_file_location("live_host", ROOT / "tools" / "live-host.py")
+        live_host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(live_host)
+
+        class Plugin:
+            def __init__(self):
+                self.calls = 0
+                self.messages = []
+
+            def __call__(self, messages, duration, sample_rate, buffer_size, reset):
+                self.calls += 1
+                self.messages.extend(messages)
+                return np.full((2, buffer_size), 0.25, dtype=np.float32)
+
+        host = live_host.Host.__new__(live_host.Host)
+        plugin = Plugin()
+        host.core, host.np = core, np
+        host.sd = SimpleNamespace(CallbackAbort=RuntimeError)
+        host.plugin, host.convolver, host.native, host.error = plugin, None, None, None
+        host.rate, host.timeline = core.RATE, core.Timeline(core.RATE)
+        host.commands = live_host.queue.Queue()
+        host.config, host.muted = {"gain": 1.0}, False
+        host.gain = host.target_gain = 1.0
+        host.ceiling = 1.0
+        host.measurements = {key: [] for key in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs", "dacLeadMs")}
+        host.frames_seen, host.flags = live_host.collections.Counter(), live_host.collections.Counter()
+        host.first_callback = host.last_callback = None
+        host.callbacks = host.output_underflows = host.deadline_exceeded = host.clipped_samples = host.last_frames = 0
+        host.maximum_callback_ms = host.raw_peak = host.corrected_peak = host.output_peak = host.last_peak = 0.0
+        host.timeline.play([{"atMs": 0, "bytes": [0x90, 60, 90]}, {"atMs": 1000, "bytes": [0x80, 60, 64]}])
+        timing = SimpleNamespace(outputBufferDacTime=0, currentTime=0)
+        out = np.zeros((64, 2), dtype=np.float32)
+        host.callback(out, 64, timing, None)
+        self.assertEqual(sum(m[0] & 0xF0 == 0x90 for m, _ in plugin.messages), 1)
+
+        for operation in ("pause", "resume"):
+            done = live_host.threading.Event()
+            host.commands.put({"op": operation, "request": {}, "done": done})
+            host.callback(out, 64, timing, None)
+            self.assertTrue(done.is_set())
+            if operation == "pause":
+                self.assertTrue(host.timeline.paused)
+                self.assertTrue(host.muted)
+                self.assertEqual(plugin.calls, 1)
+                np.testing.assert_array_equal(out, np.zeros_like(out))
+                for _ in range(10):
+                    host.callback(out, 64, timing, None)
+                    np.testing.assert_array_equal(out, np.zeros_like(out))
+                self.assertEqual(plugin.calls, 1, "the instrument state is frozen while paused")
+                self.assertEqual(sum(m[0] & 0xF0 == 0x90 for m, _ in plugin.messages), 1)
+            else:
+                self.assertFalse(host.timeline.paused)
+                self.assertFalse(host.muted)
+                self.assertEqual(plugin.calls, 2)
+
     def test_invalid_replacement_does_not_cancel_valid_sequence(self):
         timeline = core.Timeline()
         timeline.play([{"atMs": 10, "bytes": [0x90, 60, 72]},

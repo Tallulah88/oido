@@ -61,6 +61,21 @@ test('a stop is reported as continuity and the action is to slow down and keep g
   assert.match(fb.action, /48 pulsos\/min/);
 });
 
+test('a repeated attack inside a written tie is identified without grading key release or pedal', () => {
+  const c = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: 'C4h~ C4h | D4w' }] });
+  const played = [[0, 60], [2, 60], [4, 62]].map(([beatAt, midi]) => ({ t: 500 + beatAt * 1000, midi }));
+  const result = scorePerformance(c.perf, played, { bpm: 60, barBeats: 4, barStarts: c.barStarts });
+  const feedback = pieceFeedback(result, { compiled: c, bpm: 60, tieReattacks: [{ bar: 0, inBar: 2, midi: 60 }] });
+  const extra = feedback.problems.find((problem) => problem.kind === 'extra');
+  assert.match(extra.text, /compás 1, pulso 3: reatacaste Do4; debía seguir ligada/);
+  assert.equal(result.extras.length, 1);
+  // The evaluator receives note-on times only; neither note-off duration nor CC64 can alter the score.
+  const sameAttacks = scorePerformance(c.perf, played.map(({ t, midi }) => ({ t, midi })), {
+    bpm: 60, barBeats: 4, barStarts: c.barStarts,
+  });
+  assert.deepEqual(sameAttacks.events.map((event) => event.status), result.events.map((event) => event.status));
+});
+
 test('a bar extract starts at beat 0 and keeps only that bar', () => {
   const b = barExtract(melody, 1);
   assert.equal(b.bars, 1);

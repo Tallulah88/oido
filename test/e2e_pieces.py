@@ -312,7 +312,7 @@ def run(url, headed=False):
             page.keyboard.press('Escape')
             page.wait_for_selector('#home.active')
 
-        # MIDI loss in the middle of a piece: the take pauses, nothing half-played is scored, and it restarts whole.
+        # MIDI loss in the middle of a piece: the take pauses without scoring and resumes at its existing cursor.
         set_select(page, '#card-reading [data-practice-setting="readingMode"]', 'tempo')
         trials = page.evaluate('oido.store.data.exercises.reading.trials.length')
         page.click('[data-start="reading"]')
@@ -326,13 +326,15 @@ def run(url, headed=False):
         t = take(page)
         for p in t['perf'][:3]:
             press(page, p['notes'], 40)
+        played_before_pause = page.evaluate('oido.trainer.take.played.length')
+        assert played_before_pause > 0
         page.evaluate('oido.midi._emit("disconnect", {inputs:["simulated-loss"]})')
         wait_phase(page, 'paused')
         page.wait_for_timeout(300)
         assert page.evaluate('oido.store.data.exercises.reading.trials.length') == trials, 'a cut-off take must not be stored'
         page.keyboard.press('p')
         wait_phase(page, 'answering')
-        assert page.evaluate('oido.trainer.take.played.length') == 0, 'the take restarts from the beginning'
+        assert page.evaluate('oido.trainer.take.played.length') == played_before_pause, 'the take resumes with prior attacks, but no score is posted'
         # Rapid level change while a piece is open does not leak the old take into the new level.
         page.keyboard.press('Escape')
         page.wait_for_selector('#home.active')
@@ -340,7 +342,7 @@ def run(url, headed=False):
         set_select(page, '[data-level="reading"]', '6')
         assert page.evaluate('oido.store.data.exercises.reading.trials.length') == trials
         assert page.evaluate('!oido.trainer.active && !oido.trainer.take')
-        print('MIDI loss mid-piece: paused, nothing scored, restart from the beginning; rapid level change clean')
+        print('MIDI loss mid-piece: paused, take and attacks preserved without scoring; rapid level change clean')
 
         # Memory: the first piece builds the sample graph; afterwards the heap must not keep growing piece after piece.
         heap = lambda: page.evaluate('performance.memory.usedJSHeapSize') / 1e6

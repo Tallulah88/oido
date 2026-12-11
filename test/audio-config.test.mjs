@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterMusicalMidi } from '../public/js/midi-events.js';
+import { filterMusicalMidi, remainingEvents } from '../public/js/midi-events.js';
 import { candidates, browserOutput, matchPort, normalizeProfile, normalizeProfiles, MAX_PROFILES, GAIN_DB, DEFAULT_GAIN_DB, formatDb, dbToGain, gainToDb, preferredRate } from '../public/js/audio-profile.js';
 import { migrateAudio, normalizeProgress, LEGACY_CAP_DB } from '../public/js/model.js';
 import { SampleEngine, LiveEngine, overloadCurve, OVERLOAD_KNEE, OVERLOAD_RANGE } from '../public/js/audio.js';
@@ -12,6 +12,40 @@ test('a piano stream with vendor controllers is filtered, not rejected (CC88/CC1
   assert.deepEqual(dropped, { cc19: 1, program: 1, cc7: 1 });
   assert.throws(() => filterMusicalMidi([0x90, 60]), /incompleto/); // structure still fails closed
   assert.throws(() => filterMusicalMidi([0xf0, 1, 0xf7]), /no admitido/);
+});
+
+test('resuming a scheduled passage removes completed attacks and retains only active note duration', () => {
+  const events = [
+    { t: 0, notes: [60], dur: 1, vel: 0.7 },
+    { t: 0.3, notes: [64, 67], dur: 0.4, vel: 0.6 },
+    { t: 1, notes: [72], dur: 0.5, vel: 0.5 },
+  ];
+  const resumed = remainingEvents(events, 0.5);
+  assert.deepEqual(resumed.map(({ t, notes, vel }) => [t, notes, vel]), [
+    [0, [60], 0.7], [0, [64, 67], 0.6], [0.5, [72], 0.5],
+  ]);
+  assert.ok(Math.abs(resumed[0].dur - 0.5) < 1e-12);
+  assert.ok(Math.abs(resumed[1].dur - 0.2) < 1e-12);
+  assert.ok(Math.abs(resumed[2].dur - 0.5) < 1e-12);
+  assert.deepEqual(remainingEvents(events, 1), [{ t: 0, notes: [72], dur: 0.5, vel: 0.5 }]);
+  assert.deepEqual(remainingEvents(events, 2), []);
+  assert.throws(() => remainingEvents(events, -1), /posición de pausa/);
+});
+
+test('the live ASIO/WASAPI engine exposes sample-frame pause and resume boundaries', async () => {
+  const engine = new LiveEngine(), calls = [];
+  const replies = [
+    { acceptedAtAudioFrame: 480, sequence: 3, rate: 48000 },
+    { acceptedAtAudioFrame: 1200, sequence: 3, rate: 48000 },
+    { acceptedAtAudioFrame: 1200, sequence: 3, rate: 48000 },
+  ];
+  engine.request = async (url, body) => { calls.push([url, body]); return replies.shift(); };
+  const scheduled = await engine.play([{ t: 0, notes: [60], dur: 0.1 }]);
+  const paused = await engine.pausePlayback();
+  const resumed = await engine.resumePlayback();
+  assert.deepEqual([scheduled.startFrame, scheduled.sampleRate], [480, 48000]);
+  assert.deepEqual([paused.acceptedAtAudioFrame, resumed.acceptedAtAudioFrame], [1200, 1200]);
+  assert.deepEqual(calls.map(([url]) => url), ['/api/live/play', '/api/live/pause', '/api/live/resume']);
 });
 
 test('phase 6 outputs become named profiles with their devices, corrections, monitoring and gains in dB', () => {
@@ -26,6 +60,9 @@ test('phase 6 outputs become named profiles with their devices, corrections, mon
   assert.equal(DEFAULT_GAIN_DB, -3);
   assert.equal(migrateAudio({ output: 'pc', audio: { pc: { gain: 0.5 } } }).profiles[0].gainDb, -6);
   assert.equal(normalizeProfile({}).gainDb, DEFAULT_GAIN_DB);
+  assert.equal(normalizeProgress({ version: 5, settings: { sessionLength: 20 } }).settings.pauseOnFocusLoss, true);
+  assert.equal(normalizeProgress({ settings: { pauseOnFocusLoss: false } }).settings.pauseOnFocusLoss, false);
+  assert.equal(normalizeProgress({ settings: { pauseOnFocusLoss: 'false' } }).settings.pauseOnFocusLoss, true);
   // the old 0.2 cap (with a 0.25 sample ceiling that clipped ff) becomes -9 dB with a full-scale safety net only
   assert.deepEqual([piano.id, piano.exclusive, piano.correction, piano.gainDb, piano.monitor], ['piano', true, 'ir/room.wav', LEGACY_CAP_DB, false]);
   for (const gone of ['audio', 'output', 'monitor', 'monitorPiano', 'volume']) assert.equal(gone in s, false, gone);

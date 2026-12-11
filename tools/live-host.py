@@ -407,6 +407,12 @@ class Host:
                     elif op == "play":
                         self.timeline.play_prepared(command["prepared"])
                         self.muted = False
+                    elif op == "pause":
+                        command["result"] = self.timeline.pause()
+                        self.muted = True
+                    elif op == "resume":
+                        command["result"] = self.timeline.resume()
+                        self.muted = False
                     elif op == "gain":
                         self.target_gain = command["gain"]
                         self.config["gain"] = command["gain"]
@@ -427,8 +433,9 @@ class Host:
                         if self.convolver:
                             self.convolver.reset()
                         self.muted = True
-                    command["result"] = {"acceptedAtAudioFrame": self.timeline.frame,
-                                         "sequence": self.timeline.sequence}
+                    if "result" not in command:
+                        command["result"] = {"acceptedAtAudioFrame": self.timeline.frame,
+                                             "sequence": self.timeline.sequence, "rate": self.rate}
                 except (ValueError, TypeError) as exc:
                     command["error"] = str(exc)
                 finally:
@@ -437,6 +444,24 @@ class Host:
                 self._drain_native(started, dac_lead_ms)
             messages = self.timeline.block(frames)
             t0 = time.perf_counter()
+            if self.timeline.paused:
+                if messages:
+                    audio = self.plugin(messages, duration=frames / self.rate,
+                                        sample_rate=self.rate, buffer_size=frames, reset=False)
+                    if audio.shape != (2, frames) or not self.np.isfinite(audio).all():
+                        raise RuntimeError("Invalid instrument audio block")
+                outdata.fill(0)
+                self.last_peak = 0.0
+                ended = time.perf_counter()
+                self.maximum_callback_ms = max(self.maximum_callback_ms, (ended - started) * 1000)
+                self.measurements["instrumentMs"].append((ended - t0) * 1000 if messages else 0)
+                self.measurements["convolutionMs"].append(0)
+                self.measurements["callbackMs"].append((ended - started) * 1000)
+                self.callbacks += 1
+                self.last_frames = frames
+                if ended - started > frames / self.rate:
+                    self.deadline_exceeded += 1
+                return
             audio = self.plugin(messages, duration=frames / self.rate,
                                 sample_rate=self.rate, buffer_size=frames, reset=False)
             t1 = time.perf_counter()
@@ -522,6 +547,7 @@ class Host:
             "correctedSamplePeakBeforeGain": self.corrected_peak, "outputSamplePeak": self.output_peak,
             "lastOutputSamplePeak": self.last_peak, "ceilingClippedSamples": self.clipped_samples,
             "pendingScriptEvents": len(self.timeline.pending),
+            "paused": self.timeline.paused,
             "heldLiveNoteCount": sum(self.timeline.live.values()),
             "heldScriptNoteCount": sum(self.timeline.script.values()),
             "muted": self.muted,
@@ -627,7 +653,7 @@ def main():
                     host.close_stream()
                     host.config = None
                     result = {"configured": False}
-                elif op in ("midi", "play", "stop", "panic", "gain", "bypass"):
+                elif op in ("midi", "play", "stop", "panic", "pause", "resume", "gain", "bypass"):
                     result = host.submit(op, request)
                 elif op == "quit":
                     host.close()
