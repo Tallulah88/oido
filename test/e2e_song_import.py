@@ -25,6 +25,7 @@ VERSION = {**NOCHE, 'rh': 'G4q. A4e G4q | E4h. | G4q. A4e G4q | E4h.', 'lh': '[C
            'notes': 'Revisada con el PDF.'}
 BROKEN = {'title': 'Rota', 'key': 'C', 'time': [4, 4], 'bpm': 80, 'rh': 'C4q D4q | E4w', 'lh': 'C3w | C3w'}
 EXAMPLE = ROOT / 'docs' / 'ia' / 'ejemplos' / '05-expresion-swing-pedal.json'
+FORMAT3_EXAMPLE = ROOT / 'docs' / 'ia' / 'ejemplos' / '06-ligaduras-opcionales-y-cierre-libre.json'
 PDF = b'%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'
 
 
@@ -34,7 +35,8 @@ def song_options(page):
 
 def cards(page):
     return page.evaluate('''[...document.querySelectorAll('.song-import-item')].map(li => ({
-        state: li.dataset.state, text: li.innerText, choice: li.querySelector('[data-choice]')?.value ?? null }))''')
+        key: li.dataset.key ?? null, state: li.dataset.state, text: li.innerText,
+        choice: li.querySelector('[data-choice]')?.value ?? null }))''')
 
 
 def run(url, data, headed=False):
@@ -56,6 +58,8 @@ def run(url, data, headed=False):
         names = kit.namelist()
         assert {'Oido-especificacion-IA.md', 'oido-validar.mjs', 'Prompt-transcripcion.txt', 'VERSION.json'} <= set(names), names
         assert any(n.startswith('ejemplos/') for n in names)
+        version = json.loads(kit.read('VERSION.json'))
+        assert version['formato'] == 3 and version['formatosAceptados'] == [1, 2, 3], version
 
         # A batch: one new song with its PDF (paired by name), a new version of a library song and a broken file.
         page.get_by_role('button', name='Importar canciones (JSON)').click()
@@ -65,19 +69,22 @@ def run(url, data, headed=False):
         (folder / 'noche-de-paz-revisada.json').write_text(json.dumps(VERSION, ensure_ascii=False), encoding='utf-8')
         (folder / 'rota.json').write_text(json.dumps(BROKEN), encoding='utf-8')
         (folder / EXAMPLE.name).write_text(EXAMPLE.read_text(encoding='utf-8'), encoding='utf-8')
+        (folder / FORMAT3_EXAMPLE.name).write_text(FORMAT3_EXAMPLE.read_text(encoding='utf-8'), encoding='utf-8')
         (folder / '05-expresion-swing-pedal.pdf').write_bytes(PDF)
-        page.set_input_files('[data-song-import-files]', [str(folder / n) for n in ['noche-de-paz-revisada.json', 'rota.json', EXAMPLE.name, '05-expresion-swing-pedal.pdf']])
-        page.wait_for_function('() => document.querySelectorAll(".song-import-item:not([data-state=checking])").length === 3')
+        page.set_input_files('[data-song-import-files]', [str(folder / n) for n in ['noche-de-paz-revisada.json', 'rota.json', EXAMPLE.name, FORMAT3_EXAMPLE.name, '05-expresion-swing-pedal.pdf']])
+        page.wait_for_function('() => document.querySelectorAll(".song-import-item:not([data-state=checking])").length === 4')
         page.wait_for_function('() => !document.querySelector("#song-import").innerText.includes("Subiendo")')
         found = cards(page)
-        assert [c['state'] for c in found] == ['ok', 'error', 'ok'], found
+        assert [c['state'] for c in found] == ['ok', 'error', 'ok', 'ok'], found
         assert found[0]['choice'] == 'update:noche.json', found[0]
         assert 'Otra versión de «Noche de paz»' in found[0]['text']
         assert 'compás 1' in found[1]['text'] and 'dura 2 pulsos' in found[1]['text'], found[1]['text']
         assert 'PDF: 05-expresion-swing-pedal.pdf' in found[2]['text'], found[2]['text']
         for feature in ['Swing', 'Pedal', 'Arpegio entre los dos pentagramas', 'Notas opcionales']:
             assert feature in found[2]['text'], feature
-        assert page.inner_text('[data-song-import-count]').startswith('2 para importar')
+        for feature in ['Ligaduras entre notas opcionales y obligatorias', 'Paréntesis editoriales', 'Final libre dentro del compás', 'Acorde de cierre extendido']:
+            assert feature in found[3]['text'], feature
+        assert page.inner_text('[data-song-import-count]').startswith('3 para importar')
 
         # Look and listen before deciding.
         page.click('.song-import-item[data-key="3"] [data-preview]')
@@ -90,13 +97,18 @@ def run(url, data, headed=False):
         page.wait_for_function('() => document.querySelector("[data-play=\'3\']").textContent.includes("Parar")')
         page.click('[data-play="3"]')
         page.wait_for_function('() => document.querySelector("[data-play=\'3\']").textContent.includes("Escuchar")')
+        format3_key = found[3]['key']
+        page.click(f'.song-import-item[data-key="{format3_key}"] [data-preview]')
+        page.wait_for_selector(f'[data-svg="{format3_key}"] svg')
+        assert page.locator(f'[data-svg="{format3_key}"] .editorial-parenthetical').count() >= 1
+        assert page.locator(f'[data-svg="{format3_key}"] .free-ending').count() == 2
         page.screenshot(path=OUT / 'song-import-batch.png', full_page=False)
         assert page.evaluate('() => document.querySelector("#song-import").scrollWidth <= document.querySelector("#song-import").clientWidth + 1')
 
         page.click('[data-song-import-install]')
         page.wait_for_selector('.song-import-done')
         done = page.inner_text('.song-import-done')
-        assert '2 canciones importadas' in done and 'actualizada (se conserva el progreso)' in done, done
+        assert '3 canciones importadas' in done and 'actualizada (se conserva el progreso)' in done, done
         page.screenshot(path=OUT / 'song-import-done.png')
         new = next(o for o in song_options(page) if o['text'].startswith('Expresión, swing y pedal'))
         assert next(o['id'] for o in song_options(page) if o['text'].startswith('Noche de paz')) == noche_id, 'the update keeps the id'

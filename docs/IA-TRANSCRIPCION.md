@@ -36,7 +36,7 @@ Las canciones aparecen en la biblioteca al momento, sin reiniciar, y **Practicar
 
 Un JSON válido solo garantiza que Oído puede dibujarlo, reproducirlo y corregirlo. No garantiza que coincida con el PDF. Escucha la vista previa y compara algunos compases con el original, sobre todo los que el informe de la IA o la auditoría señalen como dudosos.
 
-## Formato 2
+## Formatos 2 y 3
 
 Los archivos sin `"format"` son formato 1 y se comportan exactamente igual que antes. Con `"format": 2` se añade:
 
@@ -49,6 +49,8 @@ Los archivos sin `"format"` son formato 1 y se comportan exactamente igual que a
 - **Pedal, arpegios entre pentagramas y cifrados complejos:** `Gsus4(add9)`, `C7(b9,#11)`, `F6/9`, inversiones…
 
 La sintaxis exacta está en [`ia/especificacion.md`](ia/especificacion.md) y en los ejemplos de [`ia/ejemplos/`](ia/ejemplos/).
+
+Formato 3 (`"format": 3`) admite cadenas de ligadura con cabezas opcionales y obligatorias en cualquier combinación, y notas obligatorias entre paréntesis editoriales mediante `((E4))`. En una cadena, la marca de opcionalidad solo afecta al ataque inicial; las continuaciones no se reatacan. También permite un cierre libre en el último ataque del compás final, aun con notas previas o silencios posteriores, y reconoce acordes de dos o más alturas. Los archivos de formatos 1 y 2 conservan su interpretación anterior.
 
 ## Practicar en otra tonalidad
 

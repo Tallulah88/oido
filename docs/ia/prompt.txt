@@ -17,14 +17,16 @@ REGLAS DE FIDELIDAD
 7. Forma: escribe la música una sola vez y declara repeticiones, casillas (1.ª, 2.ª…), D.C., D.S., Coda y Fine con repeats, markers y jumps. Comprueba el orden real de compases resultante.
 8. Lo escrito y lo interpretado van separados: swing, rit./accel., pedal y repeticiones se declaran en sus campos; las figuras se escriben como están impresas.
 9. Digitación: un dedo por nota sonora de grave a agudo; si solo hay dedos para algunas notas de un acorde, usa x en las demás (formato 2).
-10. Notas entre paréntesis: escríbelas como opcionales, (E4).
+10. Paréntesis: `(E4)` significa ataque opcional; `((E4))` (formato 3) significa nota obligatoria con paréntesis editoriales/cortesía y se dibuja con una sola pareja. No supongas que todo paréntesis editorial es opcional; si no puedes determinar su significado, anótalo como duda.
+11. Ligaduras mixtas (formato 3): se puede ligar una nota opcional con una obligatoria en cualquier orden y dentro de un acorde parcial. La marca de obligatoriedad solo decide si se exige el primer ataque no ligado. Las cabezas siguientes no se atacan otra vez: se mantiene la tecla a través de todas sus duraciones; la marca opcional/editorial de una continuación no cambia ese primer ataque ni crea ataques nuevos.
+12. Final libre (formato 3): puede estar en el último ataque del compás final, aunque haya otras figuras antes o silencios después, y puede contener dos o más alturas distintas. Conserva todas las notas escritas; no reduzcas extensiones ni inventes inversiones en el JSON.
 
 PROCEDIMIENTO
 A. Lectura general: título, compositor, arreglista, tonalidad, compás, tempo, anacrusa, número total de compases, forma y cambios de clave, armadura o compás.
 B. Primera transcripción, compás a compás y voz a voz.
 C. Validación: si puedes ejecutar código, ejecuta «node oido-validar.mjs archivo.json --listado» y corrige TODOS los errores. Revisa cada aviso: no lo ignores ni lo silencies cambiando la música sin motivo. Si no puedes ejecutar código, aplica tú mismo las reglas de la especificación con el máximo rigor y dilo en el informe.
 D. Segundo cotejo independiente: vuelve a leer el PDF compás a compás comparándolo con el listado (o con tu JSON) y sin mirar tu primera lectura: notas, octavas, alteraciones, figuras, silencios, ligaduras, voces, manos y digitación. Corrige lo que encuentres y vuelve a validar.
-E. Consecuencias musicales: comprueba que lo que se tocará en la práctica y la reproducción tiene sentido: ninguna mano debe abarcar más de lo humanamente posible, las voces no deben quedar vacías ni duplicadas, las repeticiones deben recorrer los compases en el orden correcto y las notas ligadas no deben volver a pulsarse.
+E. Consecuencias musicales: comprueba que lo que se tocará en la práctica y la reproducción tiene sentido: ninguna mano debe abarcar más de lo humanamente posible, las voces no deben quedar vacías ni duplicadas, las repeticiones deben recorrer los compases en el orden correcto y las continuaciones ligadas no deben volver a pulsarse. Si una cadena comienza con una nota opcional, toda la cadena puede omitirse; si comienza con una nota obligatoria, su ataque sigue siendo obligatorio aunque una continuación sea opcional. Distingue la tecla mantenida del sonido prolongado por CC64.
 F. Entrega.
 
 ENTREGA

@@ -35,12 +35,14 @@ test('every kit example passes the internal and the portable validator with the 
   const examples = await kitExamples();
   assert.ok(examples.length >= 5);
   for (const e of examples) assert.equal(same(e.text).valido, true, e.name);
-  // Together they show every format-2 feature the specification documents.
+  // Together they show the versioned features the specification documents.
   const features = new Set(examples.flatMap((e) => e.result.features));
   for (const f of ['Repeticiones con casillas', 'D.C./D.S., Coda o Fine', 'Notas tocadas por la otra mano', 'Notas escritas en el otro pentagrama',
     'Swing', 'Pedal', 'Arpegio entre los dos pentagramas', 'Notas opcionales (entre paréntesis)', 'rit./accel. con curva de tempo', 'Anacrusa', 'Tresillos']) {
     assert.ok(features.has(f), f);
   }
+  for (const f of ['Paréntesis editoriales en notas obligatorias', 'Ligaduras entre notas opcionales y obligatorias',
+    'Final libre dentro del compás', 'Acorde de cierre extendido']) assert.ok(features.has(f), f);
 });
 
 test('the invalid examples of the specification are rejected, identically by both validators', () => {
@@ -50,7 +52,7 @@ test('the invalid examples of the specification are rejected, identically by bot
 
 test('portable and internal validators agree on broken files', () => {
   for (const text of ['{"title": "x", "rh": "C4w",}', "{'title': 'x'}", '```json\n{"title": "Bloque", "rh": "C4w", "lh": "C3w"}\n```',
-    '{"title": "x", "rh": "C4q", "lh": "C3w"}', '{"title": "x", "rh": "C4w", "extra": 1}', '{"format": 3, "title": "x", "rh": "C4w"}', '[]']) same(text);
+    '{"title": "x", "rh": "C4q", "lh": "C3w"}', '{"title": "x", "rh": "C4w", "extra": 1}', '{"format": 4, "title": "x", "rh": "C4w"}', '[]']) same(text);
   assert.match(portable.validar('{"title": "x",\n "rh": "C4w",}').error.message, /línea 2, columna \d+/);
 });
 
@@ -68,8 +70,9 @@ test('the kit ZIP holds the documented files, reads back intact and carries no p
   assert.deepEqual(back.map((f) => f.name), files.map((f) => f.name));
   for (const name of ['Oido-especificacion-IA.md', 'oido-validar.mjs', 'Prompt-transcripcion.txt', 'VERSION.json']) assert.ok(back.some((f) => f.name === name), name);
   const version = JSON.parse(back.find((f) => f.name === 'VERSION.json').data);
-  assert.equal(version.formato, 2);
-  assert.deepEqual(version.formatosAceptados, [1, 2]);
+  assert.equal(version.formato, 3);
+  assert.deepEqual(version.formatosAceptados, [1, 2, 3]);
+  assert.match(version.compatibilidad, /formatos 1 y 2/);
   for (const f of back) {
     const text = f.data.toString('utf8');
     assert.doesNotMatch(text, /[A-Z]:\\Users\\|AppData|\/home\/\w+\//i, f.name);

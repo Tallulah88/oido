@@ -25,7 +25,11 @@ function pitchCost(e, played, wildcard = false) {
   if (wildcard) return 0;
   if (e.freeEnding) {
     const classes = [...new Set(played.map((m) => m % 12))], extra = setDiff(classes, e.freeEnding.pitchClasses).length;
-    const missing = Math.max(0, e.freeEnding.needed - (classes.length - extra));
+    const required = e.freeEnding.requiredPitchClasses;
+    const missing = required
+      ? e.freeEnding.needed === 1 ? Number(!required.some((pc) => classes.includes(pc)))
+        : setDiff(required, classes).length
+      : Math.max(0, e.freeEnding.needed - (classes.length - extra));
     return (missing + extra) / (e.freeEnding.needed + classes.length);
   }
   const counted = e.optional || e.optionalBefore ? played.filter((m) => !tolerated(e, m)) : played;

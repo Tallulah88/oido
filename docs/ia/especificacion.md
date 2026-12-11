@@ -35,7 +35,7 @@ Principios que debe respetar quien transcriba:
 
 - Codificación UTF-8, JSON estricto: comillas dobles, sin comentarios, sin comas finales, sin bloques ```` ``` ````.
 - Los nombres de campo distinguen mayúsculas. Un campo desconocido no impide importar, pero el auditor avisa (puede ser una errata).
-- `"format": 2` es necesario para usar cualquier función marcada **(v2)**. Sin `format`, el archivo es de formato 1 y Oído rechaza las funciones v2 en lugar de interpretarlas de otra forma.
+- `"format": 2` es necesario para usar cualquier función marcada **(v2)**; `"format": 3` para las funciones **(v3)**. Formato 3 incluye las funciones de formato 2. Sin `format`, el archivo es de formato 1 y Oído rechaza las funciones nuevas en lugar de interpretarlas de otra forma.
 
 ### 2.1 Campos
 
@@ -94,9 +94,13 @@ altura | [acorde] | r   duración   tresillo   puntillo   ~   /dedos   ^   !   @
 | `:lh` `:rh` **(v2)** | Mano que toca la nota si no es la del pentagrama | `G4q:lh` |
 | `:up` `:down` **(v2)** | Dibujar la nota en el otro pentagrama (notas cruzadas) | `C4e:up` |
 | `( )` **(v2)** | Nota opcional (entre paréntesis en la partitura) | `(E5)q`, `[C4 (E4) G4]q` |
+| `(( ))` **(v3)** | Nota obligatoria cuyos paréntesis son editoriales o de cortesía | `((E5))q`, `[C4 ((E4)) G4]q` |
 
 - La digitación cuenta las notas **que suenan** de grave a agudo. Si solo una parte del acorde tiene dedo escrito, en formato 2 usa `x` para las demás; en formato 1 hay que dar todas o ninguna. Una digitación compuesta solo de `x` no es válida: omítela.
 - Sobre las notas ligadas (que no se vuelven a pulsar) no se escribe digitación.
+- `(E4)` significa que el ataque es opcional; `((E4))` dibuja una sola pareja de paréntesis, pero el ataque sigue siendo obligatorio. Usa `(( ))` solo cuando el carácter editorial/cortesía esté claro en la partitura: no lo deduzcas de una nota dudosa.
+- **(v3)** Una cadena `~` puede mezclar cabezas opcionales y obligatorias, también parcialmente dentro de un acorde. La obligatoriedad de tocarla se decide en el primer ataque no ligado: si ese inicio es opcional, se puede omitir toda la cadena; si es obligatorio, hay que atacarlo. Las continuaciones nunca son ataques nuevos, aunque cambie su marca gráfica. Si se toca la cadena, se mantiene la misma tecla por todas sus duraciones escritas; una cabeza parentética editorial no la convierte en opcional.
+- La práctica muestra liberaciones y reataques de una ligadura, pero no califica cuánto se mantuvo la tecla ni si se usó el pedal. El pedal de resonancia puede prolongar el sonido, no sustituye la tecla físicamente mantenida.
 - `%space` es una marca interna para separar visualmente; no la uses en transcripciones.
 
 ### 4.6 Directivas de pentagrama
@@ -196,16 +200,17 @@ El cifrado es informativo: se muestra sobre la partitura pero no se evalúa al p
 
 - `sections`: `[{"name": "Estrofa", "from": 1, "to": 8}]` (máximo 40). Permiten practicar por partes; con repeticiones expandidas, Oído las sitúa en el recorrido real.
 - `level`: 0 iniciación · 1 dos manos sencillo · 2 acompañamiento con acordes · 3 avanzado.
-- `freeEnding: true`: el último compás es un único acorde mayor o menor que se puede tocar en cualquier inversión.
+- `freeEnding: true`: en formatos 1–2, conserva la regla antigua: un único acorde mayor o menor que ocupa el compás final. En **formato 3**, el último ataque del último compás puede aparecer después de otras figuras y dejar silencios escritos hasta la barra; el acorde puede tener dos o más clases de altura (incluidos acordes suspendidos o extendidos). El modelo reproduce la voicing escrita; la práctica permite inversiones y duplicaciones, pero no alturas ajenas al conjunto. En dos manos se requieren las clases de altura de los ataques obligatorios; en una mano basta una de ellas. Los tonos opcionales pueden omitirse.
 - `notes`: observaciones para el estudiante (máximo 600 caracteres). No es el informe de transcripción.
 - `id`: no lo incluyas en transcripciones nuevas; Oído lo asigna.
 
 ## 13. Compatibilidad y versionado
 
-- **Formato 1**: el de todas las canciones anteriores. Oído lo seguirá leyendo exactamente igual.
+- **Formato 1**: el de las canciones sin campo `format`. Oído lo seguirá leyendo exactamente igual.
 - **Formato 2**: añade {{FUNCIONES_V2}}. Activar `"format": 2` cambia el valor por defecto de la práctica a «repeticiones expandidas».
+- **Formato 3**: añade {{FUNCIONES_V3}}. También conserva todas las funciones de formato 2 y el recorrido expandido por defecto.
 - Un archivo con un `format` mayor que el que entiende Oído se rechaza con un mensaje claro en vez de interpretarse a medias.
-- Usa `"format": 2` solo si utilizas alguna función v2; si no, omítelo (el auditor avisa si lo declaras sin usarlo).
+- Usa la versión más baja que represente fielmente la partitura: `"format": 2` para funciones v2 y `"format": 3` solo si necesitas una función v3; el auditor avisa si declaras una versión sin usarla.
 
 ## 14. Validación y auditoría
 
@@ -287,6 +292,18 @@ Cifrado no reconocible:
 
 ```json invalido
 { "title": "Error", "key": "C", "time": [4, 4], "bpm": 80, "rh": "C4w", "lh": "C3w", "chords": "Cxyz" }
+```
+
+Ligadura entre cabezas opcionales y obligatorias sin formato 3:
+
+```json invalido
+{ "format": 2, "title": "Error", "key": "C", "time": [2, 4], "bpm": 60, "rh": "(C4)q~ C4q", "lh": "C3h" }
+```
+
+Paréntesis editoriales sin formato 3:
+
+```json invalido
+{ "format": 2, "title": "Error", "key": "C", "time": [4, 4], "bpm": 80, "rh": "((E4))w", "lh": "C3w" }
 ```
 
 ## 17. Procedimiento recomendado de transcripción

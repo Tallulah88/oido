@@ -7,7 +7,7 @@ import { barExtract } from './piece-session.js';
 import { songTransport, transposeScore, pianoRange } from './transpose.js';
 
 /** Newest song format this version reads. Files without «format» are format 1 and keep their original behaviour. */
-export const SONG_FORMAT = 2;
+export const SONG_FORMAT = 3;
 export const SONG_LEVELS = ['Iniciación · mano derecha', 'Dos manos · bajos sencillos', 'Acompañamiento con acordes', 'Avanzado'];
 export const SONG_TEMPOS = [50, 60, 70, 80, 90, 100, 110, 125];
 
@@ -152,6 +152,44 @@ export const songHands = (song) => song.crossStaffTies?.length ? ['both']
 const staffLabels = { right: 'pentagrama superior', left: 'pentagrama inferior', both: 'ambos pentagramas' };
 export const songPracticeLabel = (song, part) => (song.practiceGrouping === 'staff' ? staffLabels : HAND_LABEL)[part];
 
+function freeEndingHeadsAt(compiled, beat) {
+  const heads = [];
+  for (const st of compiled.staves) for (const e of st.events) {
+    const starts = Math.abs(e.beat - beat) < 1e-9;
+    const sustains = e.beat < beat - 1e-9 && e.beat + e.dur > beat + 1e-9;
+    if (starts || sustains) for (const note of e.notes) heads.push({ note, attack: starts && !note.tieIn });
+  }
+  return heads;
+}
+
+function applyFreeEnding(compiled, format) {
+  const lastBar = compiled.bars - 1;
+  if (format < 3) {
+    const attacks = compiled.perf.filter((e) => e.bar === lastBar);
+    const pcs = [...new Set(attacks[0]?.notes.map((m) => m % 12))];
+    if (attacks.length !== 1 || attacks[0].inBar !== 0 || attacks[0].dur !== compiled.barLens.at(-1)
+        || pcs.length !== 3 || !pcs.some((r) =>
+          pcs.includes((r + 7) % 12) && (pcs.includes((r + 4) % 12) || pcs.includes((r + 3) % 12)))) {
+      throw new Error('«freeEnding» necesita un único acorde mayor o menor que ocupe el compás final');
+    }
+    if (!markFreeEnding(compiled, pcs, attacks[0])) throw new Error('«freeEnding» no contiene un ataque final obligatorio.');
+    return;
+  }
+  const writtenAttacks = compiled.staves.flatMap((st) => st.events.filter((e) => e.notes.some((n) => !n.tieIn)));
+  const lastWrittenBeat = Math.max(...writtenAttacks.map((e) => e.beat));
+  const ending = compiled.perf.at(-1);
+  if (!Number.isFinite(lastWrittenBeat) || !ending || ending.bar !== lastBar || Math.abs(ending.beat - lastWrittenBeat) > 1e-9) {
+    throw new Error(`«freeEnding» necesita que el último ataque obligatorio esté en el compás final (${compiled.firstBarNumber + lastBar}).`);
+  }
+  const heads = freeEndingHeadsAt(compiled, ending.beat);
+  const pcs = [...new Set(heads.map(({ note }) => note.midi % 12))];
+  const required = heads.filter(({ note, attack }) => attack && (!note.optional || compiled.optionalNotes === 'required'));
+  if (pcs.length < 2 || !required.length) {
+    throw new Error(`«freeEnding» necesita un acorde final con dos o más clases de altura y al menos un ataque obligatorio (compás ${compiled.firstBarNumber + lastBar}).`);
+  }
+  if (!markFreeEnding(compiled, pcs, ending)) throw new Error('«freeEnding» no contiene un ataque final obligatorio.');
+}
+
 /**
  * Check a song (built-in or from the local library) and return a clean copy. Every problem is a Spanish message that
  * names the field or bar, so a hand-written JSON file can be fixed from the error alone.
@@ -169,9 +207,12 @@ export function validateSong(raw) {
     if (raw.practiceGrouping !== 'staff') throw new Error('«practiceGrouping» debe ser "staff"');
     song.practiceGrouping = raw.practiceGrouping;
   }
-  if (raw.format !== undefined && raw.format !== 1 && raw.format !== 2) throw new Error(`«format» debe ser 1 o 2 (esta versión de Oído entiende hasta el ${SONG_FORMAT})`);
-  if (raw.format === 2) song.format = 2;
-  const v2 = (field) => { if (song.format !== 2) throw new Error(`«${field}» requiere "format": 2`); };
+  if (raw.format !== undefined && (!Number.isInteger(raw.format) || raw.format < 1 || raw.format > SONG_FORMAT)) {
+    throw new Error(`«format» debe ser un entero de 1 a ${SONG_FORMAT} (esta versión de Oído entiende hasta el ${SONG_FORMAT})`);
+  }
+  if (raw.format !== undefined) song.format = raw.format;
+  const format = song.format ?? 1;
+  const v2 = (field) => { if (format < 2) throw new Error(`«${field}» requiere "format": 2 o posterior`); };
   if (!Number.isInteger(song.level) || song.level < 0 || song.level >= SONG_LEVELS.length) throw new Error(`«level» debe ser un número de 0 a ${SONG_LEVELS.length - 1}`);
   if (!Object.hasOwn(KEYS, song.key)) throw new Error(`Tonalidad no admitida: ${song.key}`);
   if (!Array.isArray(song.time) || song.time.length !== 2) throw new Error('«time» debe ser [numerador, denominador], por ejemplo [3, 4] o [6, 8]');
@@ -309,14 +350,8 @@ export function validateSong(raw) {
   song.bars = compiled.bars;
   if (raw.freeEnding !== undefined) {
     if (raw.freeEnding !== true) throw new Error('«freeEnding» solo admite true');
-    const attacks = compiled.perf.filter((e) => e.bar === compiled.bars - 1);
-    const pcs = [...new Set(attacks[0]?.notes.map((m) => m % 12))];
-    if (attacks.length !== 1 || attacks[0].inBar !== 0 || attacks[0].dur !== compiled.barLens.at(-1) || pcs.length !== 3 || !pcs.some((r) =>
-      pcs.includes((r + 7) % 12) && (pcs.includes((r + 4) % 12) || pcs.includes((r + 3) % 12)))) {
-      throw new Error('«freeEnding» necesita un único acorde mayor o menor que ocupe el compás final');
-    }
     song.freeEnding = true;
-    markFreeEnding(compiled, pcs);
+    applyFreeEnding(compiled, format);
   }
   if (raw.tempoDirections !== undefined) {
     const first = compiled.firstBarNumber, last = first + compiled.bars - 1;
@@ -352,10 +387,10 @@ export function validateSong(raw) {
     if (song.expression.some((x, i, a) => i && x.from <= a[i - 1].to)) throw new Error('Los pasajes expresivos no pueden solaparse');
     compiled.expression = song.expression.map((x) => ({ ...x, from: x.from - first, to: x.to - first }));
   }
-  if (song.format === 2 && (song.expression || song.tempoDirections)) {
+  if (format >= 2 && (song.expression || song.tempoDirections)) {
     // Real tempo ramps depend on the expression and a tempo marks: compile again with them.
     compiled = compilePiece(songPiece(song));
-    if (song.freeEnding) markFreeEnding(compiled, compiled.perf.at(-1) && [...new Set(compiled.perf.at(-1).notes.map((m) => m % 12))]);
+    if (song.freeEnding) applyFreeEnding(compiled, format);
   }
   song.sections = [];
   if (raw.sections !== undefined) {
@@ -396,8 +431,13 @@ function compiledSong(song, hand = 'both', { unfold = false, optional = 'free' }
       c.holds = whole.holds;
       c.perf = indexAttacks(c.staves, c.holds, c.optionalNotes);
     }
-    const last = parts.both.perf.at(-1)?.freeEnding;
-    if (last && (!piece.unfolded || piece.freeEndingAllowed)) markFreeEnding(c, last.pitchClasses);
+    const last = whole?.perf.at(-1)?.freeEnding ?? parts.both.perf.at(-1)?.freeEnding;
+    if (last && (!piece.unfolded || piece.freeEndingAllowed)) {
+      markFreeEnding(c, last.pitchClasses, {
+        bar: piece.unfolded ? c.bars - 1 : last.bar, inBar: last.inBar,
+        ...(hand !== 'both' && { requiredPitchClasses: last.requiredPitchClasses }),
+      });
+    }
     parts[key] = c;
   }
   compiledSongs.set(song, parts);
@@ -488,10 +528,10 @@ export function currentSong(settings, level) {
   return s && (level === undefined || s.level === level) ? s : songById(songs.levels[level ?? 0].items[0]);
 }
 
-/** How a song is played in practice: its repeats expanded (format 2 by default) and how parenthesised notes count. */
+/** How a song is played in practice: repeats expand by default from format 2; optional-note attacks can be required. */
 export function songPlayback(song, settings = {}) {
   const form = songHasForm(song);
-  const unfold = form && (settings.songRepeats === 'expand' || (settings.songRepeats !== 'written' && song.format === 2));
+  const unfold = form && (settings.songRepeats === 'expand' || (settings.songRepeats !== 'written' && song.format >= 2));
   const optional = settings.songOptional === 'required' ? 'required' : 'free';
   return { form, unfold, optional, hasOptional: compiledSong(song).staves.some((st) => st.events.some((e) => e.notes.some((n) => n.optional))) };
 }

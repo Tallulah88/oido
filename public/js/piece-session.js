@@ -251,7 +251,11 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
     barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
   const ending = compiled.perf.at(-1)?.freeEnding;
-  if (ending && to === compiled.bars - 1) markFreeEnding(cut, ending.pitchClasses);
+  if (ending && to === compiled.bars - 1) {
+    markFreeEnding(cut, ending.pitchClasses, {
+      bar: ending.bar - from, inBar: ending.inBar, requiredPitchClasses: ending.requiredPitchClasses,
+    });
+  }
   return cut;
 }
 
@@ -339,7 +343,7 @@ export function pieceFeedback(result, q, sys = 'es') {
         : expectedNames(c, p, sys).join('-')}` });
     else if (e.status === 'wrong' || e.status === 'partial') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'pitch',
       text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; ${p.freeEnding
-        ? p.freeEnding.needed === 1 ? 'elige una nota del acorde' : 'el cierre de esta práctica reconoce la tríada'
+        ? p.freeEnding.needed === 1 ? 'elige una nota del acorde' : 'el cierre de esta práctica reconoce las notas obligatorias del acorde'
         : 'está escrito'} ${expectedNames(c, p, sys).join('-')}` });
     else if (!advisory && (e.status === 'late' || e.status === 'early')) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
       text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'} (${Math.abs(e.dev).toFixed(2)} pulsos)` });

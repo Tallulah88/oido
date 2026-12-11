@@ -423,7 +423,14 @@ function songSetup(es) {
   syncSongLevel();
   const s = S(), song = currentSong(s);
   const { hands, sections, section, compiled, model, click, accomp, playback, transport, outside } = songMaterial(song, s);
-  const hasTies = model.staves.some((staff) => staff.events.some((event) => event.notes.some((note) => note.tieIn || note.tieOut)));
+  const chains = tieChains(model);
+  const hasTies = chains.length > 0;
+  const hasOptionalTie = chains.some((chain) => chain.segments.some((segment) => segment.optional));
+  const hasEditorialParentheses = model.staves.some((staff) => staff.events.some((event) =>
+    event.notes.some((note) => note.parenthetical)));
+  const tieHelp = hasTies
+    ? ` · Si tocas una ligadura, ataca una vez al inicio y mantén la tecla; las continuaciones no se reatacan. El pedal no sustituye la tecla y la duración no se puntúa.${hasOptionalTie ? ' ( ) marca un ataque opcional; en una cadena solo puede omitirse el inicio.' : ''}${hasEditorialParentheses ? ' (( )) es editorial: la nota sigue siendo obligatoria.' : ''}`
+    : '';
   const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
   const select = (key, label, options, attrs = '', value = s[key]) => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(value) === String(v))).join('')}</select></label>`;
   const groups = SONG_LEVELS.map((name, level) => {
@@ -465,7 +472,7 @@ function songSetup(es) {
       : 'Sin guías: la corrección admite flexibilidad en los pasajes marcados y los calderones. Desplaza la partitura a mano; sigue tocando aunque falles.')
       : `La cuenta marca la entrada. Sigue tocando aunque falles; la corrección llega al final.${compiled.tempo.changes.length ? ' El porcentaje se aplica a todos los cambios de tempo.' : ''}`;
   return `<div class="card-setup">${controls.join('')}</div>${transportControls}
-    <p class="small muted">${modeHelp}${hasTies ? ' · Ligaduras: una pulsación por cadena y mantener la tecla; el pedal prolonga el sonido, pero no sustituye la tecla. La duración se muestra, no se puntúa.' : ''}</p>
+    <p class="small muted">${modeHelp}${tieHelp}</p>
     <p class="small muted level-detail">${escapeHtml(`${keyName(transport.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
     <b>${escapeHtml(songRecord(es, song, transport))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${originals(song, transport)}${errors}
     <details class="song-preview" ${songPreviewOpen ? 'open' : ''}><summary>Ver partitura${transport.active ? ' transportada' : ''}</summary>
@@ -1382,7 +1389,8 @@ const trainer = {
     const attack = t.compiled.perf[attackIndex];
     if (!attack) return;
     t.tiePositionBeat = attack.beat;
-    for (const [staffIndex, eventIndex] of attack.refs) {
+    const refs = [...(attack.refs ?? []), ...(attack.optionalBeforeRefs ?? [])];
+    for (const [staffIndex, eventIndex] of refs) {
       const event = t.compiled.staves[staffIndex].events[eventIndex];
       for (const [noteIndex, note] of event.notes.entries()) {
         if (note.midi !== midi || !note.tieOut || note.tieIn) continue;
@@ -1421,8 +1429,14 @@ const trainer = {
   tieReattack(t, midi, time) {
     if (!t.tieChains?.length) return null;
     const expected = t.mode === 'study' ? t.follower?.current : t.tieVisualFollower?.current;
-    const expectedNotes = [...(expected?.notes ?? []), ...(expected?.optional ?? []), ...(expected?.optionalBefore ?? [])];
+    const expectedNotes = [...(expected?.notes ?? []), ...(expected?.optional ?? [])];
     if (expectedNotes.includes(midi)) return null;
+    if (expected?.optionalBefore?.includes(midi)) {
+      const beat = t.tiePositionBeat;
+      const active = Number.isFinite(beat) && t.tieChains.some((chain) =>
+        chain.midi === midi && t.activeTieIds?.has(chain.id) && chain.endBeat > beat + 1e-9);
+      if (!active) return null;
+    }
     if (t.mode === 'study' || t.tieVisualFollower) {
       const beat = t.tiePositionBeat;
       if (!Number.isFinite(beat)) return null;
@@ -1438,8 +1452,20 @@ const trainer = {
     const segment = t.tieWindows?.find((part) => part.midi === midi && part.start <= elapsed + 1e-6 && part.end > elapsed + 1e-6);
     if (!segment) return null;
     const beat = t.timing.pace.toWritten(elapsed * t.bpm / 60);
-    if (t.compiled.perf.some((attack) => attack.notes.includes(midi) && Math.abs(attack.beat - beat) < 0.3)) {
-      if (segment.index === 0) t.startedTieChains.add(segment.chain);
+    const [staffIndex, eventIndex] = segment.ref.split(':').map(Number);
+    const sourceEvent = t.compiled.staves[staffIndex]?.events[eventIndex];
+    const sourceOnset = segment.index === 0 && sourceEvent && Math.abs(sourceEvent.beat - beat) < 0.3;
+    if (sourceOnset && !t.startedTieChains.has(segment.chain)) {
+      t.startedTieChains.add(segment.chain);
+      return null;
+    }
+    const independentAttack = t.compiled.perf.some((attack) => {
+      if (Math.abs(attack.beat - beat) >= 0.3) return false;
+      const refs = [...(attack.refs ?? []), ...(attack.optionalBeforeRefs ?? [])];
+      return refs.some(([staff, event]) => (staff !== staffIndex || event !== eventIndex)
+        && t.compiled.staves[staff]?.events[event]?.notes.some((note) => note.midi === midi && !note.tieIn));
+    });
+    if (independentAttack) {
       return null;
     }
     if (!t.startedTieChains.has(segment.chain)) return null;

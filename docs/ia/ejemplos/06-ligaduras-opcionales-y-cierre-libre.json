@@ -1,0 +1,15 @@
+{
+  "format": 3,
+  "title": "Ligaduras opcionales y cierre libre",
+  "composer": "Ejemplo pedagógico",
+  "level": 1,
+  "key": "C",
+  "time": [4, 4],
+  "bpm": 72,
+  "rh": "(C4)q~ C4q~ ((C4))q~ C4q | C5q D5q [C5 E5 G5 B5 D6]q rq",
+  "lh": "C3w | C3q C3q [C3 E3 G3]q rq",
+  "chords": "C | Cmaj9",
+  "pedal": [{"start": {"bar": 1, "beat": 1}, "end": {"bar": 1, "beat": 4}}],
+  "freeEnding": true,
+  "notes": "El ataque inicial parentetizado puede omitirse; las continuaciones no se reatacan. El pedal no sustituye la tecla mantenida. El cierre libre comienza en el tercer pulso y deja un silencio al final."
+}

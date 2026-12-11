@@ -99,7 +99,10 @@ export function transposeScore(source, { key, semitones }) {
   };
   c.perf = indexAttacks(staves, c.holds, c.optionalNotes);
   const ending = source.perf.at(-1)?.freeEnding;
-  if (ending) markFreeEnding(c, ending.pitchClasses.map((pc) => mod(pc + semitones, 12)));
+  if (ending) markFreeEnding(c, ending.pitchClasses.map((pc) => mod(pc + semitones, 12)), {
+    bar: ending.bar, inBar: ending.inBar,
+    requiredPitchClasses: ending.requiredPitchClasses.map((pc) => mod(pc + semitones, 12)),
+  });
   if (variants.size >= 8) variants.delete(variants.keys().next().value);
   variants.set(id, c); cache.set(source, variants);
   return c;

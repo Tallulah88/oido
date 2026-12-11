@@ -164,15 +164,22 @@ Detalle y evidencia en [Fase 7](PHASE7.md).
 
 Detalle y evidencia en [Fase 8](PHASE8.md) y [investigación](RESEARCH.md).
 
-## Transcripción con IA externa y formato 2
+## Transcripción con IA externa y formatos 1–3
 
 - **El JSON nativo es la vía principal; el reconocimiento óptico, la alternativa.** Las IAs multimodales externas transcriben con más fidelidad que el OMR local en las pruebas reales (Home, Casa Asteroide). Oído no integra ninguna API comercial: entrega un kit independiente del proveedor e importa el resultado. El OMR se conserva sin cambios funcionales.
-- **Versionado explícito del formato.** Un archivo sin `format` es formato 1 y conserva exactamente su comportamiento; la sintaxis nueva exige `"format": 2` y el validador la rechaza en formato 1 con un mensaje que lo indica. Un formato desconocido se rechaza en lugar de interpretarse a medias. Se comprobó con todas las canciones locales y de serie, comparando práctica, reproducción y dibujo con la versión instalada.
+- **Versionado explícito del formato.** Un archivo sin `format` es formato 1 y conserva exactamente su comportamiento. Formato 2 conserva también su semántica; las nuevas capacidades de opcionalidad mixta, paréntesis editoriales y cierres libres extendidos requieren `"format": 3`. Una versión desconocida se rechaza en lugar de interpretarse a medias.
 - **Repeticiones: escritas por defecto en formato 1, desplegadas en formato 2.** Los archivos antiguos se practicaban tal como estaban escritos; cambiarlo alteraría progreso y secciones. En formato 2 el recorrido real (casillas, D.C., D.S., Coda, Fine) es el que se practica, y el progreso y las secciones siguen el recorrido con los números de compás impresos.
 - **Mano, voz y pentagrama son conceptos distintos.** El pentagrama decide dónde se dibuja; la mano, quién toca y qué se practica en «una mano»; la voz, la plica y la polifonía. Una nota con `:lh` en el pentagrama superior se practica con la izquierda.
 - **Lo escrito frente a lo interpretado.** Swing, rit./accel. con objetivo y pedal cambian la reproducción y la referencia temporal, nunca la notación. Las notas opcionales se dibujan entre paréntesis y por defecto no se exigen; el estudiante puede exigirlas. La digitación parcial no inventa dedos.
 - **Un solo validador.** El validador portable del kit se genera empaquetando los módulos reales (`songs.js`, `score.js` y sus dependencias); la especificación toma sus listas del código. `test/ai-kit.test.mjs` comprueba que el validador portable y el interno dan el mismo resultado en ejemplos válidos e inválidos, que los ejemplos de la documentación fallan por el motivo que dicen y que no quedan marcadores sin rellenar.
 - **Escrituras reversibles en la biblioteca.** Importar nunca sobrescribe en silencio: una actualización conserva nombre e identificador (y por tanto el progreso) y guarda la versión anterior; cada operación queda en un diario y puede deshacerse mientras el archivo no se haya modificado después. Un archivo nuevo cuyo `id` colisiona pierde el `id` en lugar de heredar el progreso ajeno.
+
+## Formato 3: opcionalidad, ligaduras y cierres libres
+
+- **La opcionalidad describe ataques, no duración.** En una cadena, solo se toca el primer cabezal no ligado. Si ese ataque es opcional se puede omitir toda la cadena; si es obligatorio, la obligación no cambia porque una continuación esté entre paréntesis. Las continuaciones nunca son ataques nuevos. Los reataques se orientan sin penalizar en «A mi ritmo» y se cuentan como ataques añadidos en «Con ritmo». La tecla mantenida, la liberación y CC64 se muestran separadamente; no puntúan duraciones, porque la liberación MIDI no es una medida acústica calibrada.
+- **Paréntesis con semántica explícita.** `(E4)` sigue significando nota opcional; `((E4))` (formato 3) dibuja una sola pareja de paréntesis editoriales/cortesía y la nota sigue siendo obligatoria. Así, la transcripción conserva lo que se ve sin convertir una indicación editorial en una libertad de ejecución.
+- **El cierre libre v3 se ancla al último ataque del compás final.** Puede seguir a otras figuras y dejar silencios escritos; ya no hay que dividir el compás. El acorde se infiere de las alturas que suenan en ese punto, incluidos tonos opcionales y notas mantenidas, y admite conjuntos de dos o más clases de altura. La inversión y duplicación son libres; se exigen las clases obligatorias de los ataques nuevos. Los formatos 1–2 conservan la regla histórica de tríada mayor/menor de compás completo.
+- **Kit y retrocompatibilidad.** Formato 3 extiende los formatos 1 y 2; no se reinterpreta ningún JSON existente. El validador portable se vuelve a generar desde los mismos módulos de la aplicación y sus ejemplos prueban paréntesis editoriales, cadenas mixtas, duración de una sola emisión, repetición, transposición y cierres extendidos.
 
 ## Transporte musical y modelos largos
 

@@ -41,6 +41,10 @@ DIRECTION = {'title': 'Dirección sin metrónomo', 'level': 1, 'bpm': 240, 'rh':
 ENDING = {'title': 'Cierre flexible de prueba', 'level': 1, 'bpm': 120, 'rh': 'C5w^', 'lh': '[C3 E3 G3]w^', 'freeEnding': True}
 GUIDE = {'title': 'Ayuda de notas de prueba', 'level': 1, 'bpm': 120,
          'rh': 'C#4h~ C#4h', 'lh': '[F2 Ab2 C3]h!down G2q [G2 C#4]q'}
+FORMAT3 = {'title': 'Ligaduras opcionales y cierre libre', 'level': 1, 'format': 3, 'key': 'C', 'time': [4, 4], 'bpm': 72,
+           'rh': '(C4)q~ C4q~ ((C4))q~ C4q | C5q D5q [C5 E5 G5 B5 D6]q rq',
+           'lh': 'C3w | C3q C3q [C3 E3 G3]q rq', 'chords': 'C | Cmaj9',
+           'pedal': [{'start': {'bar': 1, 'beat': 1}, 'end': {'bar': 1, 'beat': 4}}], 'freeEnding': True}
 
 
 def song_ids(page):
@@ -291,12 +295,20 @@ def run(url, headed=False):
         home(page)
 
         # A free ending is different from ordinary study chords: notes can be released during a roll.
-        choose_song(page, next(o['id'] for o in ids if 'cierre' in o['text'].lower()))
+        choose_song(page, next(o['id'] for o in ids if 'Cierre flexible de prueba' in o['text']))
         set_select(page, '#card-songs [data-practice-setting="songMode"]', 'study')
         start(page)
         assert page.locator('#p-score .free-ending').count() == 2
         for midi in (55, 64, 72):
             press(page, [midi])
+        ending_state = page.evaluate('''() => {
+          const t = oido.trainer, f = t.take?.follower;
+          return {mode:t.take?.mode, phase:t.phase, takeDone:t.take?.done, i:f?.i, done:f?.done,
+            got:[...(f?.got ?? [])], current:f?.current, compiledEnd:t.take?.compiled?.perf.at(-1),
+            errors:f?.errors?.slice(-1), readyAt:t.take?.readyAt, now:performance.now(),
+            midiStatus:oido.midi.status};
+        }''')
+        assert ending_state['done'], ending_state
         assert report(page)['title'].startswith('✓')
         home(page)
         for hand in ('right', 'left'):
@@ -470,6 +482,52 @@ def run(url, headed=False):
                 page.screenshot(path=OUT / f'songs-practice-{theme}-{width}.png')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'practice overflows at {width}'
                 home(page)
+
+        # Format 3: an optional-only tied onset can be played without becoming a required attack or losing its head refs.
+        format3_id = next(o['id'] for o in ids if 'Ligaduras opcionales y cierre libre' in o['text'])
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'study')
+        set_select(page, '#card-songs [data-practice-setting="songHand"]', 'both')
+        choose_song(page, format3_id)
+        assert '(( )) es editorial' in card.text_content()
+        start(page)
+        assert page.locator('#p-score .editorial-parenthetical').count() == 1
+        assert page.locator('#p-score .free-ending').count() == 2
+        source_ref = page.evaluate('() => oido.trainer.take.tieChains.find(c => c.midi === 60).segments[0].ref')
+        source_head = page.locator(f'#p-score [data-note-ref="{source_ref}"]')
+        page.evaluate('() => oido.midi.simulate("pedal", {cc:64,down:true})')
+        page.evaluate('(n) => oido.midi.simulate("noteon", {note:n,source:"screen"})', 60)
+        assert 'tie-sounding' in source_head.get_attribute('class')
+        assert page.evaluate('() => oido.trainer.take.follower.i') == 0, 'the optional tied onset does not complete the required bass attack'
+        page.evaluate('(n) => oido.midi.simulate("noteoff", {note:n,source:"screen"})', 60)
+        assert 'tie-pedal' in source_head.get_attribute('class'), 'CC64 prolongs sound but does not replace the held key'
+        page.evaluate('() => oido.midi.simulate("pedal", {cc:64,down:false})')
+        assert 'tie-released' in source_head.get_attribute('class')
+        tie_errors = page.evaluate('() => oido.trainer.take.follower.errors[oido.trainer.take.follower.i]')
+        press(page, [60])
+        assert 'tie-reattack' in source_head.get_attribute('class'), 'a played optional chain still must not be reattacked'
+        assert page.evaluate('() => oido.trainer.take.follower.errors[oido.trainer.take.follower.i]') == tie_errors
+        press(page, [48])
+        assert page.evaluate('() => oido.trainer.take.follower.i') == 1, 'the optional chain can be omitted without delaying the next attack'
+        home(page)
+
+        # With a score clock, the optional source is accepted once and a second onset inside the tie is guidance.
+        set_select(page, '#card-songs [data-practice-setting="songMode"]', 'tempo')
+        page.check('#card-songs [data-practice-setting="songClick"]')
+        start(page)
+        page.wait_for_function('() => oido.trainer.take.timing.followClock')
+        page.evaluate('''() => {
+          const t=oido.trainer, midi=t.take.tieChains.find(c=>c.midi===60).midi;
+          const delay=Math.max(0,t.take.entryTime-performance.now())+20;
+          setTimeout(() => {
+            oido.midi.simulate("noteon",{note:midi,source:"screen"});
+            setTimeout(() => oido.midi.simulate("noteoff",{note:midi,source:"screen"}),50);
+            setTimeout(() => oido.midi.simulate("noteon",{note:midi,source:"screen"}),170);
+            setTimeout(() => oido.midi.simulate("noteoff",{note:midi,source:"screen"}),220);
+          },delay);
+        }''')
+        page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-reattack`)', arg=source_ref)
+        assert page.evaluate('() => oido.trainer.take.tieReattacks.length') == 1
+        home(page)
         browser.close()
     unexpected = [e for e in errors if 'favicon' not in e]
     assert not unexpected, unexpected
@@ -489,6 +547,7 @@ if __name__ == '__main__':
         (Path(data) / 'songs' / 'direction.json').write_text(json.dumps(DIRECTION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'cierre.json').write_text(json.dumps(ENDING, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'ayuda.json').write_text(json.dumps(GUIDE, ensure_ascii=False), encoding='utf-8')
+        (Path(data) / 'songs' / 'format3.json').write_text(json.dumps(FORMAT3, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'expresion.json').write_text(json.dumps(EXPRESSION, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'toma-sin-guia.json').write_text(json.dumps(SLOW, ensure_ascii=False), encoding='utf-8')
         (Path(data) / 'songs' / 'rota.json').write_text('{"title": "rota"', encoding='utf-8')

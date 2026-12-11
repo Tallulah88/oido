@@ -18,7 +18,7 @@ test('format-2 syntax is refused in a format-1 file with a message that says so,
     [{ rh: 'C4w', swing: {} }, /«swing» requiere/], [{ rh: 'C4w', markers: [{ bar: 1, kind: 'fine' }] }, /«markers» requiere/]]) {
     assert.throws(() => song({ lh: 'C3w', ...extra }), field);
   }
-  assert.throws(() => song({ format: 3, rh: 'C4w' }), /«format» debe ser 1 o 2/);
+  assert.throws(() => song({ format: 4, rh: 'C4w' }), /«format» debe ser un entero de 1 a 3/);
 });
 
 test('format-1 songs keep their meaning: repeats are practised as written unless the student expands them', () => {

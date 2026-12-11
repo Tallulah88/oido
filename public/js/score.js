@@ -41,9 +41,10 @@ export function parsePitch(text) {
 // note without written fingering: /1x5) · ^ fermata · !, !up, !down arpeggio · @g/@m/@p ornament · %articulation ·
 // :lh/:rh hand that plays it (format 2) · :up/:down staff it is drawn on (format 2).
 // Inside a chord a single note may carry its own tie, parentheses (optional note) and hand: [C4~ (E4) G4:lh]q.
+// In format 3, ((E4)) prints parentheses around a required/editorial note; (E4) remains optional.
 const PITCH_TEXT = '[A-G](?:#|b|x)?-?\\d';
-const TOKEN = new RegExp(`^(?:\\[([^\\]]+)\\]|(\\(?${PITCH_TEXT}\\)?)|(r))([mldwhqestuvabc])([23]?)(\\.?)(~?)(?:\\/([1-5x]+))?(\\^?)(!(?:up|down)?)?(?:@([gmp])(${PITCH_TEXT}))?(?:%(staccato|tenuto|accent|space))?(?::(lh|rh))?(?::(up|down))?$`);
-const CHORD_PART = new RegExp(`^(\\()?(${PITCH_TEXT})(\\))?(~)?(?::(lh|rh))?$`);
+const TOKEN = new RegExp(`^(?:\\[([^\\]]+)\\]|(\\(\\(${PITCH_TEXT}\\)\\)|\\(${PITCH_TEXT}\\)|${PITCH_TEXT})|(r))([mldwhqestuvabc])([23]?)(\\.?)(~?)(?:\\/([1-5x]+))?(\\^?)(!(?:up|down)?)?(?:@([gmp])(${PITCH_TEXT}))?(?:%(staccato|tenuto|accent|space))?(?::(lh|rh))?(?::(up|down))?$`);
+const CHORD_PART = new RegExp(`^(?:\\(\\((${PITCH_TEXT})\\)\\)|\\((${PITCH_TEXT})\\)|(${PITCH_TEXT}))(~)?(?::(lh|rh))?$`);
 const HAND_OF = { lh: 'left', rh: 'right' };
 const ARTICULATION = { staccato: [0xe4a2, 'Staccato'], tenuto: [0xe4a4, 'Tenuto'], accent: [0xe4a0, 'Acento'] };
 export const DYNAMICS = { ppp: .38, pp: .49, p: .62, mp: .8, mf: 1, f: 1.17, ff: 1.31, fff: 1.39 };
@@ -59,13 +60,13 @@ export function dynamicAt(c, hand, beat) {
 }
 const ORNAMENTS = { m: [0xe56d, 'Mordente inferior'], p: [0xe56c, 'Mordente superior'], g: [0xe562, 'Apoyatura'] };
 /**
- * One written event. `needs` lists the format-2 features it uses, so compilePiece can refuse them in a format-1 song
- * instead of silently changing what an older file means.
+ * One written event. `needs`/`needs3` list the format-specific features it uses, so compilePiece refuses them in older
+ * files instead of silently changing what an existing format means.
  */
 export function parseToken(token) {
   const m = TOKEN.exec(token);
   if (!m) throw new Error(`Símbolo no válido: ${token}`);
-  const needs = [];
+  const needs = [], needs3 = [];
   const base = DUR[m[4]], tuplet = Number(m[5]), dotted = !!m[6];
   if (tuplet === 2 && dotted) throw new Error('Todavía no se admiten dosillos con puntillo');
   const dur = base * (tuplet === 2 ? 3 / 2 : tuplet === 3 ? 2 / 3 : 1) * (dotted ? 1.5 : 1), fermata = !!m[9];
@@ -89,10 +90,14 @@ export function parseToken(token) {
   if (m[13] === 'space') throw new Error('Un espacio gráfico no contiene notas');
   const parts = (m[1] ? m[1].trim().split(/\s+/) : [m[2]]).map((p) => {
     const part = CHORD_PART.exec(p);
-    if (!part || !!part[1] !== !!part[3] || (!m[1] && (part[4] || part[5]))) throw new Error(`Símbolo no válido: ${token}`);
-    if (part[1]) needs.push('nota opcional ( )');
+    if (!part || (!m[1] && (part[4] || part[5]))) throw new Error(`Símbolo no válido: ${token}`);
+    const optional = part[2] !== undefined, parenthetical = part[1] !== undefined;
+    if (optional) needs.push('nota opcional ( )');
+    if (parenthetical) needs3.push('Paréntesis editoriales (( ))');
     if (part[5]) needs.push('mano :lh/:rh');
-    return { ...parsePitch(part[2]), own: !!part[4], ...(part[1] ? { optional: true } : {}), ...(part[5] ? { hand: HAND_OF[part[5]] } : {}) };
+    return { ...parsePitch(part[1] ?? part[2] ?? part[3]), own: !!part[4],
+      ...(optional ? { optional: true } : {}), ...(parenthetical ? { parenthetical: true } : {}),
+      ...(part[5] ? { hand: HAND_OF[part[5]] } : {}) };
   });
   const notes = parts.sort((a, b) => a.d - b.d);
   if (arpeggio && notes.length < 2) throw new Error('Un arpegio necesita al menos dos notas');
@@ -105,6 +110,7 @@ export function parseToken(token) {
   if (ornament && ornament.note.midi === notes[0].midi) throw new Error('El adorno y la nota principal necesitan alturas distintas');
   return { rest: false, dur, ...shape, fermata, ...(arpeggio ? { arpeggio: arpeggio.slice(1) || 'plain' } : {}), ...(ornament ? { ornament } : {}),
     ...(m[13] ? { articulation: m[13] } : {}), ...(hand ? { hand } : {}), ...(drawOn ? { drawOn } : {}), ...(needs.length ? { needs: [...new Set(needs)] } : {}),
+    ...(needs3.length ? { needs3: [...new Set(needs3)] } : {}),
     notes: notes.map(({ own, ...n }, i) => ({ ...n, tieOut: !!m[7] || own, tieIn: false,
       ...(m[8] && m[8][i] !== 'x' ? { finger: Number(m[8][i]) } : {}) })) };
 }
@@ -206,7 +212,7 @@ const EPS = 1e-6;
  */
 export function compilePiece(piece) {
   const format = piece.format ?? 1;
-  if (![1, 2].includes(format)) throw new Error('«format» debe ser 1 o 2');
+  if (![1, 2, 3].includes(format)) throw new Error('«format» debe ser 1, 2 o 3');
   const fifths = KEYS[piece.key];
   if (!Object.hasOwn(KEYS, piece.key)) throw new Error(`Tonalidad no admitida: ${piece.key}`);
   const [num, den] = piece.time ?? [4, 4];
@@ -269,6 +275,7 @@ export function compilePiece(piece) {
         let e;
         try { e = parseToken(tok); } catch (err) { throw new Error(`${err.message} (compás ${bar + (pickup ? 0 : 1)})`); }
         if (e.needs && format < 2) throw new Error(`${e.needs[0]} requiere "format": 2 (${tok}, compás ${bar + (pickup ? 0 : 1)})`);
+        if (e.needs3 && format < 3) throw new Error(`${e.needs3[0]} requiere "format": 3 (${tok}, compás ${bar + (pickup ? 0 : 1)})`);
         if (e.ornament && clef === 'rhythm') throw new Error('Una línea de ritmo no admite adornos de altura');
         const laneHand = st.hand ?? (clef === 'bass' ? 'left' : 'right');
         for (const n of e.notes) n.hand ??= e.hand ?? laneHand;
@@ -294,7 +301,9 @@ export function compilePiece(piece) {
         const next = events[i + 1]?.notes.find((x) => x.midi === n.midi);
         if (!next) throw new Error(`Ligadura sin nota de destino en el compás ${e.bar + (pickup ? 0 : 1)}`);
         if (next.hand !== n.hand) throw new Error(`Ligadura entre notas de manos distintas en el compás ${e.bar + (pickup ? 0 : 1)}`);
-        if (!!next.optional !== !!n.optional) throw new Error(`Una nota opcional solo se liga a otra opcional (compás ${e.bar + (pickup ? 0 : 1)})`);
+        if (!!next.optional !== !!n.optional && format < 3) {
+          throw new Error(`Una ligadura entre notas opcionales y obligatorias requiere "format": 3 (compás ${e.bar + (pickup ? 0 : 1)})`);
+        }
         next.tieIn = true;
       }
     });
@@ -369,7 +378,8 @@ export function compilePiece(piece) {
     }
     swing = { unit, ratio, long, period: 2 * DUR[unit] };
   }
-  const perf = indexAttacks(staves, holds, piece.optionalNotes);
+  const optionalNotes = piece.optionalNotes === 'required' ? 'required' : 'free';
+  const perf = indexAttacks(staves, holds, optionalNotes);
   const chords = piece.chords ? parseChords(piece.chords, bars, barLens, barStarts, shift) : [];
   const total = bars ? barStarts[bars - 1] + barLens[bars - 1] : 0;
   const tempo = piece.bpm === undefined ? undefined : tempoTrack(piece.bpm, (piece.tempoChanges ?? []).map((m) => {
@@ -426,7 +436,7 @@ export function compilePiece(piece) {
   }));
   const ramps = format >= 2 && tempo ? agogicRamps(piece, { bars, barStarts, barLens, shift, pickup, total, tempo, label }) : [];
   if (tempo && ramps.length) tempo.ramps = ramps;
-  return { ...piece, format, pickup, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
+  return { ...piece, format, pickup, optionalNotes, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
     barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics, wedges, wedgePlayback,
     repeats, markers, jumps, pedal, ...(swing ? { swing } : {}) };
 }
@@ -759,7 +769,8 @@ export function tieChains(compiled) {
         seen.add(currentNote);
         const index = currentEvent.notes.indexOf(currentNote), owner = compiled.staves.indexOf(currentStaff);
         segments.push({ ref: `${owner}:${currentEvent.index}:${index}`, beat: currentEvent.beat, dur: currentEvent.dur,
-          bar: currentEvent.bar, inBar: currentEvent.inBar, midi: currentNote.midi });
+          bar: currentEvent.bar, inBar: currentEvent.inBar, midi: currentNote.midi,
+          optional: !!currentNote.optional, parenthetical: !!currentNote.parenthetical });
         if (!currentNote.tieOut) break;
         if (currentNote.crossTieTo !== undefined) {
           const target = targets.get(currentNote.crossTieTo);
@@ -786,13 +797,13 @@ export function tieChains(compiled) {
  */
 export function indexAttacks(staves, holds, optionalNotes = 'free') {
   const byBeat = new Map(), skipped = [];
-  for (const st of staves) for (const e of st.events) {
+  for (const [staffIndex, st] of staves.entries()) for (const e of st.events) {
     delete e.perf;
     const attacks = e.notes.filter((n) => !n.tieIn);
     if (!attacks.length) continue;
     const key = Math.round(e.beat * 1000);
     const required = optionalNotes === 'required' ? attacks : attacks.filter((n) => !n.optional);
-    if (!required.length) { skipped.push({ beat: e.beat, notes: attacks.map((n) => n.midi) }); continue; }
+    if (!required.length) { skipped.push({ beat: e.beat, notes: attacks.map((n) => n.midi), ref: [staffIndex, e.index] }); continue; }
     const p = byBeat.get(key) ?? { beat: e.beat, bar: e.bar, inBar: e.inBar, notes: [], refs: [], dur: Infinity, hands: [] };
     for (const n of attacks) {
       const list = required.includes(n) ? p.notes : (p.optional ??= []);
@@ -811,7 +822,13 @@ export function indexAttacks(staves, holds, optionalNotes = 'free') {
   }
   for (const s of skipped) {
     const next = perf.find((p) => p.beat > s.beat - 1e-9) ?? perf.at(-1);
-    if (next) next.optionalBefore = [...new Set([...(next.optionalBefore ?? []), ...s.notes])].sort((a, b) => a - b);
+    if (next) {
+      next.optionalBefore = [...new Set([...(next.optionalBefore ?? []), ...s.notes])].sort((a, b) => a - b);
+      next.optionalBeforeRefs ??= [];
+      if (!next.optionalBeforeRefs.some(([staff, event]) => staff === s.ref[0] && event === s.ref[1])) {
+        next.optionalBeforeRefs.push(s.ref);
+      }
+    }
   }
   for (const p of perf) for (const [s, e] of p.refs) staves[s].events[e].perf = p.i;
   // The attack after a fermata may come at any time later: the scorer must not call that wait a stop.
@@ -819,12 +836,31 @@ export function indexAttacks(staves, holds, optionalNotes = 'free') {
   return perf;
 }
 
-export function markFreeEnding(compiled, pitchClasses) {
-  const ending = compiled.perf.at(-1);
-  if (!ending || ending.bar !== compiled.bars - 1 || ending.inBar !== 0) return;
-  const needed = ending.hands.length > 1 ? pitchClasses.length : 1;
-  ending.freeEnding = { pitchClasses, needed };
-  for (const [s, e] of ending.refs) compiled.staves[s].events[e].freeEnding = true;
+export function markFreeEnding(compiled, pitchClasses, position = null) {
+  const last = compiled.perf.at(-1);
+  const bar = position?.bar ?? last?.bar, inBar = position?.inBar ?? last?.inBar;
+  const ending = compiled.perf.find((e) => e.bar === bar && Math.abs(e.inBar - inBar) < EPS);
+  if (!ending || ending.bar !== compiled.bars - 1) return null;
+  const requiredPitchClasses = new Set(position?.requiredPitchClasses ?? []);
+  if (!requiredPitchClasses.size) {
+    for (const st of compiled.staves) for (const e of st.events) {
+      if (Math.abs(e.beat - ending.beat) >= EPS) continue;
+      for (const n of e.notes) if (!n.tieIn && (!n.optional || compiled.optionalNotes === 'required')) {
+        requiredPitchClasses.add(n.midi % 12);
+      }
+    }
+  }
+  if (!requiredPitchClasses.size) return null;
+  ending.freeEnding = {
+    pitchClasses: [...new Set(pitchClasses)].sort((a, b) => a - b),
+    requiredPitchClasses: [...requiredPitchClasses].sort((a, b) => a - b),
+    needed: ending.hands.length > 1 ? requiredPitchClasses.size : 1,
+    bar: ending.bar, inBar: ending.inBar, beat: ending.beat, dur: ending.dur,
+  };
+  for (const st of compiled.staves) for (const e of st.events) {
+    if (Math.abs(e.beat - ending.beat) < EPS && e.notes.length) e.freeEnding = true;
+  }
+  return ending.freeEnding;
 }
 
 /** Fermata spans in beats, merged across staves (a fermata over both hands is one pause). */
@@ -1430,7 +1466,11 @@ export function pieceSVG(compiled, { width = 920, maxBars = 4, labels = false, s
         out += base >= 16
           ? `<rect x="${nx}" y="${ny - 5}" width="${width}" height="10" fill="none" stroke="currentColor" stroke-width="2"/>${line(nx + width, ny - 5, nx + width, ny + 40, 2)}`
           : glyph(head, nx, ny);
-        if (n.optional) out += `<g class="optional-note"><title>Nota opcional (entre paréntesis)</title>${glyph(0xe0f5, nx - 8, ny)}${glyph(0xe0f6, nx + width + 1, ny)}</g>`;
+        if (n.optional || n.parenthetical) {
+          const type = n.optional ? 'optional-note' : 'editorial-parenthetical';
+          const title = n.optional ? 'Nota opcional (entre paréntesis)' : 'Paréntesis editorial: la nota sigue siendo obligatoria';
+          out += `<g class="${type}"><title>${title}</title>${glyph(0xe0f5, nx - 8, ny)}${glyph(0xe0f6, nx + width + 1, ny)}</g>`;
+        }
         out += hit(nx - 3, ny - 8, width + 6, 16);
         if (tied) out += '</g>';
       });

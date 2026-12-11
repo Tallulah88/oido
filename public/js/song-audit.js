@@ -3,14 +3,14 @@
 // same thing. A song that passes validateSong is technically compatible; the audit helps judge musical fidelity, which
 // no validator can guarantee.
 import { validateSong, songPiece, SONG_FORMAT, SONG_LEVELS } from './songs.js';
-import { compilePiece, keyAlter, keyName, barTime, barNo, hasForm, performanceOrder } from './score.js';
+import { compilePiece, keyAlter, keyName, barTime, barNo, hasForm, performanceOrder, markFreeEnding } from './score.js';
 
 /** Every top-level field Oído reads. Anything else is reported (and ignored), never silently trusted. */
 export const SONG_FIELDS = ['id', 'format', 'title', 'composer', 'arranger', 'source', 'notes', 'level', 'key', 'time', 'bpm', 'pickup',
   'openingTempoText', 'rh', 'lh', 'rh2', 'lh2', 'rhClef', 'lhClef', 'chords', 'practiceGrouping', 'changes', 'tempoChanges', 'partialBars',
   'repeats', 'markers', 'jumps', 'dynamics', 'crossStaffTies', 'slurs', 'wedges', 'pedal', 'jointArpeggios', 'swing', 'freeEnding',
   'tempoDirections', 'expression', 'sections'];
-/** Fields that only format 2 accepts (tokens have their own list in score.js: (x), x fingering, :lh/:rh, :up/:down). */
+/** Fields that only format 2 and later accept (tokens have their own list in score.js). */
 export const FORMAT2_FIELDS = ['markers', 'jumps', 'pedal', 'jointArpeggios', 'swing'];
 
 const HAND = { right: 'MD', left: 'MI' };
@@ -95,6 +95,13 @@ export function auditSong(raw, { listing = false } = {}) {
     return { ok: false, error: { message: e.message, ...errorLocation(e.message) }, warnings: unknownFields(raw), features: [], summary: null };
   }
   const c = compilePiece(songPiece(song));
+  if (song.freeEnding && c.perf.length) {
+    const end = c.perf.at(-1);
+    const classes = (song.format ?? 1) >= 3
+      ? freeEndingPitchClasses(c, end.beat)
+      : [...new Set(end.notes.map((midi) => midi % 12))];
+    markFreeEnding(c, classes, end);
+  }
   const warnings = [...unknownFields(raw)];
   const warn = (message, bar, level = 'warning') => warnings.push({ level, message, ...(bar !== undefined ? { bar } : {}) });
   const label = (bar) => barNo(c, bar);
@@ -102,6 +109,7 @@ export function auditSong(raw, { listing = false } = {}) {
   if (raw.key === undefined) warn('Sin «key»: se supone Do mayor. Comprueba la armadura.', undefined, 'info');
   if (!song.composer && !song.arranger) warn('Sin compositor ni arreglista: cuesta distinguir versiones y arreglos de la misma obra.', undefined, 'info');
   if (raw.format === 2 && !usesFormat2(raw, c)) warn('Declara "format": 2 pero no usa nada propio de ese formato (no es un problema).', undefined, 'info');
+  if (raw.format === 3 && !usesFormat3(raw, c)) warn('Declara "format": 3 pero no usa nada propio de ese formato (no es un problema).', undefined, 'info');
 
   // Notes outside the 88 keys and leaps that usually mean a wrong octave.
   const leaps = [];
@@ -178,6 +186,32 @@ function usesFormat2(raw, c) {
     || /\/[1-5]*x/.test(`${raw.rh ?? ''} ${raw.lh ?? ''} ${raw.rh2 ?? ''} ${raw.lh2 ?? ''}`);
 }
 
+function mixedOptionalTies(c) {
+  return c.staves.some((st) => st.events.some((e, i) => e.notes.some((n) => n.tieOut
+    && st.events[i + 1]?.notes.some((next) => next.midi === n.midi && !!next.optional !== !!n.optional))));
+}
+
+function freeEndingPitchClasses(c, beat) {
+  const classes = new Set();
+  for (const st of c.staves) for (const e of st.events) {
+    const starts = Math.abs(e.beat - beat) < 1e-9;
+    const sustains = e.beat < beat - 1e-9 && e.beat + e.dur > beat + 1e-9;
+    if (starts || sustains) for (const n of e.notes) classes.add(n.midi % 12);
+  }
+  return [...classes];
+}
+
+function usesFormat3(raw, c) {
+  if (c.staves.some((st) => st.events.some((e) => e.notes.some((n) => n.parenthetical))) || mixedOptionalTies(c)) return true;
+  const ending = raw.freeEnding && c.perf.at(-1);
+  if (!ending) return false;
+  const classes = freeEndingPitchClasses(c, ending.beat);
+  const legacyChord = classes.length === 3 && classes.some((root) =>
+    classes.includes((root + 7) % 12) && (classes.includes((root + 4) % 12) || classes.includes((root + 3) % 12)));
+  return !legacyChord || ending.inBar !== 0 || ending.dur !== c.barLens.at(-1)
+    || c.perf.filter((event) => event.bar === c.bars - 1).length !== 1;
+}
+
 /** Musical features found in the file, in words a student understands. */
 function features(raw, c, fingered, attacks) {
   const events = c.staves.flatMap((st) => st.events.map((e) => ({ e, st })));
@@ -208,12 +242,18 @@ function features(raw, c, fingered, attacks) {
   add(c.swing, 'Swing');
   add(c.pedal?.length, 'Pedal');
   add(any((e) => e.notes.some((n) => n.optional)), 'Notas opcionales (entre paréntesis)');
+  add(any((e) => e.notes.some((n) => n.parenthetical)), 'Paréntesis editoriales en notas obligatorias');
+  add(mixedOptionalTies(c), 'Ligaduras entre notas opcionales y obligatorias');
   add(any((e, st) => e.notes.some((n) => n.hand && n.hand !== st.hand)), 'Notas tocadas por la otra mano');
   add(any((e) => e.drawStaff !== undefined), 'Notas escritas en el otro pentagrama');
   add(any((e) => e.ott), 'Líneas de 8va');
   add(events.some(({ e, st }) => e.drawStaff === undefined && e.clef && e.clef !== st.clef), 'Cambios de clave');
   add(c.chords?.length, 'Cifrado americano');
+  const ending = raw.freeEnding && c.perf.at(-1);
+  const endingClasses = ending ? freeEndingPitchClasses(c, ending.beat) : [];
   add(raw.freeEnding, 'Final libre');
+  add(ending && ending.inBar !== 0, 'Final libre dentro del compás');
+  add(ending && endingClasses.length > 3, 'Acorde de cierre extendido');
   if (fingered) out.push(`Digitación en ${Math.round(100 * fingered / Math.max(1, attacks))} % de los ataques`);
   return out;
 }
