@@ -1,4 +1,5 @@
-﻿# Lanzador de Oído: arranca el servidor (y Pianoteq en segundo plano) si no está ya activo y abre la app en Edge.
+﻿# Inicia el servidor si hace falta y abre Oído en Edge. La aplicación elige el motor de audio.
+param([switch]$Comprobar)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $url = 'http://localhost:8765'
@@ -8,6 +9,14 @@ $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $node) { $node = Join-Path $env:ProgramFiles 'nodejs\node.exe' }
 
 . (Join-Path $root 'tools\launcher.ps1')
+$edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
+  Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if ($Comprobar) {
+  if (-not $edge) { throw 'No se encontró Microsoft Edge.' }
+  & (Join-Path $root 'tools\check-start.ps1') -Node $node -Root $root
+  return
+}
+
 $probe = & $node (Join-Path $root 'tools\instance-id.mjs')
 if ($LASTEXITCODE -ne 0 -or -not $probe) { throw 'No se pudo identificar la instalación de Oído.' }
 $expected = $probe | ConvertFrom-Json
@@ -26,14 +35,7 @@ if (-not (Test-OidoServer)) {
   if (-not (Test-OidoServer)) { throw 'El servidor de Oído no pudo arrancar. Consulta data\server.log y data\server.log.err.' }
 }
 
-# Dedicated Edge profile (keeps the user's own profile untouched) with this app's permissions pre-granted, so there are no prompts
-$prefs = Join-Path $profileDir 'Default\Preferences'
-$profileOpen = Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" -ErrorAction SilentlyContinue |
-  Where-Object { $_.CommandLine -like "*$profileDir*" } | Select-Object -First 1
-if (-not $profileOpen) { & $node (Join-Path $root 'tools\grant-permissions.mjs') $prefs | Out-Null }
-
-$edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
-  Where-Object { Test-Path $_ } | Select-Object -First 1
+# Edge manages its own profile and permissions. Never rewrite a user's choices.
 if ($edge) {
   Start-Process $edge -ArgumentList "--app=$url", "--user-data-dir=`"$profileDir`"", '--autoplay-policy=no-user-gesture-required',
     '--window-size=1280,860', '--no-first-run', '--no-default-browser-check'

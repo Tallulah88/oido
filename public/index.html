@@ -36,6 +36,12 @@
         <p class="muted" id="today-line"></p>
         <div class="hero-actions" id="hero-actions"></div>
       </div>
+      <div id="midi-permission" class="notice hidden">
+        <b>No se ha podido acceder al piano por MIDI.</b>
+        Para usarlo, permite MIDI en los permisos de este sitio y vuelve a intentarlo. También puedes tocar en pantalla.
+        <button type="button" id="retry-midi">Reintentar MIDI</button>
+        <span id="retry-midi-status" role="status"></span>
+      </div>
       <div id="practice-plan" class="practice-plan"></div>
       <p id="home-plan-note" class="status-notice hidden" role="status"></p>
       <h2 class="choose-activity">Elegir otra actividad</h2>

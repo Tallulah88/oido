@@ -97,7 +97,7 @@ test('same origin, unrelated data, legacy draft, interruption and restart never 
   assert.equal(cache.get('oido-progress'),legacy);
 });
 
-test('Windows launcher compares before opening Edge or touching preferences',
+test('Windows launcher verifies the server before opening Edge and leaves site permissions to the browser',
   {skip:process.platform!=='win32'}, () => {
     const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
     const script = [
@@ -112,9 +112,26 @@ test('Windows launcher compares before opening Edge or touching preferences',
       "  if ($result -ne ($field -eq 'ok')) {throw $field}",
       "}",
       "$source=Get-Content -Raw -Encoding UTF8 .\\start.ps1",
-      "if ($source.IndexOf('if (-not (Test-OidoServer))') -lt 0 -or $source.IndexOf('grant-permissions') -lt $source.IndexOf('if (-not (Test-OidoServer))')) {throw 'order'}",
+      "if ($source -match 'grant-permissions|Preferences|content_settings') {throw 'profile write'}",
+      "$checked=$source.LastIndexOf('if (-not (Test-OidoServer))')",
+      "if ($checked -lt 0 -or $source.IndexOf('Start-Process $edge') -lt $checked) {throw 'order'}",
       "'OK'",
     ].join('\n');
     const result=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{cwd:root,windowsHide:true,encoding:'utf8'});
     assert.match(result,/OK/);
+});
+
+test('the Windows shortcut accepts only a fixed isolated check and returns its result',
+  {skip:process.platform!=='win32'}, t => {
+    const dir=path.join(directory(t),'ruta con espacios');
+    fs.mkdirSync(dir);
+    fs.copyFileSync(fileURLToPath(new URL('../Oido.vbs',import.meta.url)),path.join(dir,'Oido.vbs'));
+    // No browser, profile or server, even if the script loses the switch.
+    fs.writeFileSync(path.join(dir,'start.ps1'),"param([switch]$Comprobar)\nif($Comprobar){exit 43}\nexit 0\n");
+    const run=(...args)=>execFileSync('cscript.exe',['//B','//nologo','Oido.vbs',...args],
+      {cwd:dir,windowsHide:true,timeout:10000});
+    assert.doesNotThrow(()=>run());
+    assert.throws(()=>run('/comprobar'),{status:43});
+    assert.throws(()=>run('/comprobar','other'),{status:2});
+    assert.throws(()=>run('/unknown'),{status:2});
 });

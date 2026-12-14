@@ -16,7 +16,14 @@ def run(url, folder):
                                      args=['--mute-audio', '--autoplay-policy=no-user-gesture-required'])
         ctx = browser.new_context()
         ctx.add_init_script("""Object.defineProperty(navigator,'requestMIDIAccess',{
-            configurable:true,value:async()=>{window.attemptedMidi=true;return {inputs:new Map(),outputs:new Map()}}})""")
+            configurable:true,value:async opts=>{
+                window.attemptedMidi=(window.attemptedMidi||0)+1;
+                if (opts.sysex !== false) throw new Error('unexpected sysex');
+                if (window.attemptedMidi<3) throw new DOMException('Denied','NotAllowedError');
+                await new Promise(resolve=>{window.allowPiano=resolve});
+                const port={id:'piano',name:'Piano de prueba',state:'connected'};
+                return {inputs:new Map([[port.id,port]]),outputs:new Map()};
+            }})""")
         page = ctx.new_page()
         writes = []
         errors = []
@@ -38,7 +45,26 @@ def run(url, folder):
         page.unroute('**/api/heartbeat')
         page.click('#startup-error button')
         page.wait_for_selector('#card-songs')
-        page.wait_for_function('() => !!window.attemptedMidi')
+        # A refused permission is not an implicit grant. Verify again before retry,
+        # ignore duplicate requests and let Edge approve it without a reload.
+        retry=page.locator('#retry-midi')
+        retry.wait_for()
+        assert page.evaluate('window.attemptedMidi') == 1
+        page.route('**/api/heartbeat',lambda route: route.fulfill(json={**beat,'stale':True}))
+        retry.click()
+        page.wait_for_function("() => document.querySelector('#retry-midi-status').textContent.includes('cambiado')")
+        assert page.evaluate('window.attemptedMidi') == 1
+        page.unroute('**/api/heartbeat')
+        retry.click()
+        page.wait_for_function("() => document.querySelector('#retry-midi-status').textContent.includes('bloqueado')")
+        assert retry.is_enabled() and page.evaluate('window.attemptedMidi') == 2
+        retry.click()
+        page.wait_for_function('() => !!window.allowPiano')
+        assert retry.is_disabled()
+        page.evaluate("document.querySelector('#retry-midi').click(); window.allowPiano()")
+        retry.wait_for(state='hidden')
+        assert 'Piano de prueba' in page.inner_text('#pill-midi')
+        assert page.evaluate('window.attemptedMidi') == 3
         prior = page.evaluate("""() => {
             const data=structuredClone(oido.store.data);
             data.exercises.reading.total=31;
@@ -99,7 +125,7 @@ if __name__ == '__main__':
         try:
             url=next(line.strip().split('Oído at ')[1] for line in server.stdout if 'Oído at ' in line)
             run(url,folder)
-            print('Instance handshake, legacy draft and coordinated restart OK')
+            print('Instance handshake, MIDI retry, legacy draft and coordinated restart OK')
         finally:
             server.terminate()
             server.wait(timeout=10)

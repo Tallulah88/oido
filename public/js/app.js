@@ -420,7 +420,8 @@ function updatePills() {
   pm.querySelector('span').textContent = m === 'connected' ? midi.deviceName || 'Piano conectado'
     : m === 'nodevice' ? 'Piano no detectado' : m === 'denied' ? 'MIDI bloqueado' : m === 'unsupported' ? 'Sin Web MIDI' : '…';
   const help = $('#midi-help');
-  if (m === 'connected') help.classList.add('hidden');
+  $('#midi-permission').classList.toggle('hidden', m !== 'denied');
+  if (m === 'connected' || m === 'denied') help.classList.add('hidden');
   else {
     help.classList.remove('hidden');
     help.innerHTML = m === 'nodevice' && midi.issue === 'missing'
@@ -429,7 +430,6 @@ function updatePills() {
       ? '<b>Hay varias entradas posibles.</b> Elige tu instrumento en Ajustes. Si sus nombres coinciden, desconecta las demás entradas.'
       : m === 'nodevice'
       ? '<b>No encuentro el piano.</b> Enciéndelo (muchos pianos digitales se apagan solos tras un rato sin uso) y comprueba el cable USB; se detecta automáticamente. Mientras tanto puedes responder con el ratón sobre el teclado de la pantalla o con el teclado del ordenador (filas <kbd>Z</kbd>…<kbd>M</kbd> y <kbd>Q</kbd>…<kbd>U</kbd>).'
-      : m === 'denied' ? '<b>El navegador no tiene permiso para usar MIDI.</b> Pulsa el icono del candado junto a la dirección y permite "Dispositivos MIDI"; después recarga.'
       : m === 'init' ? '<b>MIDI pendiente de autorización.</b> Si el navegador lo solicita, permite el piano. Mientras tanto puedes usar el teclado de la pantalla.'
       : '<b>Este navegador no soporta Web MIDI.</b> Usa Microsoft Edge o Google Chrome.';
   }
@@ -3996,6 +3996,19 @@ async function boot() {
   window.addEventListener('online', heartbeat);
   kb = new Keyboard($('#kb'), { low: 36, high: 96, onPress: (n) => midi.simulate('noteon', { note: n, vel: 90 }), onRelease: (n) => midi.simulate('noteoff', { note: n }) });
   midi.prefer(S().midiIn,S().midiChannel);
+  $('#retry-midi').onclick = async ({currentTarget:button}) => {
+    if (button.disabled || midi.status !== 'denied') return;
+    button.disabled = true;
+    const message = $('#retry-midi-status');
+    message.textContent = 'Comprobando el acceso…';
+    try {
+      await verifyInstance();
+      await midi.init();
+      message.textContent = midi.status === 'denied' ? 'El acceso a MIDI sigue bloqueado.' : '';
+    } catch (e) {
+      message.textContent = e.message;
+    } finally { button.disabled = false; }
+  };
   midi.init().then(updatePills);
   await sound.loadIrs();
   show('home');
