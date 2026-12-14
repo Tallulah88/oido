@@ -8,6 +8,7 @@ import { EXERCISES } from '../public/js/exercises.js';
 import { songVariant, songMaterial, currentSong } from '../public/js/songs.js';
 import { motiveProduction } from '../public/js/ear-production.js';
 import { taskFor } from '../public/js/workshop-catalog.js';
+import { localDay, prepareCheck, RETRIEVAL_GAP } from '../public/js/learning-evidence.js';
 
 const now=1_800_000_000_000, day=86400000;
 function attempt(data,id,days,extra={}) {
@@ -146,4 +147,70 @@ test('recommendation follows the actual task and does not inherit historical lev
   assert.equal(comparablePath(restored,'reading',{...s,readingClef:s.readingClef==='treble'?'bass':'treble'}).placement,null);
   assert.notEqual(placementBasis('rhythm',{...s,rhythmBpm:40}),placementBasis('rhythm',{...s,rhythmBpm:80}));
   assert.equal(practiceScope('apply',s),practiceScope('apply',{...s,range:'wide',wash:!s.wash,exactOctave:!s.exactOctave}));
+});
+
+test('after a clean arrival, wait for a later day and test the whole passage without priming the link',()=>{
+  const data=normalizeProgress({});
+  data.settings.songMode='tempo';
+  const m=songMaterial(currentSong(data.settings),data.settings);
+  const at=new Date(2026,1,6,14).getTime(), due=at+RETRIEVAL_GAP;
+  const trace={rule:1,id:'clean',kind:'practice',session:'old',at,day:localDay(at),help:0,
+    material:'a'.repeat(32),contract:'b'.repeat(32),family:'c'.repeat(32)};
+  const state=data.exercises.songs;
+  const scope=practiceScope('songs',data.settings,state.level);
+  recordAnswer(state,{now:at,scope,item:m.song.id,variant:songVariant(m),ok:true,score:{evidence:1,mode:'tempo'},trace});
+  const key=trace.material+':'+trace.contract;
+  const takes=[3,2,1,0].map((days,i)=>({id:'i'+i,session:'s'+i,at:at-days*day,day:localDay(at-days*day),
+    from:1,to:8,issues:days?[[3,'pitch']]:[]}));
+  data.passages=[{key,takes}];
+  const recent={family:trace.family,at,day:trace.day,session:'old',n:4};
+  data.ledger.exposures[trace.material]=recent;
+  data.ledger.families=[trace.family];
+  const atPlan=(time,goal='balanced',piano=true,change={})=>{
+    const song={...selectedRepertoire(data,time),...change};
+    return practicePlan(data,time,goal,12,{song,piano}).find(b=>b.id==='songs');
+  };
+  assert.equal(atPlan(at+60000),undefined);
+  assert.equal(atPlan(due-1),undefined);
+  const voluntary=atPlan(due-1,'repertoire');
+  assert.ok(voluntary && !voluntary.link && !voluntary.recall);
+  for(const goal of ['balanced','repertoire']){
+    const b=atPlan(due,goal);
+    assert.deepEqual(b.recall,{key,index:3});
+    assert.equal(b.seconds,selectedRepertoire(data).seconds);
+    assert.equal(b.link,undefined);
+    assert.doesNotMatch(b.title+' '+b.reason,/compás|notas|pulso|3 de 4|altura/i);
+    assert.equal(atPlan(due,goal,false)?.recall,undefined);
+    assert.equal(atPlan(due,goal,true,{seconds:4000}),undefined);
+  }
+  assert.equal(atPlan(due,'ear'),undefined);
+  const check=(time,session='later')=>prepareCheck({ledger:data.ledger,state,keys:trace,scope,item:m.song.id,session,id:'next',now:time});
+  assert.equal(check(due,'old').linkSpaced,false);
+  assert.equal(check(due).linkSpaced,true);
+  // Preview of a different cut of this arrangement is still a reminder.
+  data.ledger.exposures['d'.repeat(32)]={...recent,session:'preview',at:due-1,day:localDay(due-1)};
+  assert.equal(atPlan(due),undefined);
+  assert.equal(check(due).linkSpaced,false);
+  data.ledger.exposures['d'.repeat(32)].family='e'.repeat(32);
+  assert.equal(atPlan(due).recall.index,3);
+  assert.equal(check(due).linkSpaced,true);
+  assert.equal(check(due).kind,'delayed');
+  const wrongFamily='f'.repeat(32);
+  data.ledger.exposures[trace.material]={...recent,family:wrongFamily};
+  assert.equal(atPlan(due),undefined);
+  assert.equal(check(due).linkSpaced,false);
+  data.ledger.exposures[trace.material]=recent;
+  state.contexts[scope].items[m.song.id].lessonAt=due-1000;
+  assert.equal(atPlan(due),undefined);
+  state.contexts[scope].items[m.song.id].lessonAt=0;
+  data.settings.songTempo=80;
+  assert.equal(atPlan(due),undefined);
+  data.settings.songTempo=100;
+  const midnight=new Date(2026,1,8,0,10).getTime();
+  data.ledger.exposures[trace.material]={...recent,at:midnight,day:localDay(midnight)};
+  assert.equal(atPlan(midnight+RETRIEVAL_GAP),undefined);
+  assert.equal(check(midnight+RETRIEVAL_GAP).linkSpaced,false);
+  delete data.ledger.exposures[trace.material];
+  assert.equal(atPlan(due),undefined);
+  assert.equal(check(due).linkSpaced,false);
 });

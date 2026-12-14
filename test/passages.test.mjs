@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeProgress,normalizeProgressBackup } from '../public/js/model.js';
-import { normalizePassages,observePassage,passageExercise,passageTake,passageSuggestion } from '../public/js/passages.js';
+import { normalizePassages,observePassage,passageExercise,passageTake,passageSuggestion,linkOutcome } from '../public/js/passages.js';
 import { progressText } from '../public/js/progress-format.js';
 import { scorePerformance } from '../public/js/performance.js';
 import { songMaterial,validateSong } from '../public/js/songs.js';
@@ -44,7 +44,7 @@ test('one problem per arrival, multi-day evidence, whole contextual returns and 
   observePassage(d,q(trace(5,1)),take,result());
   observePassage(d,q(trace(6,1)),take,result());
   assert.equal(info(d).index,4); // immediate repetition alone cannot retire the recommendation
-  observePassage(d,q(trace(7,2,{gap:86400000})),take,result());
+  observePassage(d,q(trace(7,2,{kind:'delayed',gap:86400000})),take,result());
   assert.equal(info(d),null);
   assert.equal(d.passages[0].takes.length,7);
 });
@@ -115,4 +115,32 @@ test('a later report targets today’s arrival while the plan retains a past dif
   const both=observePassage(d,q(trace(5,2)),take,result([4,8]));
   assert.equal(both.index,4);
   assert.equal(both.recurring,true);
+});
+
+test('an unrepaired error takes priority over a recently clean link, even when it happened less often',()=>{
+  const d={};
+  for(let i=0;i<4;i++) observePassage(d,q(trace(i,i)),take,result(i===3?[9]:i===2?[4,9]:[4]));
+  assert.equal(info(d).index,9);
+  observePassage(d,q(trace(4,3)),take,result());
+  assert.equal(info(d).cleanAt,trace(4,3).at);
+});
+
+test('a later unassisted check reports only the target arrival and abstains for weak evidence',()=>{
+  const target=trace(6,2,{gap:86400000}), key=target.material+':'+target.contract;
+  const a={...q(target),linkSpaced:true,linkCheck:{key,index:4}};
+  const outcome=(events,patch={})=>{
+    const d={}, current={...a,...patch};
+    observePassage(d,current,take,events);
+    return linkOutcome(d,current);
+  };
+  assert.equal(outcome(result([10])),'clear'); // an unrelated mistake is not charged to the arrival
+  assert.equal(outcome(result([4])),'error');
+  assert.equal(outcome(result([3])),'unknown'); // unreliable after a pitch error
+  assert.equal(outcome(result([],3)),'unknown');
+  assert.equal(outcome(result(),{assisted:true}),'help');
+  assert.equal(outcome(result(),{trace:{...target,help:1}}),'help');
+  assert.equal(outcome(result(),{linkSpaced:false}),'unknown');
+  assert.equal(outcome(result(),{linkCheck:{key:'other',index:4}}),null);
+  const other={passages:[{key,takes:[{id:'yesterday',from:1,to:6,issues:[],delayed:true}]}]};
+  assert.equal(linkOutcome(other,a),'unknown');
 });

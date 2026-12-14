@@ -57,7 +57,7 @@ function uncertainArrivals(events, extras) {
   return unknown;
 }
 
-export function passageTake(result, trace) {
+export function passageTake(result, trace, spaced = trace.kind === 'delayed') {
   const events = result.events;
   const from = events.findIndex(e => Number.isFinite(e.attackTime)) + 1;
   const to = events.findLastIndex(e => Number.isFinite(e.attackTime));
@@ -87,14 +87,14 @@ export function passageTake(result, trace) {
       if (code === 'pitch' || code === 'miss' || code === '?' && !e.recovered) lost = 2;
     }
   }
-  return cleanTake({...trace,from,to,issues,delayed:trace.gap >= RETRIEVAL_GAP});
+  return cleanTake({...trace,from,to,issues,delayed:spaced && trace.gap >= RETRIEVAL_GAP});
 }
 
 /** One bounded record per independent, uninterrupted attempt. No MIDI, timestamps of notes or filenames. */
 export function observePassage(data, q, take, result) {
   if (!q.song || q.recorded || q.assisted || !q.trace || q.trace.help || !take.scored || take.mode !== 'tempo' ||
       take.timing?.advisory || take.interrupted || take.inputLost || q.material?.song?.unverified) return null;
-  const row = passageTake(result, q.trace);
+  const row = passageTake(result, q.trace, q.linkSpaced);
   if (!row) return null;
   const key = keyOf(q.trace);
   if (!keyPattern.test(key)) return null;
@@ -129,11 +129,14 @@ export function passageSuggestion(takes, current = null) {
       const sessions = new Set(incidents.map(t => t.session)).size;
       if (sessions<2 || new Set(incidents.map(t => t.day)).size<2) continue;
       const count = incidents.length, opportunities = seen.length;
+      // A clean return needs a later check without a rehearsal in front of it.
+      // Other still-failing arrivals take precedence over a future check.
       candidates.push({index, code, count, opportunities, sessions, recurring:true, at:incidents.at(-1).at,
+        ...(returns.length && {cleanAt:returns.at(-1).at}),
         rank:(count+1)/(opportunities+2)});
     }
   }
-  return candidates.sort((a,b) => b.rank-a.rank || b.sessions-a.sessions || b.at-a.at || a.index-b.index)[0] ?? null;
+  return candidates.sort((a,b) => Number(!!a.cleanAt)-Number(!!b.cleanAt) || b.rank-a.rank || b.sessions-a.sessions || b.at-a.at || a.index-b.index)[0] ?? null;
 }
 
 export function passageExercise(compiled, suggestion) {
@@ -146,4 +149,16 @@ export function passageExercise(compiled, suggestion) {
     : prior.bar !== arrival.bar ? 'Mira la primera nota del compás siguiente mientras preparas la última del anterior.'
     : 'Nombra la nota de llegada, imagina cómo sonará y toca el enlace con su apoyo anterior.';
   return {from,to,arrival,prior,rhythm,drill};
+}
+
+// Only disclose the location after the take. An absent, truncated or ambiguous
+// observation must never be treated as a successful return.
+export function linkOutcome(data, q) {
+  const target = q.linkCheck;
+  if (!target || target.key !== keyOf(q.trace)) return null;
+  if (q.assisted || q.trace.help) return 'help';
+  const row = data.passages?.find(c => c.key === target.key)?.takes.find(t => t.id === q.trace.id);
+  if (!row?.delayed || row.incomplete || row.from > target.index || row.to < target.index) return 'unknown';
+  const issue = row.issues.find(([i]) => i === target.index);
+  return !issue ? 'clear' : issue[1] === '?' ? 'unknown' : 'error';
 }

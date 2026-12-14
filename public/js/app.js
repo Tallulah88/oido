@@ -15,7 +15,7 @@ import { attachStudyGuide } from './study-guide.js';
 import { LineInput } from './line-input.js';
 import { assessmentSnapshot, assessAsync, observationLimit } from './assessment.js';
 import { bookmark, resolveContinuation } from './continuation.js';
-import { observePassage, passageExercise } from './passages.js';
+import { observePassage, passageExercise, linkOutcome } from './passages.js';
 import { songActions, freeSongBar } from './song-actions.js';
 import { attackLocation, PRACTICE_TEMPOS, lowerTempo, tempoText, pieceQuestionScript, hasListeningVariation, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, songTiming, tieProgressEvents, STUDY_PASS } from './piece-session.js';
 import { interpretationControls, interpretationPrompt } from './interpretation.js';
@@ -535,6 +535,7 @@ function noteSongPreview(material) {
     if (data!==store.data) return;
     expose(data.ledger,{...keys,session},material.song.id,'songs|preview',at,{lesson:true});
     store.save();
+    if ($('#home').classList.contains('active')) planPanel.draw();
   }).catch(()=>{
     notice('#home-plan-note','No se pudo registrar la consulta de la partitura.');
   });
@@ -1196,11 +1197,11 @@ const trainer = {
     const keys = await materialKeys(ex.id, { ...q, variant }, scope, withContext);
     if (q.song) await previewWork;
     if (tok !== this.token || !this.active || s !== this.session) return;
-    const trace = prepareCheck({ ledger:store.data.ledger, state:this.es, keys, item:q.item, scope, session:s.id,
+    const {linkSpaced,...trace} = prepareCheck({ ledger:store.data.ledger, state:this.es, keys, item:q.item, scope, session:s.id,
       id:crypto.randomUUID(), mode:q.apply ? 'prepared' : s.mode,
       lessonAt:itemHistory(this.es,q.item,scope)?.lessonAt, reviewDue:itemHistory(this.es,q.item,scope)?.reviewDue,
       canVary:!!q.piece && ['reading','rhythm'].includes(ex.id) && q.mode === 'tempo' });
-    this.q = { ...q, attempts:0, recorded:false, responseNotes:[], variant, trace,
+    this.q = { ...q, attempts:0, recorded:false, responseNotes:[], variant, trace, linkSpaced,
       kind:trace.kind, delayed:trace.kind === 'delayed', source:null };
     if (q.piece) { s.lastItems.push(q.item); if (s.lastItems.length > 5) s.lastItems.shift(); return this.beginPiece(tok); }
     $('#p-sequence').classList.toggle('hidden', !['sequence', 'rhythm'].includes(ex.inputMode));
@@ -1674,6 +1675,17 @@ const trainer = {
   beginPiece(tok) {
     const q = this.q, c = q.compiled, ex = this.ex;
     $('#p-sequence').classList.add('hidden');
+    const block=q.song && this.plan?.blocks[this.plan.index];
+    const target=block?.link ?? block?.recall;
+    if (target && (target.key !== q.trace.material+':'+q.trace.contract || !c.perf[target.index])) {
+      this.finish(); show('home');
+      notice('#home-plan-note','Ha cambiado el pasaje. Elige otra vez el fragmento.');
+      return;
+    }
+    if (block?.recall && !this.session.checkedLink) {
+      this.session.checkedLink=true;
+      if (q.linkSpaced) q.linkCheck=block.recall;
+    }
     this.present();
     q.mainSpec = { compiled: c, mode: q.mode, bpm: q.bpm, wildcard: !!q.wildcard, visualOnly: !!q.visualOnly, scored: true,
       purpose: q.apply ? 'both' : 'piece', hideScore: !!q.wildcard && !q.visualOnly,
@@ -1681,10 +1693,10 @@ const trainer = {
     const time = (c.time ?? [c.barBeats, 4]).join('/');
     q.context = q.song ? ex.contextText(q) : [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}${q.visualOnly && q.focus ? ' · ' + q.focus : ''}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
       q.apply ? '' : q.mode === 'study' ? 'tempo libre' : `${q.bpm} pulsos/min`, q.delayed ? 'comprobación diferida' : ''].filter(Boolean).join(' · ');
-    const link=this.plan?.blocks[this.plan.index]?.link;
+    const link=block?.link;
     if (q.song && link && !this.session.linkOpened) {
       this.session.linkOpened=true;
-      const exercise=link.key===q.trace.material+':'+q.trace.contract && passageExercise(c,link);
+      const exercise=passageExercise(c,link);
       if (!exercise) {
         this.finish(); show('home');
         notice('#home-plan-note','Ha cambiado el pasaje. Elige otra vez el fragmento.');
@@ -2152,6 +2164,17 @@ const trainer = {
       rep = { ok, ...fb };
       if (t.song && !limited && !this.session.placement) {
         const observation = observePassage(store.data,q,t,r);
+        if (q.linkCheck && t.scored && !q.recorded && !rep.advisory) {
+          const outcome = linkOutcome(store.data,q);
+          const arrival = t.compiled.perf[q.linkCheck.index];
+          const message = {
+            clear:'La entrada salió sin incidencias al volver otro día, sin ensayo previo.',
+            error:'La entrada volvió a costar. Prueba primero el apoyo anterior y después la llegada.',
+            help:'Has usado ayuda. Queda por comprobar esta entrada otro día.',
+            unknown:'Esta vez no hubo información suficiente para comprobar la entrada.',
+          }[outcome];
+          if (message) rep.featureDetails.push(`Enlace en ${attackLocation(t.compiled,arrival.bar,arrival.inBar)} · ${message}`);
+        }
         if (observation?.incomplete) {
           rep.featureDetails.push('Hay demasiadas incidencias para comparar los enlaces de esta toma.');
         } else if (observation) {

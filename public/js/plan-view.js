@@ -8,8 +8,8 @@ const time=s=>s<60?s+' s':Math.ceil(s/60)+' min';
 export function planView(root, getData, connected, play, escape) {
   let goal='balanced', minutes=12, swap=[];
   function prepare() {
-    const data=getData(), piano=connected(), song=selectedRepertoire(data);
-    return {piano,song,blocks:practicePlan(data,Date.now(),goal,minutes,{piano,song,swap}),total:minutes*60};
+    const data=getData(), piano=connected(), now=Date.now(), song=selectedRepertoire(data,now);
+    return {piano,song,blocks:practicePlan(data,now,goal,minutes,{piano,song,swap}),total:minutes*60};
   }
   function draw() {
     const {blocks,song,piano}=prepare();

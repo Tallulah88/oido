@@ -115,6 +115,79 @@ def check(page):
     assert page.evaluate('oido.store.data.sessions.at(-1).activeSec')>=350
     assert page.evaluate('oido.store.data.settings.song')==8363
     print('Assigned link, return and elapsed budget OK',flush=True)
+    check_return_without_rehearsal(page)
+
+
+def check_return_without_rehearsal(page):
+    # The correctly played whole passage above must not automatically prompt the same drill.
+    page.select_option('#plan-time','12')
+    page.select_option('#plan-goal','balanced')
+    assert 'Enlace ·' not in page.inner_text('.plan-overview')
+    assert 'Sin ensayo previo' not in page.inner_text('.plan-overview')
+
+    def next_day():
+        # Advance only this synthetic example. Respect local dates even around midnight or DST.
+        page.evaluate("""async () => {
+            const {localDay} = await import('./js/learning-evidence.js');
+            const d=oido.store.data, state=d.exercises.songs, last=state.trials.at(-1);
+            const c=d.passages.at(-1), exposure=d.ledger.exposures[last.trace.material];
+            const at=Date.now()-2*86400000;
+            for (const [i,r] of c.takes.entries()) {
+                r.at=at-(c.takes.length-1-i)*86400000;
+                r.day=localDay(r.at);
+            }
+            for(const r of Object.values(d.ledger.exposures)) if (r.family===exposure.family) {
+                r.at=at+1; r.day=localDay(r.at);
+            }
+            last.trace.at=at; last.trace.day=localDay(at); last.at=at;
+            const item=state.contexts[last.scope]?.items[last.item];
+            if (item?.lessonAt) item.lessonAt=at-100;
+            oido.store.save(true);
+        }""")
+        page.wait_for_function('() => !oido.store.inFlight && !oido.store.pending')
+        page.reload()
+        page.wait_for_selector('#card-songs')
+        page.evaluate("""() => {
+            oido.midi.status='connected';
+            oido.midi.dispatchEvent(new CustomEvent('status'));
+        }""")
+        page.select_option('#plan-time','12')
+        page.select_option('#plan-goal','balanced')
+        view=page.inner_text('.plan-overview')
+        assert 'Sin ensayo previo' in view and 'compás' not in view,view
+
+    next_day()
+    page.locator('.song-preview summary').click()
+    page.wait_for_function("""() => !document.querySelector('.plan-overview').textContent.includes('Sin ensayo previo')""")
+    page.locator('.song-preview summary').click()
+    assert page.evaluate('oido.store.data.exercises.songs.total')==2
+    next_day()
+    page.evaluate("""() => {oido.trainer.startPlan();}""")
+    page.wait_for_function('() => oido.trainer.plan?.blocks.some(b=>b.recall)')
+    page.evaluate("""() => {
+        const t=oido.trainer,p=t.plan;
+        t.finish(); p.index=p.blocks.findIndex(b=>b.recall); t.startPlanBlock(p);
+    }""")
+    wait_phase(page,'answering')
+    assert take(page)['mode']=='tempo' and take(page)['purpose']=='piece'
+    assert page.evaluate("""() => {
+        const {q,take}=oido.trainer;
+        return q.linkCheck.index===4 && q.linkSpaced && !q.assisted && !q.trace.help && take.scored;
+    }""")
+    complete(page,False)
+    text=page.inner_text('#p-report')
+    assert 'Enlace en compás 2' in text and 'sin ensayo previo' in text,text
+    assert page.evaluate('oido.store.data.exercises.songs.total')==3
+    assert page.evaluate("oido.store.data.passages.at(-1).takes.at(-1).delayed")
+    assert page.evaluate("!('linkSpaced' in oido.store.data.exercises.songs.trials.at(-1).trace)")
+    assert page.evaluate("""async () => {
+        const {passageSuggestion}=await import('./js/passages.js');
+        return !passageSuggestion(oido.store.data.passages.at(-1).takes);
+    }""")
+    home(page)
+    next_plan=page.inner_text('.plan-overview')
+    assert 'Sin ensayo previo' not in next_plan and 'Enlace ·' not in next_plan
+    print('Spaced full return, preview deferral, evidence at the target, and retirement OK',flush=True)
 
 
 def check_musical_followup(page):

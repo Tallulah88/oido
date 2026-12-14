@@ -1,6 +1,7 @@
 import { EXERCISES } from './exercises.js';
 import { evidenceSummary, itemHistory, DELAYED_GAP } from './progress.js';
 import { heldBeat } from './score.js';
+import { latestSongExposure, spacedExposure } from './learning-evidence.js';
 import { passageExercise, passageSuggestion } from './passages.js';
 import { taskFor } from './workshop-catalog.js';
 import { currentSong, songMaterial, songVariant, songById } from './songs.js';
@@ -102,7 +103,7 @@ export function estimatedSeconds(data, id, scope, fallback) {
 }
 
 // Read the current catalogue once, outside the scheduler. A missing arrangement cannot be silently replaced.
-export function selectedRepertoire(data) {
+export function selectedRepertoire(data, now = Date.now()) {
   const {settings:s,exercises:{songs:state}}=data, song=songById(s.song);
   if (!song || song.level!==state.level || song.unverified) return null;
   const m=songMaterial(song,s);
@@ -117,9 +118,19 @@ export function selectedRepertoire(data) {
   const suggestion=key && passageSuggestion(data.passages?.find(c=>c.key===key)?.takes??[]);
   const exercise=suggestion && passageExercise(m.compiled,suggestion);
   const label=song.title+(m.section.id==='all'?'':' · '+m.section.name);
-  return {id:'songs',level:state.level,scope,title:label,seconds,
-    ...(exercise && {link:{key,index:suggestion.index,code:suggestion.code,count:suggestion.count,
-      opportunities:suggestion.opportunities}})};
+  const selection={id:'songs',level:state.level,scope,title:label,seconds};
+  if (!exercise) return selection;
+  if (suggestion.cleanAt) {
+    // Don't prime an arrival that just worked. Require a recorded exposure in
+    // this exact context before scheduling the full, unprompted passage.
+    const recent=data.ledger?.exposures?.[trial.trace.material];
+    const latest=latestSongExposure(data.ledger,trial.trace);
+    const lesson=itemHistory(state,song.id,scope)?.lessonAt;
+    if (recent && recent.at>=suggestion.cleanAt && recent.family===trial.trace.family &&
+        spacedExposure(latest,now,null,lesson)) selection.recall={key,index:suggestion.index};
+  } else selection.link={key,index:suggestion.index,code:suggestion.code,count:suggestion.count,
+    opportunities:suggestion.opportunities};
+  return selection;
 }
 
 function priority(data,c,now) {
@@ -219,6 +230,10 @@ export function practicePlan(data, now = Date.now(), goal='balanced', minutes=12
       title:selected.title??EXERCISES[selected.id].title,alternatives:unique.length-1});
     chosen.add(selected.id);
   };
+  const recall=!listen && song?.recall && ['balanced','repertoire'].includes(goal) && {
+    ...practiceSong(song,false),recall:song.recall,title:'Sin ensayo previo · '+song.title,
+    reason:'Toca el pasaje entero antes de consultar el modelo. Al final revisaremos cómo salió el enlace que practicaste.',
+  };
   const chosenSong=song && goal==='repertoire' && practiceSong(song,false);
   if (chosenSong && !piano) chosenSong.reason='Explora la selección en pantalla. El ensayo no acreditará una interpretación al piano.';
   const bridge=!listen && song?.link && ['balanced','repertoire'].includes(goal) && practiceSong(song,true);
@@ -242,7 +257,7 @@ export function practicePlan(data, now = Date.now(), goal='balanced', minutes=12
   const goalEnding=goal==='reading'?read:goal==='rhythm'?pulse:move;
   const unused=all.filter(c=>!chosen.has(c.id));
   const lastSlot=unused.filter(c=>c.last===unused[0].last).sort((a,b)=>Number(!['melodies','rhythm','progressions','reading'].includes(a.id))-Number(!['melodies','rhythm','progressions','reading'].includes(b.id)));
-  add(2,[chosenSong,bridge,application && goal==='repertoire' && application,
+  add(2,[recall,chosenSong,bridge,application && goal==='repertoire' && application,
     !listen && goal==='balanced' && application && [...all].every(c=>c.last>application.last) && application,
     goal!=='balanced' && goalEnding,...lastSlot,...variations,...all]);
   return blocks;

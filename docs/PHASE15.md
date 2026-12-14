@@ -49,6 +49,16 @@ Al terminar una canción, `song-actions.js` determina la acción principal del i
 
 Los criterios completos y sus límites figuran en [RESEARCH](RESEARCH.md). El [protocolo individual](ESTUDIO-INDIVIDUAL.md) es voluntario. Las simulaciones verifican contadores y decisiones del programa. La eficacia en una persona requiere varias semanas de observación y material de contraste.
 
+### Volver sin preparar la respuesta
+
+Una dificultad recurrente que acaba de resolverse en una toma comparable queda pendiente de una vuelta posterior. Antes el plan podía empezar todas las sesiones volviendo a enseñar el enlace. Ese ensayo hacía imposible comprobarlo en frío dentro del mismo bloque. Ahora se distinguen tres momentos.
+
+1. Si la entrada sigue costando, el plan puede proponer el ensayo local. Si hay varias, se da prioridad a las que siguen fallando.
+2. Una vez que se toca sin incidencias en contexto, se deja descansar. El acceso manual a la canción sigue disponible. El plan puede proponer el pasaje completo si cabe, hay piano y el objetivo es Variada o Mi repertorio. Se requiere otra fecha y una separación mínima de 20 horas desde la exposición aplicable. Consultar el mismo arreglo, incluso otra sección o tonalidad, aplaza la propuesta.
+3. Al abrir la toma se vuelven a comprobar la identidad, las condiciones, la sesión y la separación. El plan no indica dónde ocurrió la dificultad. El informe localiza la entrada después de tocar. Pedir ayuda, perder la posición o acabar antes de esa entrada no demuestra una recuperación. Un error posterior en otro compás no invalida por sí solo esa llegada.
+
+Se mantienen los límites del registro y el criterio de retirada de la recomendación. Se necesitan dos retornos limpios tras la última incidencia, al menos uno diferido. La separación temporal de la entrada se distingue de la evidencia de retención de la obra entera. La primera puede comprobarse aunque una nota ajena al enlace hubiera impedido superar la frase en otra sesión. No se crea una segunda nota, ni se cambian el formato de progreso, el de canción o los umbrales de ascenso. Las pruebas son `session-plan.test.mjs`, `passages.test.mjs` y `e2e_plan.py`.
+
 ## De la partitura a la respuesta
 
 - **Entrada única.** El JSON nativo se lee con comprobación de propiedades duplicadas. `validateSong` mantiene la semántica por versión. El kit generado lleva el mismo código musical y ofrece `--estricto` para campos desconocidos. Consulta [Transcripción externa](IA-TRANSCRIPCION.md). El validador no puede cotejar la transcripción con el original.

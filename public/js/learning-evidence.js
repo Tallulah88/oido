@@ -88,9 +88,26 @@ export function normalizeLedger(raw, fresh = false) {
   return out;
 }
 
+// The plan and the actual check must use the same exposure window. A preview
+// of another section or transposition is still a reminder of this arrangement.
+export function latestSongExposure(ledger, keys) {
+  let latest;
+  if (!keys?.family) return undefined;
+  for (const e of Object.values(ledger?.exposures ?? {})) {
+    if (e.family === keys.family && (!latest || e.at > latest.at)) latest = e;
+  }
+  return latest;
+}
+
+export function spacedExposure(source, now, session, lessonAt = 0) {
+  if (!source || session === source.session) return false;
+  const last = Math.max(source.at, lessonAt);
+  return now - last >= RETRIEVAL_GAP && source.day !== localDay(now) && localDay(last) !== localDay(now);
+}
+
 export function dueMaterial(ledger, trace, session, now) {
   const latest = ledger?.exposures?.[trace?.material];
-  return !!latest && latest.session !== session && latest.day !== localDay(now) && now-latest.at >= RETRIEVAL_GAP;
+  return spacedExposure(latest,now,session);
 }
 
 export function prepareCheck({ledger,state,keys,item,scope,session,id,now=Date.now(),mode,canVary=false,lessonAt=0,reviewDue=0}) {
@@ -99,17 +116,19 @@ export function prepareCheck({ledger,state,keys,item,scope,session,id,now=Date.n
     t.trace?.session !== session && !t.assisted && t.ok && !t.legacy);
   const same = practiced.findLast((t) => t.trace.material === keys.material);
   // Overlapping sections or a model of the same arrangement can only make the estimate more conservative.
-  const source = scope.startsWith('songs|') ? Object.values(ledger.exposures).filter((e) => e.family === keys.family)
-    .sort((a,b) => b.at-a.at)[0] : prior;
+  const song = scope.startsWith('songs|');
+  const source = song ? latestSongExposure(ledger, keys) : prior;
   const last = Math.max(source?.at ?? 0,lessonAt);
-  const independentGap = source && source.session !== session && source.day !== localDay(now) &&
-    localDay(last) !== localDay(now) && now-last >= RETRIEVAL_GAP;
+  const independentGap = (!song || prior?.family === keys.family) && spacedExposure(source,now,session,lessonAt);
   const novel = !prior && ledger.complete && !ledger.families.includes(keys.family);
   const kind = mode === 'placement' ? 'placement' : mode === 'prepared' ? 'prepared'
     : same && prior && independentGap ? 'delayed'
     : canVary && novel && practiced.some((t) => t.trace.day !== localDay(now)) ? 'transfer'
     : novel && !practiced.length ? 'initial' : 'practice';
   return { rule:1, id, session, at:now, day:localDay(now), ...keys, kind, n:(prior?.n ?? 0)+1,
+    // The local arrival may have been right even when another bar failed.
+    // app.js takes this transient flag out before persisting the ordinary trace.
+    ...(song && {linkSpaced:!!prior && independentGap}),
     help:0, reviewDue:!!reviewDue && reviewDue<=now, gap:source ? Math.max(0,now-last) : null };
 }
 
