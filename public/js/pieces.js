@@ -1,5 +1,6 @@
 // Original reading material: short phrases built from a harmonic plan, so every piece has a direction and a cadence.
 // Seeded, so a piece can be replayed exactly (delayed checks) and an unseen "sibling" of equal difficulty can be made.
+import { rhythmOpportunities } from './rhythm-evidence.js';
 import { compilePiece, KEYS, keyAlter, parsePitch } from './score.js';
 
 const LETTERS = 'CDEFGAB';
@@ -16,9 +17,10 @@ export function seeded(seed) {
  * Generator revisions. A seed only names a piece for one revision of its generator: whenever the output for a seed
  * changes, bump the revision, or a "same piece another day" retention check would silently show different material.
  * Revision 1 is the unsuffixed `s<seed>` variant of phase 8; reading 2 = treble range centred on the staff (phase 9).
+ * Rhythm 2 verifies the target on the compiled result, including a re-entry after a written rest.
  * test/pieces.test.mjs fingerprints the output so an unbumped change fails.
  */
-export const PIECE_GEN = { reading: 2, rhythm: 1 };
+export const PIECE_GEN = { reading: 2, rhythm: 2 };
 export const pieceVariant = (kind, seed) => PIECE_GEN[kind] === 1 ? `s${seed}` : `s${seed}g${PIECE_GEN[kind]}`;
 /** The seed of a stored variant if it was made by the current generator revision, otherwise null. */
 export function variantSeed(kind, variant) {
@@ -244,16 +246,41 @@ export function playabilityIssue(c) {
 const CELLS = {
   6: [['q', 1], ['e e', 1], ['h', 2], ['rq', 1], ['q q', 2]],
   7: [['re e', 1], ['e re', 1], ['q', 1], ['e e', 1]],
-  8: [['e q e', 2], ['e e~ e e', 2], ['q. e', 2], ['q', 1], ['e e', 1]],
+  8: [['e q e', 2], ['e e~ e e', 2], ['q. e', 2], ['q', 1], ['e e', 1],
+    ['e e~ q', 2], ['e q.', 2], ['e q q e', 3]],
   9: [['s s s s', 1], ['e s s', 1], ['s s e', 1], ['q', 1], ['e e', 1]],
   10: [['q', 1], ['e e', 1], ['h', 2], ['rq', 1], ['re e', 1], ['e q e', 2], ['q. e', 2], ['s s e', 1], ['e s s', 1]],
 };
 export const RHYTHM_BARS = { 6: 2, 7: 2, 8: 2, 9: 2, 10: 4 };
 
+const RHYTHM_FALLBACK = {
+  6:'C4q rq C4q C4q | C4q C4q C4h',
+  7:'C4e re C4q C4q C4q | C4q C4q C4h',
+  8:'C4e C4e~ C4e C4e C4q C4q | C4q C4q C4h',
+  9:'C4s C4s C4s C4s C4q C4q C4q | C4q C4q C4h',
+  10:'C4q rq C4q C4q | C4e C4e~ C4e C4e C4q C4q | C4s C4s C4e C4q C4q C4q | C4q C4q C4h',
+};
+const REQUIRED = {6:'restQuarter',7:'restEighth',8:'syncopation',9:'sixteenths'};
+function checkedPhrase(item,seed,voice,beats) {
+  const piece = {key:'C',time:[beats,4],staves:[{clef:'rhythm',hand:'any',voice}],seed};
+  const compiled = compilePiece(piece);
+  if (compiled.perf.length < 4) return null;
+  const features = new Set(rhythmOpportunities(compiled).map(op=>op.kind));
+  if (beats===4 && REQUIRED[item] && !features.has(REQUIRED[item])) return null;
+  return {piece,compiled,features:[...features]};
+}
+export function rhythmReserve(item,seed) {
+  if (!RHYTHM_FALLBACK[item]) throw new Error('Patrón rítmico desconocido');
+  const result = checkedPhrase(item,seed,RHYTHM_FALLBACK[item],4);
+  if (!result) throw new Error('El ejemplo de reserva no cumple el objetivo rítmico.');
+  return result;
+}
+
 export function rhythmPiece(item, seed, beats = 4) {
+  if (!Number.isInteger(beats) || beats<2 || beats>12) throw new Error('Compás rítmico no válido');
   const cells = CELLS[item];
   if (!cells) throw new Error('Patrón rítmico desconocido');
-  for (let attempt = 0; attempt < 40; attempt++) {
+  for (let attempt = 0; attempt < 32; attempt++) {
     const rand = seeded(seed * 17 + attempt * 101 + item * 7);
     const bars = [];
     let featured = 0;
@@ -261,7 +288,10 @@ export function rhythmPiece(item, seed, beats = 4) {
       const final = b === RHYTHM_BARS[item] - 1;
       let left = beats, tokens = [];
       while (left > 0) {
-        if (final && left <= 2 && left >= 1) { tokens.push(left === 2 ? 'C4h' : 'C4q'); left = 0; break; }
+        if (final && left <= 2 && left >= 1) {
+          const close = item === 8 && left === 2 ? choose(rand,['C4h','C4q C4q','C4e C4e C4q']) : left === 2 ? 'C4h' : 'C4q';
+          tokens.push(close); left = 0; break;
+        }
         const options = cells.filter(([c, d]) => d <= left && !(c.startsWith('r') && (b === 0 && tokens.length === 0 || /r\w+\.?$/.test(tokens.at(-1) ?? ''))));
         const [cell, d] = choose(rand, options);
         if (!['q', 'e e', 'h', 'q q'].includes(cell)) featured++;
@@ -271,12 +301,10 @@ export function rhythmPiece(item, seed, beats = 4) {
       bars.push(tokens.join(' '));
     }
     const voice = bars.join(' | ').replace(/~ \| (C4)/g, '~ | $1');
-    if (item !== 6 && !featured) continue; // every phrase must contain what the level teaches
-    try {
-      const piece = { key: 'C', time: [beats, 4], staves: [{ clef: 'rhythm', hand: 'any', voice }], seed };
-      const compiled = compilePiece(piece);
-      if (compiled.perf.length >= 4) return { piece, compiled };
-    } catch { /* next attempt */ }
+    if (!featured) continue;
+    const phrase = checkedPhrase(item,seed,voice,beats);
+    if (phrase) return phrase;
   }
+  if (beats===4) return rhythmReserve(item,seed);
   throw new Error('No se pudo generar el ritmo');
 }

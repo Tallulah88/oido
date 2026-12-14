@@ -1,0 +1,41 @@
+{
+  "format": 3,
+  "title": "Eco en seis por ocho",
+  "composer": "Ejemplo pedagógico de Oído",
+  "level": 2,
+  "key": "D",
+  "time": [
+    6,
+    8
+  ],
+  "bpm": 90,
+  "rh": "(D5)e ((D5))e F#5e A5q. | G5e F#5e E5e A4q. | F#5e E5e D5e B4q. | C#5q. D5q (F#5)e",
+  "lh": "D3q. A3q. | G3q. A3q. | D3q. G3q. | A3q. D3q.",
+  "repeats": [
+    {
+      "from": 1,
+      "to": 2,
+      "times": 2,
+      "explicitStart": true
+    }
+  ],
+  "tempoChanges": [
+    {
+      "bar": 3,
+      "bpm": 72
+    }
+  ],
+  "sections": [
+    {
+      "name": "Llamada",
+      "from": 1,
+      "to": 2
+    },
+    {
+      "name": "Respuesta",
+      "from": 3,
+      "to": 4
+    }
+  ],
+  "notes": "La indicación inicial de 60 negras con puntillo por minuto equivale a 90 negras. En el compás 3 baja a 48 negras con puntillo, es decir, 72 negras. Al desplegar la repetición se oyen 1, 2, 1, 2, 3 y 4 en 13 segundos sin cuenta previa. (D5) se puede omitir. El siguiente ((D5)) lleva paréntesis editoriales y hay que tocarlo en la segunda corchea del compás. El Fa sostenido final también puede omitirse."
+}

@@ -3,7 +3,7 @@
 // same thing. A song that passes validateSong is technically compatible; the audit helps judge musical fidelity, which
 // no validator can guarantee.
 import { validateSong, songPiece, SONG_FORMAT, SONG_LEVELS } from './songs.js';
-import { compilePiece, keyAlter, keyName, barTime, barNo, hasForm, performanceOrder, markFreeEnding } from './score.js';
+import { compilePiece, keyAlter, keyName, barTime, barNo, hasForm, performanceOrder, markFreeEnding, unfoldPiece, heldBeat } from './score.js';
 
 /** Every top-level field Oído reads. Anything else is reported (and ignored), never silently trusted. */
 export const SONG_FIELDS = ['id', 'format', 'title', 'composer', 'arranger', 'source', 'notes', 'level', 'key', 'time', 'bpm', 'pickup',
@@ -21,13 +21,46 @@ export function parseSongText(text) {
   // AI chats often wrap the file in a Markdown code block; the fences are not part of the music.
   const fenced = /^\s*```[a-zA-Z]*\s*\n([\s\S]*?)\n\s*```\s*$/.exec(clean);
   if (fenced) clean = fenced[1];
-  try { return { raw: JSON.parse(clean), ...(fenced ? { notice: 'Se han quitado las marcas ``` de bloque de código que rodeaban el JSON.' } : {}) }; } catch {
+  try {
+    const raw = JSON.parse(clean);
+    const duplicate = duplicateField(clean);
+    if (duplicate) return { error:duplicate };
+    return { raw, ...(fenced ? { notice: 'Se han quitado las marcas ``` de bloque de código que rodeaban el JSON.' } : {}) };
+  } catch {
     const { at, why } = jsonErrorAt(clean);
     const before = clean.slice(0, at).split('\n');
     const line = before.length, column = before.at(-1).length + 1;
     const near = clean.slice(Math.max(0, at - 25), at + 15).replace(/\s+/g, ' ');
     return { error: { message: `El archivo no es JSON válido (línea ${line}, columna ${column}): ${why}. Cerca de: «${near}»`, line, column } };
   }
+}
+
+// JSON.parse owns syntax. Before trusting its result, read names from the original
+// text (including escapes). Separate objects may of course reuse the same name.
+function duplicateField(text) {
+  const stack = [];
+  const tokens = /"(?:\\.|[^"\\])*"|[{}[\],]/g;
+  for (const token of text.matchAll(tokens)) {
+    const ch = token[0][0], top = stack.at(-1);
+    if (ch === '{') stack.push({ names:new Set(), key:null });
+    else if (ch === '[') stack.push({ index:0 });
+    else if (ch === '}' || ch === ']') stack.pop();
+    else if (ch === ',' && top) {
+      if (top.names) top.key = null;
+      else top.index++;
+    } else if (ch === '"' && top?.names && top.key === null) {
+      top.key = JSON.parse(token[0]);
+      if (top.names.has(top.key)) {
+        const path = stack.map((f) => f.names ? `.${f.key}` : `[${f.index}]`).join('').replace(/^\./, '');
+        const lines = text.slice(0,token.index).split(/\r\n?|\n/);
+        const line = lines.length, column = lines.at(-1).length+1;
+        return { code:'duplicate-field', field:path, line, column,
+          message:`Campo duplicado «${path}» (línea ${line}, columna ${column}). Conserva una sola definición tras cotejar la partitura.` };
+      }
+      top.names.add(top.key);
+    }
+  }
+  return null;
 }
 
 // A small JSON scanner, only used to point at the first error (JSON.parse messages differ between engines).
@@ -81,7 +114,7 @@ function jsonErrorAt(s) {
 /** Where an error message points: the printed bar and the field, when it says so. */
 export function errorLocation(message) {
   const bar = /compás (\d+)/i.exec(message)?.[1];
-  const field = /«([a-zA-Z0-9.]+)»/.exec(message)?.[1];
+  const field = /«([a-zA-Z0-9.\[\]]+)»/.exec(message)?.[1];
   return { ...(bar !== undefined ? { bar: Number(bar) } : {}), ...(field ? { field } : {}) };
 }
 
@@ -89,7 +122,7 @@ export function errorLocation(message) {
  * Audit a parsed song. Returns {ok, error?, song?, summary, features, warnings, listing}. Warnings never block an import;
  * they point at what a careful musician would check against the original score.
  */
-export function auditSong(raw, { listing = false } = {}) {
+export function auditSong(raw, { listing = false, strict = false } = {}) {
   let song;
   try { song = validateSong(raw); } catch (e) {
     return { ok: false, error: { message: e.message, ...errorLocation(e.message) }, warnings: unknownFields(raw), features: [], summary: null };
@@ -102,10 +135,15 @@ export function auditSong(raw, { listing = false } = {}) {
       : [...new Set(end.notes.map((midi) => midi % 12))];
     markFreeEnding(c, classes, end);
   }
-  const warnings = [...unknownFields(raw)];
+  const warnings = unknownFields(raw);
+  if (strict && warnings.length) {
+    const { message, field, code } = warnings[0];
+    return { ok:false, error:{ message, field, code }, warnings, features:[], summary:null };
+  }
   const warn = (message, bar, level = 'warning') => warnings.push({ level, message, ...(bar !== undefined ? { bar } : {}) });
   const label = (bar) => barNo(c, bar);
-  if (raw.bpm === undefined) warn('Sin «bpm»: se usa 80. Indica el tempo de la partitura (o uno razonable si no lo escribe).');
+  if (c.swingCells?.some((cell) => cell.straight)) warn('Hay grupos irregulares en un pasaje con swing. Oído conserva recta la pareja correspondiente en todas las voces.');
+  if (raw.bpm === undefined) warn('Sin «bpm». Oído usa 80 negras/min como tempo de práctica predeterminado. No es una lectura de la fuente.');
   if (raw.key === undefined) warn('Sin «key»: se supone Do mayor. Comprueba la armadura.', undefined, 'info');
   if (!song.composer && !song.arranger) warn('Sin compositor ni arreglista: cuesta distinguir versiones y arreglos de la misma obra.', undefined, 'info');
   if (raw.format === 2 && !usesFormat2(raw, c)) warn('Declara "format": 2 pero no usa nada propio de ese formato (no es un problema).', undefined, 'info');
@@ -129,12 +167,12 @@ export function auditSong(raw, { listing = false } = {}) {
   // What one hand would have to reach at once.
   const reach = new Map();
   for (const st of c.staves) for (const e of st.events) for (const n of e.notes) {
-    if (n.tieIn || n.optional) continue;
+    if (n.tieIn || n.optional || e.arpeggio) continue;
     const hand = n.hand ?? st.hand, key = `${hand}|${Math.round(e.beat * 1000)}`;
     const r = reach.get(key) ?? { hand, bar: e.bar, lo: 200, hi: 0 };
     r.lo = Math.min(r.lo, n.midi); r.hi = Math.max(r.hi, n.midi); reach.set(key, r);
   }
-  const wide = [...reach.values()].filter((r) => r.hi - r.lo > 16 && !c.staves.some((st) => st.events.some((e) => e.bar === r.bar && e.arpeggio)));
+  const wide = [...reach.values()].filter((r) => r.hi - r.lo > 16);
   for (const r of wide.slice(0, 6)) warn(`La ${r.hand === 'left' ? 'mano izquierda' : 'mano derecha'} abarca ${r.hi - r.lo} semitonos a la vez: revisa la mano, el pentagrama, la octava o si es un arpegio.`, label(r.bar));
   if (wide.length > 6) warn(`Hay ${wide.length - 6} acordes más que superan una décima en una mano.`);
 
@@ -151,30 +189,93 @@ export function auditSong(raw, { listing = false } = {}) {
     warn(`${Math.round(100 * s.off / s.all)} % de los ${step} llevan alteración propia: ¿falta o sobra algo en la armadura (${keyName(song.key)})?`);
   }
 
-  const silent = [];
-  for (let b = 0; b < c.bars; b++) if (!c.perf.some((p) => p.bar === b) && !c.staves.some((st) => st.events.some((e) => e.bar === b && e.notes.some((n) => n.tieIn)))) silent.push(label(b));
-  if (silent.length) warn(`${silent.length === 1 ? 'El compás' : 'Los compases'} ${silent.join(', ')} no ${silent.length === 1 ? 'tiene' : 'tienen'} ninguna nota (solo silencios). Si la partitura sí las tiene, faltan.`, undefined, 'info');
+  const silent = [], optionalBars = [];
+  const writtenBars = new Set(), compulsoryBars = new Set(c.perf.map((p) => p.bar));
+  for (const st of c.staves) for (const e of st.events) {
+    if (e.notes.length) writtenBars.add(e.bar);
+    if (e.notes.some((n) => n.tieIn && !n.optional)) compulsoryBars.add(e.bar);
+  }
+  for (let b = 0; b < c.bars; b++) {
+    if (!writtenBars.has(b)) silent.push(label(b));
+    else if (!compulsoryBars.has(b)) optionalBars.push(label(b));
+  }
+  if (silent.length) warn(`Solo silencios en los compases ${silent.join(', ')}. Comprueba los silencios contra el original.`, undefined, 'info');
+  if (optionalBars.length) warn(`Hay música escrita sin ataque obligatorio en los compases ${optionalBars.join(', ')}. Revisa las notas opcionales.`, undefined, 'info');
 
   const attacks = c.perf.length, sounding = c.staves.flatMap((st) => st.events.filter((e) => e.notes.some((n) => !n.tieIn)));
   const fingered = sounding.filter((e) => e.notes.some((n) => n.finger));
   const order = hasForm(c) ? performanceOrder(c) : null;
   const notes = c.staves.flatMap((st) => st.events.flatMap((e) => e.notes.filter((n) => !n.tieIn)));
+  let route;
+  try { route = order ? compilePiece(unfoldPiece(songPiece(song), c)) : c; }
+  catch (e) { return { ok:false, error:{ message:e.message, ...errorLocation(e.message) }, warnings, features:[], summary:null }; }
+  const seconds = heldBeat(route,route.totalBeats) * 60 / route.tempo.bpm;
   const summary = {
     title: song.title, composer: song.composer, arranger: song.arranger, source: song.source, format: song.format ?? 1,
     level: SONG_LEVELS[song.level], key: keyName(song.key), time: song.time.join('/'), bpm: song.bpm, bars: c.bars, pickup: !!song.pickup,
     playedBars: order ? order.length : c.bars, hands: [...new Set(c.perf.flatMap((p) => p.hands))].map((h) => HAND[h]),
     voices: c.staves.length, attacks, notes: notes.length,
     range: notes.length ? [Math.min(...notes.map((n) => n.midi)), Math.max(...notes.map((n) => n.midi))] : null,
-    minutes: Math.round((order ? order.reduce((a, o) => a + c.barLens[o.bar], 0) : c.totalBeats) * 60 / song.bpm / 6) / 10,
+    seconds, minutes: Math.round(seconds / 6) / 10, defaultTempo:raw.bpm === undefined,
   };
   return { ok: true, song, compiled: c, summary, features: features(raw, c, fingered.length, sounding.length), warnings,
     ...(listing ? { listing: barListing(raw, c) } : {}) };
 }
 
+// Only names with actual semantics in validateSong. Do not repair a probable typo:
+// the author must decide whether the transcription or the default is intended.
+const point = ['bar','beat'], lane = [...point,'lane'];
+const spans = { start:point, end:point };
+const schema = {
+  changes:['bar','key','time'], tempoChanges:[...point,'bpm'], partialBars:['bar','beats'],
+  repeats:{ from:1,to:1,times:1,explicitStart:1,firstEnding:1,secondEndingEnd:1,open:1,endings:['from','to','passes'] },
+  markers:['bar','kind'], jumps:['bar','kind','until','withRepeats'], dynamics:[...point,'kind','hand'],
+  crossStaffTies:{ pitch:1,start:lane,end:lane }, slurs:{ ...spans, hand:1,voice:1,side:1 },
+  wedges:{ ...spans, kind:1,hand:1,niente:1 }, pedal:spans, jointArpeggios:[...point,'direction'],
+  swing:['unit','ratio'], tempoDirections:[...point,'kind'],
+  expression:['kind','from','to','fromBeat','toBeat','target','hold'], sections:['name','from','to'],
+};
+
+function suggestion(name, names) {
+  if (name.length > 32) return '';
+  const a = name.toLowerCase();
+  for (const key of names) {
+    const b = key.toLowerCase();
+    if (Math.abs(a.length-b.length)>1) continue;
+    if (a === b) return key;
+    const [long,short] = a.length >= b.length ? [a,b] : [b,a];
+    let i = 0;
+    while (i<short.length && long[i] === short[i]) i++;
+    if (long.slice(i+1) === short.slice(i + Number(long.length === short.length))) return key;
+  }
+  return '';
+}
+
 function unknownFields(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-  return Object.keys(raw).filter((k) => !SONG_FIELDS.includes(k))
-    .map((k) => ({ level: 'warning', message: `Campo desconocido «${k}»: Oído lo ignora. Si contiene música, no se representará ni se practicará.` }));
+  const warnings = [];
+  const visit = (value, spec, path) => {
+    if (!value || typeof value !== 'object' || spec === 1) return;
+    if (Array.isArray(value)) {
+      if (path === 'repeats' || path.endsWith('.endings') || Object.hasOwn(schema, path)) {
+        value.forEach((v,i) => visit(v,spec,`${path}[${i}]`));
+      }
+      return;
+    }
+    const names = Array.isArray(spec) ? spec : Object.keys(spec);
+    for (const key of Object.keys(value)) {
+      const field = path ? `${path}.${key}` : key;
+      if (!names.includes(key)) {
+        const guess = suggestion(key,names);
+        const consequence = guess === 'beat' && !Object.hasOwn(value, 'beat') && ['tempoChanges','dynamics','jointArpeggios'].some((n) => path.startsWith(n))
+          ? ' Se aplicará el primer pulso del compás.' : ' Se usará el comportamiento previsto cuando falta ese campo.';
+        warnings.push({ level:'warning', code:'unknown-field', field, ...(guess && {suggestion:guess}),
+          message:`Campo desconocido «${field}». Oído lo ignora.${guess ? ` ¿Querías escribir «${guess}»?` : ''}${consequence}` });
+      } else if (!path && Object.hasOwn(schema,key)) visit(value[key],schema[key],field);
+      else if (!Array.isArray(spec) && spec[key] !== 1) visit(value[key],spec[key],field);
+    }
+  };
+  visit(raw,SONG_FIELDS,'');
+  return warnings;
 }
 
 function usesFormat2(raw, c) {

@@ -1,8 +1,20 @@
 // Score-following for multi-bar reading and rhythm. Times are note-on milliseconds from the performer's MIDI stream.
 // Only relative timing is graded: a constant output/input latency shifts every onset equally and cancels out.
 
+import { ornamentFigure } from './score.js';
+
 export const CHORD_MS = 90;
+export const ALIGNMENT_LIMIT = 1_000_000;
+export const CAPTURE_LIMIT = 32768;
+
+function checkAlignment(rows, columns, budget) {
+  if (rows * columns > budget) {
+    throw Object.assign(new Error('Esta toma requiere comparar demasiados ataques. Prueba una sección más corta. No se ha puntuado.'), { code: 'ALIGNMENT_LIMIT' });
+  }
+}
 export const TEMPO_RANGE = Object.freeze([0.88, 1.12]);
+export const withinTempo = (ratio, range = TEMPO_RANGE) =>
+  Number.isFinite(ratio) && ratio >= range[0] - 1e-9 && ratio <= range[1] + 1e-9;
 
 /** Group simultaneous key presses (a chord is never perfectly together on a real keyboard). */
 export function groupOnsets(notes, gap = CHORD_MS) {
@@ -13,12 +25,15 @@ export function groupOnsets(notes, gap = CHORD_MS) {
     if (g && n.t - g.first <= gap && !g.notes.includes(n.midi)) { g.notes.push(n.midi); g.times.push(n.t); }
     else groups.push({ first: n.t, notes: [n.midi], times: [n.t] });
   }
-  return groups.map((g, j) => ({ j, t: g.times.reduce((a, b) => a + b, 0) / g.times.length, notes: g.notes.sort((a, b) => a - b) }));
+  return groups.map((g, j) => ({
+    j, t: g.times.reduce((a,b) => a+b, 0) / g.times.length,
+    points:g.notes.map((midi,k) => ({midi,t:g.times[k]})), notes:g.notes.sort((a,b) => a-b),
+  }));
 }
 
 const setDiff = (a, b) => a.filter((x) => !b.includes(x));
-// Optional (parenthesised) notes and an optional-only attack just before are accepted but never required.
-const tolerated = (e, midi) => e.optional?.includes(midi) || e.optionalBefore?.includes(midi);
+// Only optional tones of this very attack may be ignored inside a chord.
+const tolerated = (e, midi) => !e.notes.includes(midi) && e.optional?.includes(midi);
 const allowedPitch = (e, midi) => e.freeEnding ? e.freeEnding.pitchClasses.includes(midi % 12) : e.notes.includes(midi) || tolerated(e, midi);
 
 function pitchCost(e, played, wildcard = false) {
@@ -32,9 +47,126 @@ function pitchCost(e, played, wildcard = false) {
       : Math.max(0, e.freeEnding.needed - (classes.length - extra));
     return (missing + extra) / (e.freeEnding.needed + classes.length);
   }
-  const counted = e.optional || e.optionalBefore ? played.filter((m) => !tolerated(e, m)) : played;
+  const counted = e.optional ? played.filter((m) => !tolerated(e, m)) : played;
   const missing = setDiff(e.notes, counted).length, extra = setDiff(counted, e.notes).length;
   return (missing + extra) / (e.notes.length + counted.length || 1); // a wrong single note costs 1, less than missing + extra (2)
+}
+
+/** Only complete, adjacent realizations may collapse into a structural attack. */
+export function chordWindow(quarter, untilNext = Infinity) {
+  return Math.min(450, 0.75 * quarter, 0.7 * untilNext);
+}
+
+function ornamentSpan(e, P, j) {
+  if (!e.figures?.length) return null;
+  const start = P[j].points[0].t;
+  // Accept one exact realization at this onset or leave every hit for normal scoring.
+  // Never remove all occurrences of an auxiliary pitch elsewhere in the phrase.
+  const steps = e.figures.flatMap((f) => f.steps);
+  const main = new Set(e.figures.map((f) => f.midi));
+  const other = e.notes.filter((m) => !main.has(m));
+  const wanted = steps.length + other.length;
+  const hits = [];
+  for (let k=j; k<P.length && hits.length < wanted; k++) {
+    hits.push(...P[k].points);
+    if (hits.length !== wanted) continue;
+    const available = hits.slice();
+    for (const {midi,offset,tolerance} of steps) {
+      const index = available.findIndex((p) => p.midi === midi && Math.abs(p.t-start-offset) <= tolerance);
+      if (index < 0) return null;
+      available.splice(index,1);
+    }
+    if (!other.every(m => available.some(p => p.midi === m && p.t-start <= e.gap))) return null;
+    return {last:k, t:start, raw:e.notes, notes:e.notes, points:hits, ornament:true, mergedAt:e.ordinal};
+  }
+  return null;
+}
+
+function completeSpan(e, P, j) {
+  const first = P[j];
+  if (e.slot) return first.raw.every(m => e.notes.includes(m)) ? first : null;
+  if (e.freeEnding) return pitchCost(e,first.raw) === 0 ? first : null;
+  const ornament = ornamentSpan(e,P,j);
+  if (ornament) return ornament;
+  if (pitchCost(e,first.raw) === 0) return e.rolls ? {...first,t:first.points[0].t} : first;
+  if (e.notes.length < 2 || !first.raw.every(m => allowedPitch(e,m))) return null;
+  const keys = new Set(first.raw), start = first.points[0].t;
+  for (let k=j+1; k<P.length; k++) {
+    const group = P[k];
+    if (group.points.at(-1).t - start > e.window + 1e-6) break;
+    if (group.raw.some(m => keys.has(m) || !allowedPitch(e,m))) break;
+    for (const m of group.raw) keys.add(m);
+    if (!e.notes.every(m => keys.has(m))) continue;
+    const notes = [...keys].sort((a,b) => a-b);
+    return {last:k, t:start, notes, raw:notes, points:P.slice(j,k+1).flatMap(g => g.points), mergedAt:e.ordinal};
+  }
+  return null;
+}
+
+// Order-preserving maximum of compulsory matches. Nearby embellishments must never displace a required key.
+// A regular complete reading takes a single pass, including very long scores.
+function foldGestures(rows, P, budget) {
+  if (!P.length || !rows.some(e => !e.slot && (e.figures || e.notes.length > 1))) return P;
+  const reindex = (groups) => groups.map((g,j) => ({...g,j}));
+  for (const list of [rows, rows.filter(e => !e.slot)]) {
+    const groups = [];
+    let j=0;
+    for (const e of list) {
+      if (j === P.length) break;
+      const span = completeSpan(e, P, j);
+      if (!span) break;
+      groups.push(span);
+      j = (span.last ?? j)+1;
+    }
+    if (groups.length === list.length && j === P.length) return reindex(groups);
+  }
+  checkAlignment(rows.length,P.length,budget);
+  const width = P.length + 1, choices = new Uint16Array(rows.length*width);
+  let below = new Float64Array(width), here = new Float64Array(width);
+  const weight = rows.length+1;
+  for (let i=rows.length-1;i>=0;i--) {
+    const e = rows[i];
+    for (let j=P.length-1;j>=0;j--) {
+      const span = completeSpan(e,P,j), end = (span?.last ?? j)+1;
+      const match = span ? below[end] + (e.slot ? 1 : weight) : -1;
+      // Prefer the unmerged next obligation on a tie (a shared note with no second strike).
+      const best = here[j] = Math.max(below[j],here[j+1],match);
+      choices[i*width+j] = best === below[j] ? 0 : best === match ? end-j+1 : 1;
+    }
+    [below,here] = [here,below];
+  }
+  const groups = [];
+  let i=0, j=0;
+  while (j<P.length && i<rows.length) {
+    const step = choices[i*width+j];
+    if (!step) i++;
+    else if (step === 1) groups.push(P[j++]);
+    else {
+      groups.push(completeSpan(rows[i++], P, j));
+      j += step-1;
+    }
+  }
+  return reindex(groups.concat(P.slice(j)));
+}
+
+function gestureObservations(e, group) {
+  const result = [];
+  for (const r of e.rolls ?? []) {
+    const points = group.points.filter(p => r.notes.includes(p.midi));
+    if (points.length < 2 || !r.notes.filter(n => e.notes.includes(n)).every(n => group.raw.includes(n))) continue;
+    const spread = points.at(-1).t - points[0].t;
+    const direction = points.slice(1).some((p,k) => p.t-points[k].t < 12) ? 'uncertain'
+      : points.slice(1).every((p,k) => p.midi > points[k].midi) ? 'up'
+      : points.slice(1).every((p,k) => p.midi < points[k].midi) ? 'down' : 'mixed';
+    result.push({kind:'roll', id:r.id, joint:r.joint, expected:r.direction, direction, spread,
+      different:r.direction !== 'plain' && direction !== 'uncertain' && r.direction !== direction});
+  }
+  const block = group.points.filter(p => e.notes.includes(p.midi) && !e.rolled?.includes(p.midi));
+  if (block.length > 1) {
+    const spread = block.at(-1).t - block[0].t;
+    result.push({kind:'block',spread,extended:spread>e.gap});
+  }
+  return result;
 }
 
 /** Timing cost of playing beat interval db as dt ms at the assumed tempo. A long gap is a stop, not a misplaced note. */
@@ -114,12 +246,93 @@ export function toleranceBeats(perf, spb) {
   return Math.max(Math.min(0.2, 0.45 * minIoi), 45 / spb);
 }
 
+// Match written optional-only attacks without letting them change the pulse or the denominator.
+// An in-order pass avoids a matrix for exact readings. Otherwise the ordered pitch anchors prioritize
+// compulsory groups, then optional matches. Timing is checked against compulsory attacks only.
+function slotAnchors(rows, P, budget) {
+  const match = (e, g) => e.slot ? g.raw.every((m) => e.notes.includes(m)) : pitchCost(e, g.raw) === 0;
+  const compulsory = rows.filter((e) => !e.slot);
+  for (const list of [rows, compulsory]) {
+    if (list.length === P.length && list.every((e, i) => match(e, P[i]))) {
+      return list.flatMap((e, i) => e.slot ? [] : [{ e, j:i }]);
+    }
+  }
+  checkAlignment(rows.length, P.length, budget);
+  const width = P.length + 1;
+  const steps = new Uint8Array((rows.length + 1) * width);
+  const scores = new Int32Array(width);
+  for (let i = 1; i <= rows.length; i++) {
+    let diagonal = 0;
+    for (let j = 1; j <= P.length; j++) {
+      const row = rows[i-1], saved = scores[j];
+      const both = match(row, P[j-1]) ? diagonal + (row.slot ? 1 : rows.length + 1) : -1;
+      const best = Math.max(both, saved, scores[j-1]);
+      steps[i*width+j] = best === both ? 3 : best === saved ? 1 : 2;
+      scores[j] = best;
+      diagonal = saved;
+    }
+  }
+  const anchors = [];
+  let i = rows.length, j = P.length;
+  while (i && j) {
+    const step = steps[i*width+j];
+    if (step === 3 && !rows[i-1].slot) anchors.push({ e:rows[i-1], j:j-1 });
+    if (step & 1) i--;
+    if (step & 2) j--;
+  }
+  return anchors.reverse();
+}
+
+function resolveOptionalGroups(rows, P, target, limits, guided, budget) {
+  if (!P.length) return P;
+  const anchors = slotAnchors(rows, P, budget);
+  if (!anchors.length) return P; // No independent clock anchor to attribute a key to an optional position.
+  const intervals = [];
+  for (let i = 1; i < anchors.length; i++) {
+    const a = anchors[i-1], b = anchors[i];
+    const ms = (P[b.j].t - P[a.j].t) / (b.e.beat - a.e.beat);
+    if (ms > 0 && target/ms >= limits[0] && target/ms <= limits[1]) intervals.push(ms);
+  }
+  const spb = !guided && intervals.length ? median(intervals) : target;
+  const byGroup = new Map(anchors.map((a) => [a.j, a.e]));
+  const removed = new Set();
+  let minIndex = 0, k = 0;
+  for (const [i,row] of rows.entries()) {
+    if (!row.slot) continue;
+    while (k < anchors.length && anchors[k].e.beat < row.beat) k++;
+    // A neighbouring required unison is itself ambiguous. Prefer a different-key anchor when possible.
+    const candidates = anchors.slice(Math.max(0,k-3), k+3);
+    const distance = (a) => Math.abs(a.e.beat - row.beat);
+    const shared = (a) => a.e.notes.every((m) => row.notes.includes(m));
+    candidates.sort((a,b) => Number(shared(a)) - Number(shared(b)) || distance(a) - distance(b));
+    const anchor = candidates[0];
+    const when = P[anchor.j].t + (row.beat - anchor.e.beat) * spb;
+    const space = Math.min(row.beat - (rows[i-1]?.beat ?? -Infinity), (rows[i+1]?.beat ?? Infinity) - row.beat);
+    const margin = Math.min(0.45 * space * spb, Math.max(45, 0.2 * spb));
+    let best = -1, deviation = Infinity;
+    for (let j = minIndex; j < P.length && P[j].t <= when + margin; j++) {
+      const diff = Math.abs(P[j].t - when);
+      if (diff > margin || diff >= deviation || !P[j].raw.every((m) => row.notes.includes(m))) continue;
+      const obligation = byGroup.get(j);
+      if (obligation && (anchor.j === j || Math.abs(P[j].t - P[anchor.j].t - (obligation.beat - anchor.e.beat) * spb) <= margin)) continue;
+      best = j; deviation = diff;
+    }
+    if (best >= 0) { removed.add(best); minIndex = best + 1; }
+  }
+  return P.filter((g) => !removed.has(g.j)).map((g,j) => ({ ...g,j }));
+}
+
 /**
  * Compare a continuous performance with the expected attacks.
  * perf: [{beat, notes, bar, inBar}] · played: [{t, midi}] · bpm: requested tempo · barBeats (or barStarts, when the metre
  * changes) for locating extras.
  */
-export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = false, tempoRange = TEMPO_RANGE, pickup = 0, barStarts = null, shortExcerpt = false, pace, expression = [], boundedHolds = false, guided = false } = {}) {
+export function scorePerformance(perf, played, options = {}) {
+  return comparePerformance(perf,played,options,true);
+}
+
+function comparePerformance(perf, played, options, fold) {
+  const { bpm, barBeats = 4, wildcard = false, tempoRange = TEMPO_RANGE, pickup = 0, barStarts = null, shortExcerpt = false, pace, expression = [], boundedHolds = false, guided = false, entryTime = null, budget = ALIGNMENT_LIMIT } = options;
   const E = perf.map((e) => ({ ...e, beat: pace ? pace.toPaced(e.beat) : e.beat, notes: wildcard ? [0] : e.notes }));
   const bounds = expressionBounds(E, expression);
   // holds[i]: fermatas passed before attack i (prefix count), so "a fermata lies between i2 and i" is one comparison.
@@ -129,9 +342,24 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
   const n = E.length, target = 60000 / bpm;
   // Keys closer than this are one chord. At fast tempos written sixteenths come closer than 90 ms, so the window
   // shrinks to under half the shortest written interval, including 32nds at high tempos.
-  const iois = E.slice(1).map((e, i) => e.beat - E[i].beat).filter((d) => d > 0);
+  const slots = (groups) => (groups ?? []).map((s) => ({ slot:true, notes:s.notes, beat: pace ? pace.toPaced(s.beat) : s.beat }));
+  const rows = wildcard ? E : E.flatMap((e) => [...slots(e.before),e,...slots(e.after)]);
+  const iois = rows.slice(1).map((e, i) => e.beat - rows[i].beat).filter((d) => d > 0);
   const gap = Math.min(CHORD_MS, 0.45 * (iois.length ? Math.min(...iois) : 1) * target / tempoRange[1]);
-  const P = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
+  const raw = groupOnsets(played, gap).map((g) => ({ ...g, notes: wildcard ? [0] : g.notes, raw: g.notes }));
+  if (!wildcard) for (const [i,e] of E.entries()) {
+    const untilNext = E[i+1] ? (E[i+1].beat-e.beat)*target : Infinity;
+    const elapsed = (beats) => (pace ? pace.toPaced(perf[i].beat+beats)-e.beat : beats)*target;
+    const localQuarter = elapsed(Math.min(e.dur || 1,1))/Math.min(e.dur || 1,1);
+    e.ordinal = i; e.gap = gap; e.window = chordWindow(localQuarter,untilNext);
+    if (e.ornaments) e.figures = e.ornaments.map(o => {
+      const {figures,part} = ornamentFigure(o,target,elapsed(o.dur),untilNext);
+      const tolerance = Math.min(70,part*0.36);
+      return {midi:o.midi,steps:[...figures,o.midi].map((midi,k) => ({midi,offset:k*part,tolerance}))};
+    });
+  }
+  const groups = wildcard || !fold ? raw : foldGestures(rows, raw, budget);
+  const P = rows.length === E.length ? groups : resolveOptionalGroups(rows, groups, target, tempoRange, guided, budget);
   // Align a rolled ending at its first strike, not at the note that happens to complete the triad.
   const rollWindow = Math.max(220, Math.min(450, 0.75 * target));
   const endingGroups = !wildcard && E.at(-1)?.freeEnding ? P.map((g, j) => {
@@ -142,8 +370,25 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
     }
     return { last, notes: [...notes].sort((a, b) => a - b) };
   }) : null;
-  const report = (pairs, spb) => finish(E, P, pairs, guided ? target : spb, spb, bpm, barBeats, wildcard, tempoRange, holds, shift,
-    barStarts, shortExcerpt, pace, bounds, shortExcerpt && !guided, endingGroups);
+  const report = (pairs, spb) => {
+    // A temporal realignment can disagree with the preliminary pitch match. Do not forgive
+    // an ornament at another occurrence or remove a note needed by the next group.
+    if (fold && groups.some(g => g.mergedAt !== undefined)) {
+      const byIndex = new Map(pairs);
+      if (groups.some(g => g.mergedAt !== undefined && P[byIndex.get(g.mergedAt)]?.mergedAt !== g.mergedAt)) {
+        return comparePerformance(perf,played,options,false);
+      }
+    }
+    const r = finish(E, P, pairs, guided ? target : spb, spb, bpm, barBeats, wildcard, tempoRange, holds, shift,
+      barStarts, shortExcerpt, pace, bounds, shortExcerpt && !guided, endingGroups);
+    // Software timestamps alone cannot separate the player's phase from device latency. Never grade this field.
+    if (guided && Number.isFinite(entryTime)) {
+      for (const e of r.events) if (Number.isFinite(e.attackTime)) {
+        e.phaseMs = e.attackTime - entryTime - E[e.i].beat * target;
+      }
+    }
+    return r;
+  };
   if (!P.length || !n) return report([], target);
   // A clean, in-order read needs no search over alternate alignments.
   if (n === P.length && E.every((e, i) => pitchCost(e, P[i].notes, wildcard) === 0)) {
@@ -157,6 +402,7 @@ export function scorePerformance(perf, played, { bpm, barBeats = 4, wildcard = f
     if (E.every((e, i) => !i || holds[i] !== holds[i - 1]
       || error(i) <= tol)) return report(pairs, spb);
   }
+  checkAlignment(n, P.length, budget);
   let bestRun = null;
   for (const f of [0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.45]) {
     const spb = target / f, run = align(E, P, spb, toleranceBeats(E, spb), wildcard, holds, bounds, endingGroups);
@@ -202,6 +448,7 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
     if (k) {
       const [i0, j0] = pairs[k - 1];
       const interval = E[i].beat - E[i0].beat, dev = (P[j].t - P[j0].t) / spb - interval;
+      if (i === i0+1) events[i].intervalDev = dev;
       // A written pause (fermata) restarts the timing reference without counting as a stop.
       if (holds[i] > holds[i0]) {
         if (dev < -tol) localTiming.set(i, dev);
@@ -246,40 +493,30 @@ function finish(E, P, pairs, spb, playedSpb, bpm, barBeats, wildcard, tempoRange
     if (ending) for (let k = j + 1; k <= ending.last; k++) usedP.add(k);
     ev.attackTime = P[j].t;
     ev.played = got;
+    if (!wildcard && !ending && P[j].ornament && P[j].mergedAt === i) ev.ornament = true;
+    else if (!wildcard && !ending && E[i].notes.length > 1) ev.gestures = gestureObservations(E[i],P[j]);
     const pitchGood = pitchCost(E[i], got, wildcard) === 0;
     const partial = !pitchGood && !wildcard && got.some((m) => allowedPitch(E[i], m));
     if (pitchGood) pitchOk++;
+    // A long-short pair with an on-grid third attack is a recovery. Do not count that return as another phase error.
+    const prev = events[i-1];
+    if (localPulse && localTiming.has(i) && localTiming.get(i) && prev && ['late','early'].includes(prev.status) &&
+        Math.abs(ev.dev) <= timingTolerance(i) && Math.abs(ev.intervalDev + prev.intervalDev) <= timingTolerance(i) &&
+        Math.sign(ev.intervalDev) !== Math.sign(prev.intervalDev) && !bounds(i-1,i) && !holds[i] && !prev.recovered) {
+      localTiming.set(i,0);
+      ev.recovered = true;
+    }
     if (onTime(i)) timeOk++;
     if (localTiming.has(i)) ev.dev = localTiming.get(i);
     ev.status = !pitchGood ? (partial ? 'partial' : 'wrong') : onTime(i) ? 'ok' : ev.dev > 0 ? 'late' : 'early';
   }
-  // A rolled chord that fell into two groups: the leftover group only completes the previous chord.
   const extras = [];
-  for (const g of P) {
-    if (usedP.has(g.j)) continue;
-    const prev = pairs.filter(([, j]) => j < g.j).at(-1);
-    const following = pairs.find(([, j]) => j > g.j);
-    // An attack written only with optional notes was not expected, but playing it is not an extra key.
-    if (!wildcard && following && g.raw.every((x) => E[following[0]].optionalBefore?.includes(x))) continue;
-    if (!wildcard && prev) {
-      const ev = events[prev[0]], gp = P[prev[1]];
-      const expected = E[ev.i];
-      if (!expected.freeEnding && g.t - gp.t < 220 && g.raw.every((x) => allowedPitch(expected, x) && !ev.played.includes(x))) {
-        const wasCorrect = pitchCost(expected, ev.played) === 0;
-        ev.played = [...ev.played, ...g.raw].sort((a, b) => a - b);
-        // Completed but with a wrong key still in it: the chord is not right, only no longer incomplete.
-        if (pitchCost(expected, ev.played) === 0) {
-          if (!wasCorrect) pitchOk++;
-          ev.status = onTime(ev.i) ? 'ok' : ev.dev > 0 ? 'late' : 'early';
-        } else ev.status = 'partial';
-        continue;
-      }
-    }
+  for (const g of P) if (!usedP.has(g.j)) {
     extras.push(locateExtra(g, E, P, pairs, spb, barBeats, shift, barStarts, pace));
   }
   const measured = steadyGaps > 0 && (pairs.length >= 3 || shortExcerpt && n === 2);
   const tempoRatio = measured ? (60000 / playedSpb) / bpm : null;
-  const tempoOk = tempoRatio !== null && tempoRatio >= tempoRange[0] && tempoRatio <= tempoRange[1];
+  const tempoOk = withinTempo(tempoRatio, tempoRange);
   const denomP = n + (wildcard ? 0 : extras.length);
   const pitchScore = wildcard ? null : (denomP ? pitchOk / denomP : 0);
   const rhythmScore = shortExcerpt && n === 1 ? null : n ? timeOk / (n + (wildcard ? extras.length : 0)) : 0;
@@ -325,26 +562,60 @@ function locateExtra(g, E, P, pairs, spb, barBeats, shift = 0, barStarts = null,
 export class StudyFollower {
   constructor(perf, { holdChord = false } = {}) {
     this.perf = perf; this.i = 0; this.got = new Set(); this.errors = perf.map(() => 0); this.holdChord = holdChord;
+    this.openSlot();
+  }
+  openSlot(carry = []) {
+    const e = this.current;
+    this.options = [...carry];
+    if (!e) return;
+    for (const slot of e.before ?? []) for (const midi of slot.notes) this.options.push({ midi, slot });
+    for (const midi of e.optional ?? []) this.options.push({ midi, slot: e, simultaneous: true });
+    for (const o of e.ornaments ?? []) if (o.kind === 'g') this.options.push({midi:o.auxiliary,slot:e});
+  }
+  canOmit(midi) {
+    return this.options.some((option) => option.midi === midi);
   }
   release(midi) {
     if (this.holdChord && !this.current?.freeEnding && !this.current?.rolled?.includes(midi)) return this.got.delete(midi);
     return false;
   }
-  resetChord() { this.got.clear(); }
+  resetChord() { this.got.clear(); this.ornamentTail = null; }
   get done() { return this.i >= this.perf.length; }
   get current() { return this.perf[this.i]; }
   press(midi) {
     if (this.done) return { type: 'done' };
     const e = this.perf[this.i];
-    if (!allowedPitch(e, midi)) {
+    const required = e.freeEnding ? allowedPitch(e, midi) : e.notes.includes(midi);
+    // Without a clock, the next written key always takes priority. Each departure from
+    // a principal may consume at most the single neighbour and return heard in the model.
+    if (!required && this.ornamentTail?.[0] === midi) {
+      this.ornamentTail.shift();
+      return {type:'partial', i:this.i, ornament:true};
+    }
+    this.ornamentTail = null;
+    if (!required || this.got.has(midi)) {
+      const index = this.options.findIndex((option) => option.midi === midi);
+      if (index >= 0) {
+        const [{ slot }] = this.options.splice(index, 1);
+        return { type: 'partial', i: this.i, optional: slot };
+      }
+    }
+    if (!required) {
       if (e.freeEnding) this.resetChord();
       else if (e.rolled) for (const note of e.rolled) this.got.delete(note);
       this.errors[this.i]++;
       return { type: 'wrong', i: this.i, errors: this.errors[this.i] };
     }
     this.got.add(midi);
+    const ornament = e.ornaments?.find(o => o.midi === midi && o.kind !== 'g');
+    if (ornament) this.ornamentTail = [ornament.auxiliary,midi];
     if (pitchCost(e, [...this.got]) === 0) {
       const i = this.i; this.i++; this.got = new Set();
+      // The order of a chord is arbitrary. With no clock, two neighbouring identical keys are ambiguous.
+      // Keep at most the unspent occurrences for this gap. They expire at the next required attack.
+      const carry = this.options.filter((o) => !o.carried && (o.simultaneous || e.notes.includes(o.midi)))
+        .map((o) => ({ ...o, carried: true }));
+      this.openSlot(carry);
       return { type: this.done ? 'done' : 'advance', i, clean: this.errors[i] === 0 };
     }
     return { type: 'partial', i: this.i };

@@ -2,6 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
+  <meta name="oido-instance" content="OIDO_INSTANCE">
   <title>Oído · oído, lectura y piano</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="icon.svg">
@@ -23,6 +24,7 @@
       <button data-go="settings" title="Ajustes" aria-label="Ajustes">⚙️</button>
     </nav>
   </header>
+  <div id="legacy-notice" class="status-notice hidden" role="status">Hay un borrador de una versión anterior. Revísalo en Ajustes antes de hacer cambios.</div>
   <div id="save-notice" class="status-notice hidden" role="status"></div>
   <div id="sound-notice" class="status-notice hidden" role="status"></div>
 
@@ -36,16 +38,17 @@
       </div>
       <div id="practice-plan" class="practice-plan"></div>
       <p id="home-plan-note" class="status-notice hidden" role="status"></p>
+      <h2 class="choose-activity">Elegir otra actividad</h2>
       <div id="cards" class="cards"></div>
       <div id="midi-help" class="notice hidden"></div>
       <p class="muted small tips">Atajos: <kbd>Espacio</kbd> repetir · <kbd>⇧ Espacio</kbd> repetir con cadencia · <kbd>Enter</kbd> no lo sé / continuar · <kbd>Esc</kbd> salir.
-        En el piano: <b>pedal izquierdo</b> repite; <b>central</b> inicia o continúa, repite la cadencia con un toque y revela la respuesta al mantenerlo 0,8 s. El derecho mantiene su función musical.</p>
+        <span data-pedal-tip>En el piano, el <b>pedal izquierdo</b> repite. El <b>central</b> inicia el plan o continúa. Durante la respuesta, un toque pide contexto y mantenerlo 0,8 s equivale a pulsar Enter.</span> El pedal derecho mantiene su función musical.</p>
     </section>
 
     <!-- PRACTICE -->
     <section id="practice" class="screen">
       <div class="practice-head">
-        <button class="ghost" id="btn-exit" title="Terminar (Esc)">✕</button>
+        <button class="ghost" id="btn-exit" aria-label="Terminar la práctica" title="Terminar (Esc)">✕</button>
         <div class="ph-title"><b id="p-title"></b> <span class="muted" id="p-level"></span></div>
         <div class="ph-stats"><span id="p-count"></span><span id="p-acc"></span></div>
       </div>
@@ -55,9 +58,18 @@
         <div id="p-context" class="context"></div>
         <div id="p-prompt" class="prompt" role="status">Escucha…</div>
         <div id="p-feedback" class="feedback" aria-live="polite"></div>
+        <p id="p-target-notes" class="target-notes" role="status" hidden></p>
         <div id="p-score" class="notation hidden"></div>
+        <details id="p-reader" class="study-reader" hidden>
+          <summary>Leer las notas por compás · cuenta como ayuda</summary>
+          <div class="reader-controls">
+            <label>Explorar <select id="reader-bar"></select></label>
+            <button type="button" id="reader-current">Ir al compás actual</button>
+          </div>
+          <ol id="reader-notes"></ol>
+        </details>
         <div id="p-choices" class="choices hidden"></div>
-        <section id="p-report" class="report hidden" aria-live="polite" aria-label="Corrección"></section>
+        <section id="p-report" class="report hidden" aria-label="Corrección"></section>
         <div id="p-sequence" class="sequence-progress hidden" role="status"></div>
         <details id="p-item-panel" open><summary>Progreso por elemento</summary><div id="p-items" class="items"></div></details>
         <div class="level-progress" title="Progreso hacia el siguiente nivel">
@@ -65,6 +77,10 @@
           <div class="bar"><div id="p-level-bar"></div></div>
         </div>
         <div class="controls">
+          <button id="btn-cancel-assessment" class="hidden">Cancelar corrección</button>
+          <button id="btn-required" class="hidden" title="Solo los ataques que pide tu parte, sin adornos ni acompañamiento">Oír lo que se pide</button>
+          <button id="btn-form" class="hidden" title="Escucha adicional con las repeticiones y saltos de la sección">Oír con repeticiones</button>
+          <button id="btn-literal" class="hidden" title="Sigue solo el tempo y las curvas cuantificadas de la partitura">Oír tempo escrito</button>
           <button id="btn-repeat">↻ Repetir nota <kbd>Espacio</kbd></button>
           <button id="btn-context">♫ Cadencia <kbd>⇧ Espacio</kbd></button>
           <button id="btn-reveal">? No lo sé <kbd>Enter</kbd></button>
@@ -100,7 +116,7 @@
               <div class="audio-only">
                 <div class="setting-row"><label for="sel-route">Controlador y salida</label>
                   <span class="setting-controls"><select data-prof="route" id="sel-route"></select>
-                  <button type="button" id="btn-detect" title="Prueba en silencio cada controlador plausible para esta salida y elige el de menor latencia estable">Detectar</button></span></div>
+                  <button type="button" id="btn-detect" title="Interrumpe el sonido para comprobar en silencio solo esta salida y su modo. Al terminar podrás aplicar o descartar el resultado.">Detectar</button></span></div>
                 <label>Búfer <select data-prof="block" id="sel-block"></select></label>
                 <label>Frecuencia de muestreo <select data-prof="rate" id="sel-rate"><option value="44100">44,1 kHz</option><option value="48000">48 kHz</option></select></label>
                 <div class="setting-row"><label for="sel-ir">Corrección acústica</label>
@@ -119,8 +135,18 @@
               </div>
               <label class="check monitor-row"><input type="checkbox" data-prof="monitor" id="chk-monitor"> <span>Oír lo que toco en el instrumento con este sonido (si el instrumento también suena, baja su volumen o pon <i>Local Control</i> en Off)</span></label>
               <p class="muted small" id="profile-info" role="status"></p>
+              <div id="probe-result" class="hidden">
+                <p id="probe-proposal" class="small"></p>
+                <button type="button" id="btn-probe-accept">Aplicar resultado</button>
+                <button type="button" id="btn-probe-ignore">Descartar</button>
+              </div>
+              <button type="button" id="btn-rescan-audio" class="hidden">Actualizar lista de salidas</button>
+              <button type="button" id="btn-release-audio">Liberar salida</button>
+              <span id="audio-release-status" role="status" class="small muted"></span>
             </div>
             <label>Instrumento MIDI <select name="midiIn" id="sel-midi"></select></label>
+            <label>Canal de entrada <select id="sel-midi-channel" name="midiChannel"></select></label>
+            <p class="small muted">En «Todos» las capas simultáneas cuentan como una sola tecla. Elige un canal si tu teclado transmite varias partes.</p>
             <label class="check"><input type="checkbox" name="strictLatency"> Modo de baja latencia: si el motor en vivo falla, no monitorizar lo que toco con un motor más lento (avisa en rojo)</label>
           </fieldset>
           <fieldset><legend>Notas en una tonalidad</legend>
@@ -133,7 +159,7 @@
           </fieldset>
           <fieldset><legend>Ejercicios</legend>
             <label class="check"><input type="checkbox" name="pauseOnFocusLoss"> Pausar automáticamente al perder el foco de la ventana</label>
-            <p class="muted small">Al volver, pulsa P o el pedal central para continuar desde donde se pausó. Desactívalo para que la práctica siga en segundo plano.</p>
+            <p class="muted small">Al volver, pulsa P<span data-pedal-tip> o el pedal central</span> para continuar desde donde se pausó. Desactívalo para que la práctica siga en segundo plano.</p>
             <label>Registro
               <select name="range"><option value="narrow">Estrecho (una octava / Do3–Si5)</option><option value="wide">Amplio (tres octavas / Do2–Si6)</option></select></label>
             <label>Preguntas por sesión <input type="number" name="sessionLength" min="5" max="200"></label>
@@ -154,12 +180,24 @@
         <p class="muted small">El progreso se guarda en <code>data\progress.json</code> y las copias diarias en <code>data\backups</code>.</p>
         <div class="actions data-actions">
           <button type="button" id="btn-export">Exportar progreso</button>
+          <button type="button" id="btn-export-draft" hidden>Exportar copia del navegador</button>
           <button type="button" id="btn-restore">Restaurar una copia</button>
           <input type="file" id="restore-file" accept=".json,application/json" hidden>
         </div>
+        <section id="legacy-draft" class="notice" hidden>
+          <h4>Borrador de una versión anterior</h4>
+          <p>Este navegador conserva una copia sin identificar. No se ha mezclado con este historial.</p>
+          <button type="button" id="legacy-export">Exportar borrador anterior</button>
+          <div id="legacy-review" hidden>
+            <label class="check"><input type="checkbox" id="legacy-owner"> Confirmo que este borrador pertenece a este historial y a su misma revisión.</label>
+            <button type="button" id="legacy-preview" disabled>Comparar antes de restaurar</button>
+          </div>
+          <p id="legacy-status" class="small" role="status"></p>
+        </section>
         <p class="small" id="restore-status" role="status" hidden></p>
+        <section class="notice small" id="restore-review" aria-label="Copia alternativa" hidden></section>
         <button type="button" id="btn-load-server">Exportar copia local y cargar el servidor</button>
-        <p class="muted small">Si hay un conflicto de guardado, esta opción descarga el borrador de la ventana y abre el historial guardado.</p>
+        <p class="muted small">En un conflicto, descarga el borrador y comprueba el archivo antes de abrir el historial del servidor.</p>
         <h3>Diagnóstico</h3>
         <details id="piano-check">
           <summary>Comprobar piano, pedales y sonido</summary>
@@ -169,7 +207,7 @@
           <p>Con el volumen bajo, envía una nota para comprobar que la oyes por la salida elegida. No se graba audio ni se guarda esta prueba.</p>
           <button type="button" id="btn-check-audio">Enviar nota suave</button>
           <p id="check-audio" class="small" role="status"></p>
-          <p>Latencia al tocar (sin micrófono): con «Oír lo que toco» activado, toca notas cortas y firmes. Si tu instrumento tiene sonido propio, déjalo bajo como referencia instantánea: oír dos ataques separados indica retraso. ¿Cómo lo notas?</p>
+          <p>Para valorar el retraso sin micrófono, escucha una sola salida y toca notas cortas con «Oír lo que toco» activado. Si el piano también suena por sí mismo, dos ataques pueden confundirte. ¿Cómo lo notas?</p>
           <div id="latency-verdict">
             <button type="button" data-verdict="immediate">Inmediato</button>
             <button type="button" data-verdict="slight">Ligero retraso</button>
@@ -177,7 +215,7 @@
           </div>
           <p id="check-latency" class="small" role="status"></p>
         </details>
-        <p class="muted small">El búfer de Pianoteq no es la latencia total. Los tiempos del navegador son estimaciones del controlador, no mediciones acústicas.</p>
+        <p class="muted small">El búfer de Pianoteq cubre una parte de la latencia. El controlador y el navegador ofrecen estimaciones. Para conocer el retraso físico hace falta una medición externa.</p>
         <button id="btn-diagnostics">Ver diagnóstico</button>
         <pre id="diagnostics"></pre>
       </div>
@@ -191,10 +229,10 @@
       <button type="button" data-song-import-close>Cerrar</button>
     </header>
     <div class="song-import-drop" data-song-import-drop>
-      <p><b>Arrastra aquí</b> uno o varios archivos <code>.json</code>; puedes soltar con ellos el PDF original y el informe de la IA.</p>
+      <p><b>Arrastra aquí</b> uno o varios archivos <code>.json</code> de Oído. Conserva el original y el informe de transcripción fuera de la aplicación.</p>
       <div class="song-import-row">
         <button type="button" class="primary" data-song-import-pick>Elegir archivos…</button>
-        <input type="file" multiple accept=".json,.pdf,.md,.txt,application/json" data-song-import-files hidden>
+        <input type="file" multiple accept=".json,application/json" data-song-import-files hidden>
         <details data-song-import-paste-box><summary>Pegar el JSON</summary>
           <textarea data-song-import-paste rows="6" aria-label="JSON de la canción" placeholder='{ "title": "…", "rh": "…", "lh": "…" }'></textarea>
           <button type="button" data-song-import-paste-add>Comprobar</button>
@@ -202,6 +240,10 @@
       </div>
     </div>
     <p data-song-import-message role="status" aria-live="polite"></p>
+    <details data-song-import-history>
+      <summary>Historial de importaciones y recuperación</summary>
+      <div class="small" data-song-import-log></div>
+    </details>
     <div data-song-import-intro class="song-import-intro">
       <ol>
         <li><a href="/api/ai-kit" download>Descarga el kit de transcripción para IA</a>: especificación, validador, prompt y ejemplos.</li>
@@ -217,6 +259,18 @@
     </footer>
   </dialog>
 
+  <dialog id="draft-dialog" aria-labelledby="draft-title" aria-describedby="draft-instructions">
+    <h2 id="draft-title">Protege tu borrador</h2>
+    <p id="draft-instructions">Guarda el archivo descargado y selecciónalo para comprobarlo. Se compara en este equipo. Mientras tanto se mantiene tu historial local.</p>
+    <button type="button" id="btn-check-draft">Seleccionar mi descarga</button>
+    <input type="file" id="check-draft-file" accept=".json,application/json" hidden>
+    <p id="draft-check-result" role="status" class="small"></p>
+    <p class="small muted">Al cargar el servidor se abrirá el historial guardado en disco. Los dos historiales seguirán separados.</p>
+    <div class="actions">
+      <button type="button" id="btn-draft-cancel" autofocus>Conservar el borrador</button>
+      <button type="button" id="btn-draft-confirm" class="primary" disabled>Cargar el servidor</button>
+    </div>
+  </dialog>
   <dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">
     <h2 id="restore-title">Restaurar una copia</h2>
     <p id="restore-filename" class="small muted"></p>
@@ -227,6 +281,7 @@
     <p id="restore-description">La copia sustituirá el historial actual. Oído guardará antes el historial de este equipo y conservará sus ajustes de sonido y MIDI.</p>
     <p class="small" id="restore-error" role="alert" hidden></p>
     <div class="actions">
+      <button type="button" id="btn-restore-packed" hidden>Descargar copia compacta</button>
       <button type="button" id="btn-restore-cancel" autofocus>Cancelar</button>
       <button type="button" id="btn-restore-confirm" class="primary">Restaurar historial</button>
     </div>

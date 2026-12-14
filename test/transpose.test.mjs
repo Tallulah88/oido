@@ -142,14 +142,16 @@ test('range warnings include optional and ornamental notes, without changing oct
   assert.ok(pianoRange(songMaterial(s, { songTranspose: -1 }).model).some((n) => n.midi === 20));
 });
 
-test('original progress scopes are unchanged and transpositions are separate and persistent', () => {
+test('the effective arrangement and transport are separate, persistent scopes', () => {
   const { added } = registerLibrary([{ file: 'control.json', song: base() }]);
   const settings = { song: added[0], songMode: 'study', songHand: 'both', songTranspose: 0 };
-  const old = 'songs|study|both|level:1';
-  assert.equal(practiceScope('songs', settings, 1), old);
+  const old = practiceScope('songs', settings, 1);
+  assert.match(old,/^songs\|study\|both\|all/);
+  assert.ok(old.includes(`|${added[0]}|`));
   const shifted = { ...settings, songTranspose: 2, songTransposeKey: 'C' };
   const scope = practiceScope('songs', shifted, 1);
-  assert.equal(scope, 'songs|study|both|transpose:2:C|level:1');
+  assert.notEqual(scope,old);
+  assert.ok(scope.includes('|transpose:2:C|'));
   const normalized = normalizeProgress({ settings: shifted });
   assert.equal(normalized.settings.songTranspose, 2);
   assert.equal(practiceScope('songs', normalized.settings, 1), scope);

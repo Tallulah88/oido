@@ -5,6 +5,8 @@
 //   questionScript(q, {withContext}) / contextScript(q) / resolutionScript(q) / introScript(item, ctx)
 //   targetsFor(q) -> MIDI notes to highlight when revealing
 import { pc, pcName, DEGREES, cadence, minorCadence, resolution, noteName, MAJOR } from './theory.js';
+import { degreePitch, spelled } from './score.js';
+import { realize, alignBass } from './harmonic-model.js';
 import { reading, rhythm } from './musical.js';
 import { apply } from './apply.js';
 import { songs } from './songs.js';
@@ -16,6 +18,17 @@ const FUNC_ORDER = [[0, 7], [4], [5], [2], [9], [11], [10], [3], [8], [6], [1]];
 const cumulative = (order) => order.map((_, i) => order.slice(0, i + 1).flat());
 
 export const TONICS = { C: 60, 'D♭': 61, D: 62, 'E♭': 63, E: 64, F: 65, 'F♯': 66, G: 55, 'A♭': 56, A: 57, 'B♭': 58, B: 59 };
+
+// DEGREES names the written step (e.g. ♯4, not ♭5) for each intentional chromatic target.
+export function tonalName(key, tonic, midi, sys = 'es', octave = false, degree) {
+  const step = degree ?? Number(DEGREES[pc(midi - tonic)].at(-1));
+  const n = degreePitch(key ?? pcName(tonic, 'en'), step, midi);
+  if (!n) return noteName(midi, sys, octave);
+  return spelled(n, sys) + (octave ? n.octave : '');
+}
+
+export const tonicName = (key, sys, midi = TONICS[key]) => tonalName(key, midi, midi, sys, false, 1);
+const inKey = (q, n, sys, octave = false) => tonalName(q.key, q.tonic, n, sys, octave);
 
 /** Key of the session: fixed, or random and changing every N questions (a new cadence is played then). */
 function nextKey({ settings, session, rand }) {
@@ -75,13 +88,19 @@ export const functional = {
     return [...this.contextScript(q), ev(2.9, q.target, 1.0), ev(4.2, q.target, 1.0),
       ...this.resolutionScript(q).map((e) => ({ ...e, t: e.t + 5.4 }))];
   },
-  describe(q, sys) { return `${DEGREES[q.item]} · ${noteName(q.target, sys, q.exact)}`; },
+  introTextFor(item, settings, sys) {
+    const key = settings.fixedKey, tonic = TONICS[key] ?? 60;
+    const target = tonalName(key, tonic, tonic + item, sys);
+    return `En ${tonicName(key, sys, tonic)} mayor, el grado <b>${DEGREES[item]}</b> es ${target}. Escúchalo y sigue una forma de volver a la tónica.`;
+  },
+  describe(q, sys) { return `${DEGREES[q.item]} · ${inKey(q, q.target, sys, q.exact)}`; },
   answerText(q, midi, sys) {
     const degree = pc(midi - q.tonic);
     if (q.exact && degree === q.item) return 'El grado es correcto; busca la misma altura en otra octava.';
-    return `${DEGREES[degree]} (${noteName(midi, sys, q.exact)})`;
+    if (!MAJOR.includes(degree)) return `Tecla a ${degree} ${degree === 1 ? 'semitono' : 'semitonos'} sobre la tónica, sin contar octavas`;
+    return `${DEGREES[degree]} (${inKey(q, midi, sys, q.exact)})`;
   },
-  contextText(q, sys) { return `Tonalidad: ${pcName(q.tonic, sys)} mayor`; },
+  contextText(q, sys) { return `Tonalidad: ${tonicName(q.key, sys, q.tonic)} mayor`; },
   hasContext: true,
 };
 
@@ -206,11 +225,15 @@ export const chords = {
   },
   introScript(item) { return this.correctionScript(this.lessonQuestion(item)).events; },
   resolutionScript() { return []; },
-  describe(q, sys) { return `${pcName(q.root, sys)} · ${this.itemLabel(q.item)}${q.exactBass ? ` · bajo ${pcName(q.targets[0], sys)}` : ''}`; },
+  pitchName(q, midi, sys, octave = true) {
+    const index = CHORDS[q.item].offsets.indexOf(pc(midi - q.root));
+    return index < 0 ? noteName(midi, sys, octave) : tonalName(pcName(q.root, 'en'), q.root, midi, sys, octave, 1 + 2 * index);
+  },
+  describe(q, sys) { return `${pcName(q.root, sys)} · ${this.itemLabel(q.item)}${q.exactBass ? ` · bajo ${this.pitchName(q, q.targets[0], sys, false)}` : ''}`; },
   answerText(q, notes, sys) {
     const result = this.evaluate(q, notes);
-    return result.answer === q.item && !result.bassOk ? `El acorde es correcto; el bajo era ${pcName(q.targets[0], sys)}`
-      : notes.map((n) => noteName(n, sys)).join(' · ');
+    return result.answer === q.item && !result.bassOk ? `El acorde es correcto; el bajo era ${this.pitchName(q, q.targets[0], sys, false)}`
+      : notes.map((n) => this.pitchName(q, n, sys, false)).join(' · ');
   },
   contextText(q, sys) { return `Raíz: ${pcName(q.root, sys)} · ${q.targets.length} clases de nota · ${q.exactBass ? 'reproduce también la inversión (nota más grave)' : `${q.inversion ? `${q.inversion}.ª inversión` : 'posición fundamental'} · se aceptan otras octavas`}`; },
   prompt: 'Toca todas las notas y mantenlas un instante',
@@ -240,7 +263,9 @@ export const melodies = {
       offsets.push(scaleNote(degree));
     }
     const targets = offsets.map((n) => anchor + n - offsets[0]);
-    return { item, anchor, targets, target: targets[0], variant: `${anchor}:${offsets.map((n) => n - offsets[0]).join(',')}` };
+    const tonic = anchor - offsets[0];
+    const key = Object.keys(TONICS).find((k) => pc(TONICS[k]) === pc(tonic));
+    return { item, anchor, targets, tonic, key, target: targets[0], variant: `${anchor}:${offsets.map((n) => n - offsets[0]).join(',')}` };
   },
   evaluate(q, notes) {
     const errorPosition = q.targets.findIndex((n, i) => notes[i] !== n);
@@ -253,13 +278,16 @@ export const melodies = {
     return this.questionScript(q).events;
   },
   resolutionScript() { return []; },
-  describe(q, sys) { return q.targets.map((n) => noteName(n, sys, true)).join(' → '); },
+  pitchName(q, midi, sys) {
+    return q.tonic != null && MAJOR.includes(pc(midi - q.tonic)) ? inKey(q, midi, sys, true) : noteName(midi, sys, true);
+  },
+  describe(q, sys) { return q.targets.map((n) => this.pitchName(q, n, sys)).join(' → '); },
   answerText(q, notes, sys) {
     const i = q.targets.findIndex((n, index) => notes[index] !== n);
     if (i < 0) return 'La frase tiene otra longitud';
-    return `Nota ${i + 1}: tocaste ${noteName(notes[i], sys, true)}; era ${noteName(q.targets[i], sys, true)}`;
+    return `Nota ${i + 1}: tocaste ${this.pitchName(q, notes[i], sys)}; era ${this.pitchName(q, q.targets[i], sys)}`;
   },
-  contextText(q, sys) { return `Primera nota: ${noteName(q.anchor, sys, true)} · ${q.targets.length} notas · misma octava · ritmo libre`; },
+  contextText(q, sys) { return `Primera nota: ${this.pitchName(q, q.anchor, sys)} · ${q.targets.length} notas · cada nota en el registro en que sonó · ritmo libre`; },
   prompt: 'Reproduce la frase completa, una nota cada vez',
   introText: 'Escucha toda la frase antes de tocar. Recuerda su dirección y sus distancias, no solo las teclas. La primera nota es una referencia; aquí se evalúa el orden y la altura, no el ritmo.',
   hasContext: false,
@@ -294,9 +322,9 @@ const PROG_LEVELS = [
 ];
 const MINOR_LEVEL = PROG_LEVELS.findIndex((l) => l.minor);
 const FUNCTION_TEXT = {
-  0: ['tónica', 'el punto de reposo. I–V–I sale de casa, crea tensión y vuelve: V–I es la <b>cadencia perfecta</b>.', [0, 7, 0]],
+  0: ['tónica', 'el punto de reposo. En este final V–I los acordes están en posición fundamental y la voz superior llega a la tónica. Es una <b>cadencia auténtica perfecta</b>.', [0, 7, 0]],
   7: ['dominante', 'la tensión que pide volver a I. Si la frase se detiene en V queda abierta: es una <b>semicadencia</b>.', [0, 0, 7]],
-  5: ['subdominante', 'se aleja de la tónica sin la urgencia de V; prepara la dominante o vuelve a I. IV–I es la <b>cadencia plagal</b> («amén»).', [0, 5, 0]],
+  5: ['subdominante', 'se aleja de la tónica sin la urgencia de V; prepara la dominante o vuelve a I. Aquí el cierre IV–I forma una <b>cadencia plagal</b> («amén»).', [0, 5, 0]],
   9: ['relativo menor de la tónica', 'comparte dos notas con I y suena a reposo oscurecido. Si V va a vi en lugar de a I, la resolución engaña: <b>cadencia rota</b>.', [0, 5, 7, 9]],
   2: ['predominante', 'como IV, prepara la dominante. ii–V–I es uno de los giros más frecuentes de la música tonal, del coral al jazz.', [0, 2, 7, 0]],
   [MINOR_ITEM]: ['tónica menor', 'el reposo en modo menor. La dominante sigue siendo mayor (con sensible), por eso V–i suena tan conclusivo.', [0, 7, 0]],
@@ -315,46 +343,40 @@ function bassOffset(code, minor) {
   return pc(triad[chordInv(code)]);
 }
 
-/** Close-position upper voices (G3–G5) with the smallest total motion; a repeated chord changes position. */
+// Cache the small, finite teaching bank. Return a copy so a lesson cannot alter a later test.
+const realizations = new Map();
 function voiceProgression(tonic, minor, degrees) {
-  const triads = TRIADS[minor ? 'minor' : 'major'];
-  let prev = null, prevDegree = null;
-  return degrees.map((d) => {
-    const root = chordRoot(d), inv = chordInv(d);
-    const pcs = (triads[root] ?? [root, root + 4, root + 7]).map((x) => pc(tonic + x));
-    // V⁶ already has the leading tone in the bass: double the root or the fifth instead of the leading tone.
-    const orders = root === 7 && inv === 1 ? [[pcs[0], pcs[2], pcs[0]], [pcs[2], pcs[0], pcs[2]]]
-      : [0, 1, 2].map((r) => [...pcs.slice(r), ...pcs.slice(0, r)]);
-    const options = [];
-    for (const order of orders) {
-      for (let low = 55; low < 67; low++) {
-        if (pc(low) !== order[0]) continue;
-        const notes = [low];
-        for (const p of order.slice(1)) { let n = notes.at(-1) + 1; while (pc(n) !== p) n++; notes.push(n); }
-        if (notes[2] - notes[0] <= 12) options.push(notes);
-      }
-    }
-    const cost = (v) => prev ? v.reduce((s, n, i) => s + Math.abs(n - prev[i]), 0) + (d === prevDegree && v.join() === prev.join() ? 100 : 0)
-      : Math.abs(v.reduce((s, n) => s + n, 0) / 3 - 66);
-    const upper = options.sort((a, b) => cost(a) - cost(b) || a[0] - b[0])[0];
-    prev = upper; prevDegree = d;
-    return { bass: 43 + pc(tonic + bassOffset(d, minor) - 43), upper };
-  });
+  const key = [pc(tonic), minor, ...degrees].join(':');
+  if (!realizations.has(key)) {
+    const triads = TRIADS[minor ? 'minor' : 'major'];
+    const chords = degrees.map((code) => ({ code, bass: pc(tonic + bassOffset(code, minor)),
+      pcs: triads[chordRoot(code)].map((x) => pc(tonic + x)) }));
+    const perfect = degrees.at(-2) === 7 && degrees.at(-1) === 0;
+    const path = realize(tonic, chords, perfect);
+    if (!path) throw new RangeError('Sin realización didáctica para esta progresión');
+    if (realizations.size >= 512) realizations.delete(realizations.keys().next().value);
+    realizations.set(key, path);
+  }
+  return realizations.get(key).map(([bass, ...upper]) => ({ bass, upper }));
 }
 
-function cadenceName(degrees, minor) {
+function cadenceName({ degrees, minor, tonic, chords, phraseEnd }) {
   const [a, b] = degrees.slice(-2);
+  const pair = `${chordLabel(a, minor)}–${chordLabel(b, minor)}`;
+  if (!phraseEnd) return `enlace ${pair}`;
   if (b === 7) return 'semicadencia (reposo en V)';
-  if (a === 7 && b === 0) return `cadencia perfecta (V–${minor ? 'i' : 'I'})`;
-  if (chordRoot(a) === 7 && b === 0) return 'cadencia imperfecta (V invertido–I)';
-  if (a === 5 && b === 0) return `cadencia plagal (${minor ? 'iv–i' : 'IV–I'})`;
-  if (a === 7 && b === (minor ? 8 : 9)) return minor ? 'cadencia rota (V–VI)' : 'cadencia rota (V–vi)';
+  if (chordRoot(a) === 7 && chordRoot(b) === 0) {
+    const perfect = a === 7 && b === 0 && pc(chords.at(-1).upper.at(-1) - tonic) === 0;
+    return perfect ? `cadencia perfecta (auténtica, ${pair} con la tónica arriba)` : `cadencia imperfecta (${pair})`;
+  }
+  if (a === 5 && b === 0) return `cadencia plagal (${pair})`;
+  if (a === 7 && b === (minor ? 8 : 9)) return `cadencia rota (${pair})`;
   return 'final abierto';
 }
 
 export const progressions = {
   id: 'progressions', title: 'Progresiones y cadencias', inputMode: 'sequence', listenWhole: true, hasContext: true,
-  subtitle: 'Oye una progresión de acordes y toca el bajo de cada uno. Aprende a reconocer tónica, dominante, subdominante y las cadencias.',
+  subtitle: 'Reproduce el bajo en cualquier octava. Después escucha cómo las voces superiores cambian la armonía sobre un mismo bajo.',
   levels: PROG_LEVELS.map(({ items }) => ({ items })),
   itemLabel(item) { return item >= MINOR_ITEM ? (item === MINOR_ITEM + 7 ? 'V (m)' : ROMAN.minor[pc(item - MINOR_ITEM)]) : chordLabel(item, false); },
   levelLabel(level) {
@@ -368,7 +390,7 @@ export const progressions = {
     const minor = item >= MINOR_ITEM;
     const chords = voiceProgression(tonic, minor, degrees);
     const targets = chords.map((c) => c.bass);
-    return { item, tonic, key, minor, degrees, chords, targets, target: targets[0], variant: `${tonic}:${minor ? 'm' : 'M'}:${degrees.join(',')}` };
+    return { item, tonic, key, minor, degrees, chords, phraseEnd: true, targets, target: targets[0], variant: `${tonic}:${minor ? 'm' : 'M'}:${degrees.join(',')}` };
   },
   templatesFor(item, level) {
     const minor = item >= MINOR_ITEM, offset = minor ? item - MINOR_ITEM : item;
@@ -391,12 +413,14 @@ export const progressions = {
     return { ...q, keyChanged: session.keyChanged };
   },
   evaluate(q, notes) {
-    const played = notes.map((n) => pc(n - q.tonic));
-    let errorPosition = q.degrees.findIndex((d, i) => played[i] !== bassOffset(d, q.minor));
-    if (errorPosition < 0 && notes.length !== q.degrees.length) errorPosition = Math.min(notes.length, q.degrees.length);
-    const offset = q.minor ? q.item - MINOR_ITEM : q.item;
-    const confused = errorPosition >= 0 && errorPosition < played.length && q.degrees[errorPosition] === offset;
-    return { ok: errorPosition < 0, errorPosition, answer: confused ? played[errorPosition] + (q.minor ? MINOR_ITEM : 0) : q.item };
+    const expected = q.degrees.map((d) => bassOffset(d, q.minor));
+    const { ok, positions } = alignBass(expected, notes.map((n) => pc(n - q.tonic)));
+    const offset = q.minor ? MINOR_ITEM : 0;
+    const bass = positions.map(({ result }, i) => [offset + q.degrees[i], result]);
+    const i = positions.findIndex((p) => p.result === 0);
+    const heard = positions[i]?.heard;
+    const answer = bass[i]?.[0] === q.item && Number.isInteger(heard) ? heard + offset : q.item;
+    return { ok, errorPosition: i, heard, answer, bass };
   },
   contextScript(q) {
     return (q.minor ? minorCadence : cadence)(q.tonic).map((ch, i) => ev(i * 0.62, ch, i === 3 ? 1.0 : 0.6, 0.55));
@@ -427,26 +451,31 @@ export const progressions = {
   lessonText(q, sys) {
     const [name, text] = FUNCTION_TEXT[q.item] ?? ['', ''];
     return `<b>${this.itemLabel(q.item)}</b> · ${name}: ${text} Escucha la progresión ${this.romans(q).join('–')}
-      en ${pcName(q.tonic, sys)} ${q.minor ? 'menor' : 'mayor'} y después toca el bajo de cada acorde, en orden.`;
+      en ${tonicName(q.key, sys, q.tonic)} ${q.minor ? 'menor' : 'mayor'} y después toca el bajo de cada acorde, en orden.`;
   },
   introScript(item, ctx) { return this.correctionScript(this.lessonQuestion(item, ctx.settings)).events; },
   resolutionScript() { return []; },
+  pitchName(q, midi, sys, octave = true) {
+    return inKey(q, midi, sys, octave);
+  },
   romans(q) { return q.degrees.map((d) => chordLabel(d, q.minor)); },
   describe(q, sys) {
-    return `${this.romans(q).join('–')} · ${q.targets.map((n) => pcName(n, sys)).join(' ')} · ${cadenceName(q.degrees, q.minor)}`;
+    return `${this.romans(q).join('–')} · ${q.targets.map((n) => inKey(q, n, sys)).join(' ')} · ${cadenceName(q)}`;
   },
   answerText(q, notes, sys) {
-    const { errorPosition: i } = this.evaluate(q, notes);
-    if (i < 0 || i >= notes.length) return `La progresión tiene ${q.targets.length} acordes`;
-    const roman = (n) => ROMAN[q.minor ? 'minor' : 'major'][pc(n - q.tonic)];
-    // With inversions a bass note is not a root: name the expected chord, not a guess for the played note.
-    if (q.degrees.some(chordInv)) return `Acorde ${i + 1}: tocaste ${pcName(notes[i], sys)}; el bajo era ${pcName(q.targets[i], sys)} (${chordLabel(q.degrees[i], q.minor)})`;
-    return `Acorde ${i + 1}: tocaste ${pcName(notes[i], sys)} (${roman(notes[i])}); era ${pcName(q.targets[i], sys)} (${roman(q.targets[i])})`;
+    const { errorPosition: i, heard } = this.evaluate(q, notes);
+    if (i < 0) return notes.length === q.targets.length ? 'Compara el recorrido del bajo con el modelo'
+      : `La progresión tiene ${q.targets.length} acordes. Has tocado ${notes.length} notas`;
+    const expected = `${inKey(q, q.targets[i], sys)} (${chordLabel(q.degrees[i], q.minor)})`;
+    if (heard === null) return `Falta el bajo del acorde ${i + 1} · ${expected}`;
+    if (heard === undefined) return `Escucha el bajo del acorde ${i + 1} · ${expected}`;
+    const played = inKey(q, q.tonic + heard, sys);
+    return `Acorde ${i + 1}: tocaste ${played}; el bajo era ${expected}`;
   },
   contextText(q, sys) {
-    return `Tonalidad: ${pcName(q.tonic, sys)} ${q.minor ? 'menor' : 'mayor'} · ${q.targets.length} acordes`;
+    return `Tonalidad: ${tonicName(q.key, sys, q.tonic)} ${q.minor ? 'menor' : 'mayor'} · ${q.targets.length} acordes`;
   },
-  prompt: 'Toca el bajo de cada acorde, en orden (cualquier octava)',
+  prompt: 'Reproduce el bajo de cada acorde, en orden (cualquier octava)',
 };
 
 export const EXERCISES = { functional, intervals, chords, progressions, melodies, reading, rhythm, apply, songs, absolute };

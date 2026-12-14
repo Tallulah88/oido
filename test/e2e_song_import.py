@@ -1,6 +1,4 @@
-"""JSON song import in real Edge: batch of files (valid, a new version of a library song, a broken one) with the original
-PDF paired by name, preview and playback before importing, the update that keeps the song's identity (progress), the
-original PDF reachable from the card, undo, files dropped on the home screen, pasted JSON and the AI kit download.
+"""JSON song import in Edge. Reject unsupported files, preview and listen, preserve identity, undo, drop, paste and download the kit.
 python test/e2e_song_import.py [--headed]
 """
 import argparse
@@ -11,6 +9,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from browser_lab import edge, isolated_context
 from playwright.sync_api import sync_playwright
 import fixtures
 
@@ -42,8 +41,8 @@ def cards(page):
 def run(url, data, headed=False):
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
-        ctx = browser.new_context(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'], accept_downloads=True)
+        browser = edge(p, headed)
+        ctx = isolated_context(browser, viewport={'width': 1280, 'height': 900}, accept_downloads=True)
         page = ctx.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
@@ -61,7 +60,7 @@ def run(url, data, headed=False):
         version = json.loads(kit.read('VERSION.json'))
         assert version['formato'] == 3 and version['formatosAceptados'] == [1, 2, 3], version
 
-        # A batch: one new song with its PDF (paired by name), a new version of a library song and a broken file.
+        # Reject mixed selections before processing the JSON batch.
         page.get_by_role('button', name='Importar canciones (JSON)').click()
         page.wait_for_selector('#song-import[open]')
         folder = Path(data) / 'in'
@@ -71,15 +70,17 @@ def run(url, data, headed=False):
         (folder / EXAMPLE.name).write_text(EXAMPLE.read_text(encoding='utf-8'), encoding='utf-8')
         (folder / FORMAT3_EXAMPLE.name).write_text(FORMAT3_EXAMPLE.read_text(encoding='utf-8'), encoding='utf-8')
         (folder / '05-expresion-swing-pedal.pdf').write_bytes(PDF)
-        page.set_input_files('[data-song-import-files]', [str(folder / n) for n in ['noche-de-paz-revisada.json', 'rota.json', EXAMPLE.name, FORMAT3_EXAMPLE.name, '05-expresion-swing-pedal.pdf']])
+        page.set_input_files('[data-song-import-files]', [str(folder / EXAMPLE.name), str(folder / '05-expresion-swing-pedal.pdf')])
+        page.wait_for_function('() => document.querySelector("[data-song-import-message]").textContent.includes("Solo se importan")')
+        assert page.locator('.song-import-item').count() == 0
+        assert page.locator('[data-asset],[data-pages]').count() == 0
+        page.set_input_files('[data-song-import-files]', [str(folder / n) for n in ['noche-de-paz-revisada.json', 'rota.json', EXAMPLE.name, FORMAT3_EXAMPLE.name]])
         page.wait_for_function('() => document.querySelectorAll(".song-import-item:not([data-state=checking])").length === 4')
-        page.wait_for_function('() => !document.querySelector("#song-import").innerText.includes("Subiendo")')
         found = cards(page)
         assert [c['state'] for c in found] == ['ok', 'error', 'ok', 'ok'], found
         assert found[0]['choice'] == 'update:noche.json', found[0]
         assert 'Otra versión de «Noche de paz»' in found[0]['text']
         assert 'compás 1' in found[1]['text'] and 'dura 2 pulsos' in found[1]['text'], found[1]['text']
-        assert 'PDF: 05-expresion-swing-pedal.pdf' in found[2]['text'], found[2]['text']
         for feature in ['Swing', 'Pedal', 'Arpegio entre los dos pentagramas', 'Notas opcionales']:
             assert feature in found[2]['text'], feature
         for feature in ['Ligaduras entre notas opcionales y obligatorias', 'Paréntesis editoriales', 'Final libre dentro del compás', 'Acorde de cierre extendido']:
@@ -92,7 +93,6 @@ def run(url, data, headed=False):
         assert page.locator('[data-svg="3"] .pedal-down').count() >= 2
         assert page.locator('[data-svg="3"] .arpeggio-joint').count() == 1
         assert page.locator('[data-svg="3"] .optional-note').count() >= 1
-        page.fill('[data-pages="3"]', '1-2')
         page.click('[data-play="3"]')
         page.wait_for_function('() => document.querySelector("[data-play=\'3\']").textContent.includes("Parar")')
         page.click('[data-play="3"]')
@@ -115,33 +115,25 @@ def run(url, data, headed=False):
         saved = json.loads((Path(data) / 'songs' / 'noche.json').read_text(encoding='utf-8'))
         assert saved['lh'] == VERSION['lh']
 
-        # «Practicar» closes the import and selects the song, whose card links to its original PDF at the chosen page.
+        # Practice keeps working without any link to an external document.
         page.click(f'[data-practice="{new["id"]}"]')
         page.wait_for_selector('#song-import', state='hidden')
         assert page.input_value('[data-song]') == str(new['id'])
         page.locator('#card-songs').screenshot(path=OUT / 'song-import-card.png')
-        page.locator('#card-songs').screenshot(path=OUT / 'song-import-card.png')
-        link = page.locator('#card-songs .song-originals a').first
-        assert 'págs. 1-2' in link.inner_text()
-        href = link.get_attribute('href')
-        assert href.endswith('#page=1'), href
-        res = page.request.get(url + href.split('#')[0])
-        assert res.status == 200 and res.headers['content-type'] == 'application/pdf'
+        assert page.locator('#card-songs .song-originals, a[href*="song-library/asset"]').count() == 0
+        assert not (Path(data) / 'song-assets').exists()
         page.select_option('[data-song-key]', 'D')
-        assert 'no transportada' in link.inner_text()
-        assert link.get_attribute('href') == href, 'transporting never replaces the source PDF'
         page.click('[data-song-restore]')
         assert page.locator('#card-songs [data-practice-setting="songRepeats"]').count() == 0  # no repeats in this example
 
         # Undo the whole import: the version goes back, the new song leaves the library.
         page.get_by_role('button', name='Importar canciones (JSON)').click()
         page.wait_for_selector('#song-import[open]')
+        page.click('[data-song-import-history] summary')
+        page.once('dialog', lambda d: d.accept())
+        page.click('[data-song-import-log] [data-reverse]')
+        page.get_by_text('Importación deshecha', exact=True).wait_for(timeout=5000)
         page.click('[data-song-import-close]')
-        page.evaluate('''async () => {
-            const h = await (await fetch('/api/song-library/history')).json();
-            const r = await fetch('/api/song-library/undo', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: h.history[0].id }) });
-            if (!r.ok) throw new Error('undo failed');
-        }''')
         assert json.loads((Path(data) / 'songs' / 'noche.json').read_text(encoding='utf-8')) == NOCHE
 
         # JSON dropped on the home screen opens the import with it; a pasted JSON (inside a ``` block) works too.
@@ -166,10 +158,31 @@ def run(url, data, headed=False):
         page.click('[data-song-import-install]')
         page.wait_for_selector('.song-import-done')
         assert '2 canciones importadas' in page.inner_text('.song-import-done')
+        page.click('[data-song-import-close]')
+        # A manual, byte-identical rename remains independent until the user chooses the history.
+        before = Path(data) / 'songs' / 'noche.json'
+        after = before.with_name('traslado.json')
+        original = before.read_bytes()
+        before.rename(after)
+        page.reload()
+        page.wait_for_selector('#card-songs')
+        def current_id():
+            return next(o['id'] for o in song_options(page) if o['text'].startswith('Noche de paz'))
+        detached=current_id()
+        assert detached!=noche_id
+        page.click('[data-song-import]')
+        page.click('[data-song-import-history] summary')
+        for action,wanted in [('Recuperar historial',noche_id),('Deshacer asociación',detached)]:
+            page.once('dialog',lambda d:d.accept())
+            page.get_by_role('button',name=action).click()
+            page.wait_for_function("""n=>[...document.querySelectorAll('[data-song] option')].some(
+                e=>e.textContent.startsWith('Noche de paz') && +e.value===n)""",arg=wanted,timeout=5000)
+            assert current_id()==wanted
+            assert after.read_bytes()==original and not before.exists()
         browser.close()
     unexpected = [e for e in errors if 'favicon' not in e]
     assert not unexpected, unexpected
-    print('SONG IMPORT E2E OK: batch, pairing, preview, playback, update keeping id, original PDF, undo, drop and paste')
+    print('SONG IMPORT E2E OK: JSON-only batch, preview, playback, update keeping id, undo, drop, paste and reversible associations')
 
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from browser_lab import edge, isolated_context
 from playwright.sync_api import sync_playwright, expect
 import fixtures
 from e2e_pieces import phase, take, press, play_study, play_tempo, report, wait_phase
@@ -46,9 +47,8 @@ def set_semitones(page, n):
 def run(url):
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=True,
-                                    args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
-        context = browser.new_context(viewport={'width': 1280, 'height': 1000}, permissions=['midi', 'midi-sysex'])
+        browser = edge(p)
+        context = isolated_context(browser, viewport={'width': 1280, 'height': 1000})
         page = context.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(url)
@@ -79,7 +79,8 @@ def run(url):
         assert '1 intento' in page.locator('#card-songs .level-detail').text_content()
         page.locator('[data-song-restore]').click()
         assert material(page)['scope'] == original['scope']
-        assert 'Todavía sin tocar' in page.locator('#card-songs .level-detail').text_content()
+        detail = page.locator('#card-songs .level-detail').text_content()
+        assert 'Sin intentos comparables en esta selección' in detail and '1 intento' not in detail, detail
         page.select_option('[data-practice-setting="songMode"]', 'tempo')
         page.select_option('[data-practice-setting="songHand"]', 'right')
         page.select_option('[data-song-key]', 'C')
@@ -157,9 +158,23 @@ def run(url):
               window.samplePower=()=>{const b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);
                 return Math.sqrt(b.reduce((t,v)=>t+v*v,0)/b.length);}; }''')
             page.click('#btn-repeat')
-            page.wait_for_timeout((first_music + .15) * 1000)
+            # Align to the render clock. A fixed delay after clicking includes score layout,
+            # voice creation and any pending route change, and can sample the count-in silence.
+            page.wait_for_function('() => Number.isFinite(oido.trainer.playback?.startAt)')
+            samples = page.evaluate("""async first => {
+                const s=oido.sound.samples,t=oido.trainer.playback.startAt+first;
+                const end=performance.now()+1000*(first+2), rms=[];
+                while (performance.now()<end) {
+                    const relative=s.ctx.currentTime-t;
+                    if (relative>.25) break;
+                    if (relative>=.055) rms.push(samplePower());
+                    await new Promise(resolve=>setTimeout(resolve,12));
+                }
+                return rms;
+            }""",first_music)
             assert phase(page) == 'playing', phase(page)
-            power = page.evaluate('samplePower()')
+            assert len(samples)>=3, 'Could not observe the first attack on the render clock'
+            power=sorted(samples)[len(samples)//2]
             assert power > 1e-5, f'No actual audio at start of model ({n} semitones): {power}'
             assert material(page)['bars'] == 86
             home(page)

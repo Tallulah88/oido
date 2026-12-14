@@ -1,44 +1,41 @@
-# Copia privada de lo que Git no contiene: progreso, IR, muestras renderizadas y,
-# opcionalmente, el estado Warm de Pianoteq (puede contener datos de licencia).
-# Uso: powershell -ExecutionPolicy Bypass -File tools\backup-private.ps1 -Destination D:\Copias [-IncludeLicensed]
-# Guarda el ZIP fuera del repositorio y, preferiblemente, en otro disco o servicio privado. No lo subas a GitHub.
+﻿# Copia privada. -Verify admite -ExtractTo solo para un directorio nuevo.
+[CmdletBinding(DefaultParameterSetName='Create')]
 param(
-  [Parameter(Mandatory = $true)][string]$Destination,
-  [switch]$IncludeLicensed
+  [Parameter(Mandatory=$true,ParameterSetName='Create')][string]$Destination,
+  [Parameter(ParameterSetName='Create')][switch]$IncludeLicensed,
+  [Parameter(Mandatory=$true,ParameterSetName='Verify')][string]$Verify,
+  [Parameter(ParameterSetName='Verify')][string]$ExtractTo
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$root = Split-Path -Parent $PSScriptRoot
-$dest = [IO.Path]::GetFullPath($Destination)
-if ($dest.StartsWith([IO.Path]::GetFullPath($root), [StringComparison]::OrdinalIgnoreCase)) {
-  throw 'El destino debe estar fuera del repositorio para no versionar datos privados.'
-}
-New-Item -ItemType Directory -Force $dest | Out-Null
-$stage = Join-Path ([IO.Path]::GetTempPath()) ("oido-backup-" + [guid]::NewGuid())
-$items = @(
-  @{ From = Join-Path $root 'data'; To = 'data' },
-  @{ From = Join-Path $root 'public\ir'; To = 'public\ir' },
-  @{ From = Join-Path $root 'public\samples'; To = 'public\samples' }
-)
-if ($IncludeLicensed) { $items += @{ From = Join-Path $env:LOCALAPPDATA 'Oido\runtime\live-warm'; To = 'localappdata\Oido\runtime\live-warm' } }
-try {
-  $copied = @()
-  foreach ($item in $items) {
-    if (-not (Test-Path $item.From)) { Write-Warning "No existe: $($item.From)"; continue }
-    $target = Join-Path $stage $item.To
-    New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
-    # Shared read: Oído may be running; the server writes progress by atomic rename.
-    Copy-Item $item.From $target -Recurse
-    $copied += $item.To
+$program = Join-Path $PSScriptRoot 'private-backup.mjs'
+$node = (Get-Command node -ErrorAction SilentlyContinue).Source
+if (-not $node) { $node = Join-Path $env:ProgramFiles 'nodejs\node.exe' }
+if ($PSCmdlet.ParameterSetName -eq 'Create') {
+  Write-Warning 'Solo se copian los archivos guardados en disco. Revisa antes los borradores del navegador. Guarda el ZIP en un destino privado.'
+  $arguments = @('create',[IO.Path]::GetFullPath($Destination))
+  if ($IncludeLicensed) {
+    Write-Warning 'Puede incluir licencias de Pianoteq. No compartas la copia.'
+    $arguments += '--include-licensed'
   }
-  if (-not $copied) { throw 'No había nada que copiar.' }
-  $zip = Join-Path $dest ("oido-private-{0:yyyyMMdd-HHmmss}.zip" -f (Get-Date))
-  Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
-  $check = [IO.Compression.ZipFile]::OpenRead($zip)
-  try { $count = $check.Entries.Count } finally { $check.Dispose() }
-  $files = (Get-ChildItem $stage -Recurse -File).Count
-  if ($count -lt $files) { throw "El ZIP contiene $count entradas; se esperaban $files." }
-  Write-Output "Copia creada: $zip ($files archivos: $($copied -join ', '))"
-} finally {
-  Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+} else {
+  $arguments = @('verify',[IO.Path]::GetFullPath($Verify))
+  if ($ExtractTo) { $arguments += [IO.Path]::GetFullPath($ExtractTo) }
+}
+$previousEncoding = [Console]::OutputEncoding
+try {
+  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+  $reply = & $node $program @arguments
+  if ($LASTEXITCODE -ne 0) { throw 'La operación no terminó correctamente. Conserva los originales.' }
+  $result = $reply | ConvertFrom-Json
+} finally { [Console]::OutputEncoding = $previousEncoding }
+if ($result.legacy) {
+  Write-Warning 'Copia sin manifiesto. El inventario actual no acredita su integridad original.'
+  $result.inventory | Format-Table path,bytes
+} else {
+  Write-Output "Verificación SHA-256 completada. $($result.files) archivos, $($result.bytes) bytes."
+  if ($result.archive) { Write-Output "Copia creada en $($result.archive)" }
+  if ($result.extracted) { Write-Output "Archivos recuperados en $($result.extracted)" }
+  if ($result.compatible -eq $false -or $result.progressVersion -eq 'unknown') {
+    Write-Warning 'No se ha podido confirmar la compatibilidad del historial. No lo instales sobre tus datos.'
+  }
 }

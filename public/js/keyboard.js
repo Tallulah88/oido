@@ -8,10 +8,32 @@ export class Keyboard {
   constructor(el, { low = 36, high = 96, onPress = () => {}, onRelease = () => {} } = {}) {
     this.el = el; this.onPress = onPress; this.onRelease = onRelease;
     this.keys = new Map();
+    this.owners = new Map();
     this.setRange(low, high);
   }
 
+  // Pointer capture can send both pointerup and lostpointercapture. A key can also
+  // be held at the same time by a touch, a computer key and an accessible button.
+  press(owner,n) {
+    if (this.owners.has(owner)) return;
+    const first = ![...this.owners.values()].includes(n);
+    this.owners.set(owner,n);
+    if (first) this.onPress(n);
+  }
+
+  release(owner) {
+    const n = this.owners.get(owner);
+    if (this.owners.delete(owner) && ![...this.owners.values()].includes(n)) this.onRelease(n);
+  }
+
+  releaseAll() {
+    const notes = new Set(this.owners.values());
+    this.owners.clear();
+    for (const n of notes) this.onRelease(n);
+  }
+
   setRange(low, high) {
+    this.releaseAll();
     while (isBlack(low)) low--;
     while (isBlack(high)) high++;
     this.low = low; this.high = high;
@@ -49,11 +71,18 @@ export class Keyboard {
       lbl.setAttribute('class', 'lbl');
       lbl.setAttribute('x', x + (black ? BLACK_W : WHITE_W - 1) / 2); lbl.setAttribute('y', black ? BLACK_H - 10 : WHITE_H - 26);
       g.appendChild(lbl);
-      g.addEventListener('pointerdown', (e) => { e.preventDefault(); this.onPress(n); g.setPointerCapture?.(e.pointerId); });
-      g.addEventListener('pointerup', () => this.onRelease(n));
-      g.addEventListener('pointercancel', () => this.onRelease(n));
-      g.addEventListener('lostpointercapture', () => this.onRelease(n));
-      let keyHeld = false;
+      g.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        try { g.setPointerCapture?.(e.pointerId); } catch { return; }
+        this.press(e.pointerId,n);
+      });
+      for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+        g.addEventListener(type, (e) => {
+          if (this.owners.get(e.pointerId) === n) this.release(e.pointerId);
+        });
+      }
+      const keyOwner = e => 'button:' + n + ':' + (e.code === 'Space' ? 'Space' : 'Enter');
       g.addEventListener('keydown', (e) => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
           e.preventDefault(); e.stopPropagation();
@@ -61,16 +90,19 @@ export class Keyboard {
           g.setAttribute('tabindex', '-1'); this.keys.get(next).setAttribute('tabindex', '0'); this.keys.get(next).focus();
         } else if (e.key === 'Enter' || e.code === 'Space') {
           e.preventDefault(); e.stopPropagation();
-          if (!keyHeld && !e.repeat) { keyHeld = true; this.onPress(n); }
+          if (!e.repeat) this.press(keyOwner(e),n);
         }
       });
       g.addEventListener('keyup', (e) => {
         if (e.key === 'Enter' || e.code === 'Space') {
           e.preventDefault(); e.stopPropagation();
-          if (keyHeld) { keyHeld = false; this.onRelease(n); }
+          this.release(keyOwner(e));
         }
       });
-      g.addEventListener('blur', () => { if (keyHeld) { keyHeld = false; this.onRelease(n); } });
+      g.addEventListener('blur', () => {
+        this.release('button:' + n + ':Space');
+        this.release('button:' + n + ':Enter');
+      });
       this.keys.set(n, g);
       return g;
     };

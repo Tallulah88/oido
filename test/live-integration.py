@@ -9,6 +9,8 @@ import socket
 import subprocess
 import tempfile
 import time
+import threading
+import uuid
 import urllib.request
 import urllib.error
 import ctypes
@@ -74,10 +76,13 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
         url = None
         meter = None
 
+        headers = {"Content-Type": "application/json"}
+        finished = threading.Event()
+
         def request(op, body=None, method="POST"):
             req = urllib.request.Request(url + op, method=method,
                 data=json.dumps(body).encode() if body is not None else None,
-                headers={"Content-Type": "application/json"})
+                headers=headers)
             with urllib.request.urlopen(req, timeout=90) as response:
                 return json.load(response)
 
@@ -97,6 +102,17 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
                 if "Oído at " in line:
                     url = line.strip().split("Oído at ")[1].replace("localhost", "127.0.0.1")
                     break
+            key = request("/api/audio/acquire", {"windowId": str(uuid.uuid4())})
+            headers.update({"X-Oido-Window": key["windowId"], "X-Oido-Generation": key["generation"]})
+
+            def renew():
+                while not finished.wait(5):
+                    try:
+                        request("/api/audio/renew", key)
+                    except OSError:
+                        break
+
+            threading.Thread(target=renew, daemon=True).start()
             present = any(d["api"] == "wasapi" and d["name"] == PIANO_ENDPOINT
                           for d in request("/api/live/devices", method="GET")["devices"])
             if present:
@@ -172,6 +188,7 @@ def run(seconds, allow_missing=False, output=ROOT / "test" / "out" / "live-integ
             server.wait(timeout=15)
             assert server.returncode == 0
         finally:
+            finished.set()
             if meter and meter.process.poll() is None:
                 meter.process.terminate()
                 meter.process.wait(timeout=5)

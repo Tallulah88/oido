@@ -1,10 +1,15 @@
 // Adaptive item selection, mastery tracking and level progression. Pure logic (no DOM).
+import { RETRIEVAL_GAP } from './learning-evidence.js';
 import { median } from './theory.js';
+import { rhythmGoals, rhythmReadiness } from './rhythm-evidence.js';
 
 export const HISTORY = 20;          // per-item recent answers kept
 export const MASTERY = { accuracy: 0.9, minPerItem: 3, perItem: 0.8 };
-export const DELAYED_GAP = 20 * 60 * 60 * 1000;
+export const DELAYED_GAP = RETRIEVAL_GAP;
 export const CONTEXT_LIMIT = 32;
+const DAY_MS = 86400000;
+export const REVIEW_DAYS = Object.freeze([1,3,7,14,30]);
+const nextDue = (s) => s.repairDue || s.reviewDue || 0;
 
 export function emptyExerciseState() {
   return { level: 0, maxLevel: 0, masteredLevels: [], placement: null, items: {}, contexts: {}, confusions: {}, recent: [], trials: [], total: 0, correct: 0 };
@@ -30,24 +35,30 @@ export function itemHistory(state, item, scope) {
 function itemStats(state, key, scope, now) {
   const items = scope ? learningContext(state, scope, now).items : state.items;
   return (items[key] ??= { n: 0, ok: 0, hist: [], rt: [], independentHist: [], variants: [], independentN: 0, independentOk: 0,
-    due: 0, interval: 0, lastDay: '', exposureAt: 0, exposureScope: '' });
+    due: 0, interval: 0, repairDue:0, reviewDue:0, lastDay: '', exposureAt: 0, exposureScope: '' });
 }
 
 /** Classify before playing. An abandoned/replayed question still counts as an exposure, not a retention test. */
 export function trialKind(state, item, scope, variant, now = Date.now()) {
   const s = itemHistory(state, item, scope);
   if (!s?.independentOk) return 'practice';
-  if (!(s.variants ?? []).includes(`${scope}:${variant}`)) return 'transfer';
+  if (!state.trials?.some((t) => t.item === item && t.scope === scope && t.variant === String(variant) &&
+      t.ok && !t.assisted && !t.legacy)) return 'practice';
   return s.exposureScope === scope && s.exposureAt > 0 && now - s.exposureAt >= DELAYED_GAP ? 'delayed' : 'practice';
 }
 
-export function recordExposure(state, item, scope, now = Date.now()) {
+export function recordExposure(state, item, scope, now = Date.now(), { defer = true, lesson = false } = {}) {
   for (const s of [itemStats(state, item), ...(scope ? [itemStats(state, item, scope, now)] : [])]) {
     s.exposureAt = Math.max(s.exposureAt ?? 0, now); s.exposureScope = scope;
+    if (lesson) s.lessonAt = now;
+    if (defer && s.reviewDue) {
+      s.reviewDue = Math.max(s.reviewDue,now + Math.max(1,s.interval)*DAY_MS);
+      s.due = nextDue(s);
+    }
   }
 }
 
-function updateItem(s, { ok, rtMs, assisted, now, scope, variant }) {
+function updateItem(s, { ok, rtMs, assisted, now, trace }) {
   s.n++; if (ok) s.ok++;
   s.hist.push(ok ? 1 : 0); if (s.hist.length > HISTORY) s.hist.shift();
   if (ok && !assisted && Number.isFinite(rtMs) && rtMs >= 0) { s.rt.push(Math.round(rtMs)); if (s.rt.length > 10) s.rt.shift(); }
@@ -56,18 +67,36 @@ function updateItem(s, { ok, rtMs, assisted, now, scope, variant }) {
     s.independentOk = (s.independentOk ?? 0) + (ok ? 1 : 0);
     (s.independentHist ??= []).push(ok ? 1 : 0);
     s.independentHist = s.independentHist.slice(-HISTORY);
-    if (scope && variant !== '') {
-      const key = `${scope}:${variant}`;
-      if (!(s.variants ??= []).includes(key)) s.variants.push(key);
-      s.variants = s.variants.slice(-128);
-    }
+    // Old variant lists survive migration. Trial history and the exposure registry are
+    // authoritative now. Do not retain duplicate copies of each scope+variant per item.
   }
   const day = todayKey(new Date(now));
-  if (!ok || (!assisted && s.lastDay !== day)) {
-    s.interval = ok ? Math.min(30, Math.max(1, (s.interval ?? 0) * 2 + 1)) : 0;
-    s.due = now + (ok ? s.interval * 86400000 : 300000);
+  // Capture due status before exposing the new example. A repair is distinct from a later retrieval check.
+  const due = trace ? trace.reviewDue && trace.kind === 'delayed' : s.reviewDue && now >= s.reviewDue;
+  if (!assisted) {
+    if (!ok) {
+      s.interval = 0;
+      s.repairDue = now + 300000;
+    } else {
+      const current = REVIEW_DAYS.indexOf(s.interval);
+      s.interval = current < 0 ? 1 : due && s.lastDay !== day && !s.repairDue ? REVIEW_DAYS[Math.min(current+1,4)] : s.interval;
+      s.repairDue = 0;
+    }
     s.lastDay = day;
-  } else if (assisted && !s.due) { s.interval = 0; s.due = now + 300000; }
+  }
+  s.reviewDue = now + Math.max(1,s.interval)*DAY_MS;
+  s.due = nextDue(s);
+}
+
+// The selection item just chose the template. A phrase is one observation per
+// distinct bass context. A certain error wins, otherwise ambiguity abstains.
+export function itemResults({ item, ok, bass }) {
+  if (!bass) return [[item, Number(ok)]];
+  const grouped = new Map();
+  for (const [code, result] of bass) {
+    if (!grouped.has(code) || result === 0 || (result === null && grouped.get(code) === 1)) grouped.set(code, result);
+  }
+  return [...grouped].filter(([, result]) => result !== null);
 }
 
 /** Rebuild only from retained, explicitly contextual trials. Unknown old exposure is treated conservatively. */
@@ -75,32 +104,39 @@ export function restoreContexts(state, accepts = () => true) {
   for (const r of state.trials) {
     if (!r.scope || !accepts(r.scope)) continue;
     const ctx = learningContext(state, r.scope, r.at);
-    const s = itemStats(state, r.item, r.scope, r.at);
-    updateItem(s, { ...r, ok: !!r.ok, rtMs: r.rt, now: r.at });
-    s.exposureScope = r.scope;
-    s.exposureAt = Math.max(r.at, state.items[r.item]?.exposureAt ?? 0);
-    if (state.introduced?.includes(r.item) && !ctx.introduced.includes(r.item)) ctx.introduced.push(r.item);
+    if (r.legacy && r.scope.startsWith('progressions|')) continue;
+    for (const [code, result] of itemResults(r)) {
+      const s = itemStats(state, code, r.scope, r.at);
+      updateItem(s, { ...r, ok: !!result, rtMs: r.bass ? null : r.rt, now: r.at });
+      s.exposureScope = r.scope;
+      s.exposureAt = Math.max(r.at, state.items[code]?.exposureAt ?? 0);
+      if (state.introduced?.includes(code) && !ctx.introduced.includes(code)) ctx.introduced.push(code);
+    }
   }
 }
 
 /** Record a first-attempt answer; historical totals never select a different context's practice. */
 export function recordAnswer(state, { item, answer, ok, rtMs, assisted = false, now = Date.now(),
-  scope = '', variant = '', kind = 'practice', source = 'unknown', errorPosition = null, level = state.level, timing = null, score = null }) {
-  const args = { ok, rtMs, assisted, now, scope, variant };
-  updateItem(itemStats(state, item), args);
-  if (scope) updateItem(itemStats(state, item, scope, now), args);
-  if (!ok && answer !== undefined && answer !== item) {
+  scope = '', variant = '', kind = 'practice', source = 'unknown', errorPosition = null, level = state.level, timing = null, score = null, trace = null, bass = null }) {
+  if (trace && state.trials?.some((t) => t.trace?.id === trace.id)) return;
+  for (const [code, result] of itemResults({ item, ok, bass })) {
+    const args = { ok: !!result, rtMs: bass ? null : rtMs, assisted, now, scope, variant,
+      trace: code === item ? trace : { reviewDue:false } };
+    updateItem(itemStats(state, code), args);
+    if (scope) updateItem(itemStats(state, code, scope, now), args);
+    recordExposure(state, code, scope, now, {defer:false});
+  }
+  if (!bass && !ok && answer !== undefined && answer !== item) {
     const k = `${item}>${answer}`;
     state.confusions[k] = (state.confusions[k] ?? 0) + 1;
   }
   const rt = Number.isFinite(rtMs) && rtMs >= 0 ? Math.round(rtMs) : null;
-  state.recent.push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant) });
+  state.recent.push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant), ...(bass && { bass }) });
   const recentLimit = Math.min(200, Math.max(120, 5 * Object.keys(state.items).length));
   if (state.recent.length > recentLimit) state.recent.shift();
-  (state.trials ??= []).push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant),
-    kind: assisted ? 'practice' : kind, at: now, source, errorPosition, level, ...(timing ? { timing } : {}), ...(score ? { score } : {}) });
+  (state.trials ??= []).push({ item, ok: ok ? 1 : 0, rt, assisted, scope, variant: String(variant), ...(bass && { bass }),
+    kind: assisted || !['delayed','transfer'].includes(kind) ? 'practice' : kind, at: now, ...(trace && {trace}), source, errorPosition, level, ...(timing ? { timing } : {}), ...(score ? { score } : {}) });
   state.trials = state.trials.slice(-500);
-  recordExposure(state, item, scope, now);
   state.total++; if (ok) state.correct++;
 }
 
@@ -123,8 +159,8 @@ export function pickItem(state, items, rand = Math.random, lastItems = [], now =
     const seen = st?.n ?? 0;
     let w = 1 + 4 * (1 - acc) ** 2 + (seen < 5 ? 1 : 0);
     if (st?.due && st.due <= now) w += 2;
-    const coverage = state.recent.filter((r) => items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope))
-      .slice(-Math.max(20, 5 * items.length)).filter((r) => r.item === it).length;
+    const coverage = state.recent.filter((r) => !r.legacy && items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope))
+      .slice(-Math.max(20, 5 * items.length)).filter((r) => itemResults(r).some(([code]) => code === it)).length;
     w += 2 * Math.max(0, MASTERY.minPerItem - coverage);
     const l = lastItems.length;
     if (items.length > 1 && l >= 2 && lastItems[l - 1] === it && lastItems[l - 2] === it) w = 0;
@@ -146,50 +182,60 @@ export function masteryStatus(state, items, scope, rule = MASTERY) {
   const r0 = { ...MASTERY, ...rule };
   const win = r0.window ?? Math.max(20, 5 * items.length);
   const minPer = Math.min(r0.minPerItem, Math.floor(win / Math.max(1, items.length)));
-  const rec = (state.trials?.length ? state.trials : state.recent).filter((r) => items.includes(r.item) && !r.assisted && (scope === undefined || r.scope === scope)).slice(-win);
+  const available = (state.trials?.length ? state.trials : state.recent).filter((r) => items.includes(r.item) && !r.assisted && !r.legacy && (scope === undefined || r.scope === scope));
+  const rec = available.slice(-win);
   const acc = rec.length ? rec.reduce((a, r) => a + r.ok, 0) / rec.length : 0;
-  const per = Object.fromEntries(items.map((it) => [it, rec.filter((r) => r.item === it)]));
+  const per = Object.fromEntries(items.map((it) => [it, []]));
+  for (const r of rec) for (const [code, result] of itemResults(r)) per[code]?.push(result);
   const itemsOk = items.every((it) => per[it].length >= minPer &&
-    per[it].filter((r) => r.ok).length / per[it].length >= r0.perItem);
+    per[it].filter(Boolean).length / per[it].length >= r0.perItem);
   const rts = rec.filter((r) => r.ok && r.rt != null).map((r) => r.rt);
   const med = median(rts);
-  const mastered = rec.length >= win && acc >= r0.accuracy && itemsOk;
-  return { mastered, accuracy: acc, answered: rec.length, needed: win, medianMs: med, progress: Math.min(1, rec.length / win) * Math.min(1, acc / r0.accuracy) };
+  // Some phrases have no opportunity to demonstrate a feature. Count its last evaluable phrases, even outside the global window.
+  const features = r0.rhythmFeatures ? rhythmReadiness(available, rhythmGoals(items)) : [];
+  const mastered = rec.length >= win && acc >= r0.accuracy && itemsOk && features.every((g) => g.ready);
+  const overall = Math.min(1, rec.length / win) * Math.min(1, acc / r0.accuracy);
+  const coverage = features.map((g) => Math.min(1, g.successes / 3, g.patterns / 2));
+  const progress = mastered ? 1 : Math.min(0.99, overall, ...coverage);
+  return { mastered, accuracy: acc, answered: rec.length, needed: win, medianMs: med, progress, features };
 }
 
 export function evidenceSummary(state, scope) {
-  const independent = (state.trials ?? []).filter((r) => !r.assisted && (scope === undefined || r.scope === scope));
+  const independent = (state.trials ?? []).filter((r) => !r.assisted && !r.legacy && (scope === undefined || r.scope === scope));
   const summarize = (records) => ({ n: records.length, ok: records.reduce((n, r) => n + r.ok, 0),
-    days: new Set(records.map((r) => todayKey(new Date(r.at)))).size });
+    days: new Set(records.map((r) => r.trace?.day ?? todayKey(new Date(r.at)))).size });
   return { independent: summarize(independent), delayed: summarize(independent.filter((r) => r.kind === 'delayed')),
     transfer: summarize(independent.filter((r) => r.kind === 'transfer')) };
 }
 
-/** One number per scored piece: the mean of the separate scores at tempo, the first-try share in study. */
-export const pieceValue = (s) => (s.mode === 'study' || s.mode === 'placement'
-  ? s.firstTry ?? null
-  : [s.pitch, s.rhythm, s.continuity].every(Number.isFinite) ? (s.pitch + s.rhythm + s.continuity) / 3 : null);
-
-/**
- * Learning comparison for one piece level, without help, from the kept trials:
- * - initial: the first practice day of the level (new pieces);
- * - delayed: the same piece seeds played again on a later day (spaced re-test of practised material);
- * - transfer: new pieces of the same level on any later day (unseen material of comparable difficulty).
- * Separated by mode, because tempo and study scores are not comparable.
- */
-export function pieceLearning(state, level, mode) {
-  const rec = (state.trials ?? []).filter((t) => t.score && !t.assisted && t.level === level && t.score.mode !== 'placement'
-    && (mode === undefined || (mode === 'study') === (t.score.mode === 'study')));
-  if (!rec.length) return null;
-  const firstDay = todayKey(new Date(rec[0].at));
-  const sum = (list) => {
-    const v = list.map((t) => pieceValue(t.score)).filter((x) => x !== null);
-    return { n: list.length, pass: list.filter((t) => t.ok).length, mean: v.length ? v.reduce((a, b) => a + b, 0) / v.length : null,
-      days: new Set(list.map((t) => todayKey(new Date(t.at)))).size };
+/** Each dimension has its own denominator. An unobservable skill is not a zero. */
+export function performanceSummary(list) {
+  const dimension = (key) => {
+    const values = list.map((r) => r.score[key]).filter(Number.isFinite);
+    return { n:values.length, mean:values.length ? values.reduce((a,b) => a+b,0)/values.length : null };
   };
-  const later = rec.filter((t) => todayKey(new Date(t.at)) !== firstDay);
-  return { initial: sum(rec.filter((t) => todayKey(new Date(t.at)) === firstDay)), delayed: sum(later.filter((t) => t.score.delayed)),
-    transfer: sum(later.filter((t) => !t.score.delayed)), firstDay };
+  return { n:list.length, pass:list.filter((t) => t.ok).length,
+    days:new Set(list.map((t) => t.trace?.day ?? todayKey(new Date(t.at)))).size,
+    pitch:dimension('pitch'), rhythm:dimension('rhythm'), continuity:dimension('continuity'), firstTry:dimension('firstTry') };
+}
+
+export function performanceLabel(g) {
+  if (!g?.n) return '—';
+  const fields = [['pitch','alturas'],['rhythm','ritmo'],['continuity','continuidad'],['firstTry','primer intento']];
+  const parts = fields.filter(([k]) => g[k].n).map(([k,label]) =>
+    `${label} ${Math.round(g[k].mean*100)} %${g[k].n === g.n ? '' : ` (n=${g[k].n})`}`);
+  return [`${g.pass}/${g.n} superadas en ${g.days} ${g.days === 1 ? 'día' : 'días'}`,...parts].join(' · ');
+}
+
+export function pieceLearning(state, level, mode, scope) {
+  const rec = (state.trials ?? []).filter((t) => t.score && !t.assisted && !t.legacy && t.level === level && t.score.mode !== 'placement'
+    && (scope === undefined || t.scope === scope) && (mode === undefined || t.score.mode === mode));
+  if (!rec.length) return null;
+  const day = (t) => t.trace?.day ?? todayKey(new Date(t.at));
+  const firstDay = day(rec[0]);
+  const group = (kind) => performanceSummary(rec.filter((t) => t.kind === kind && t.trace?.kind === kind));
+  return { initial:performanceSummary(rec.filter((t) => day(t) === firstDay && !['delayed','transfer'].includes(t.kind))),
+    delayed:group('delayed'), transfer:group('transfer'), practice:performanceSummary(rec), firstDay };
 }
 
 /**
@@ -201,7 +247,8 @@ export function setLevel(state, level) {
   state.maxLevel = Math.max(state.maxLevel, level);
 }
 
-export function markMastered(state, level) {
+export function markMastered(state, level, scope) {
+  if (scope) state.prepared = [...new Set([...(state.prepared ?? []),scope])].slice(-64);
   const set = new Set(state.masteredLevels ?? []); set.add(level);
   state.masteredLevels = [...set].sort((a, b) => a - b);
 }

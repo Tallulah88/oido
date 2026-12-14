@@ -1,3 +1,5 @@
+import { instanceFetch } from './instance.js';
+import { HostClock } from './playback-clock.js';
 // Sound output. Interchangeable engines behind the same `play(events)` API, chosen by the active audio profile:
 //  • LiveEngine — guarded Pianoteq VST3 hosted natively by the local server (ASIO/WASAPI, correction, gain)
 //  • PianoteqEngine — the standalone Pianoteq application driven over MIDI by the local server
@@ -6,6 +8,33 @@
 // events: [{t: seconds offset, notes: [midi], dur: seconds, vel: 0..1}]
 import { schedule, validateEvents } from './midi-events.js';
 import { dbToGain } from './audio-profile.js';
+import { parseWav } from './ir-analysis.js';
+import { resampleIr } from './ir-resample.js';
+
+// Do not let decodeAudioData rescale FIR taps like recorded music. Do long transforms off the UI thread.
+async function correctionBuffer(ctx, url) {
+  const response = await fetch(url, {cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if (!response.ok) throw new Error(`No se pudo leer la corrección (HTTP ${response.status})`);
+  const bytes = await response.arrayBuffer(), rate = ctx.sampleRate;
+  let filter;
+  if (bytes.byteLength < 65536 || typeof Worker === 'undefined') filter = resampleIr(parseWav(bytes), rate);
+  else {
+    const worker = new Worker(new URL('./ir-worker.js', import.meta.url), {type:'module'});
+    let timer;
+    try {
+      filter = await new Promise((resolve,reject) => {
+        worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data);
+        worker.onerror = () => reject(new Error('No se pudo preparar la corrección'));
+        timer = setTimeout(() => reject(new Error('La corrección tardó demasiado en prepararse')),15000);
+        worker.postMessage({bytes,rate}, [bytes]);
+      });
+    } finally { clearTimeout(timer); worker.terminate(); }
+  }
+  const {channels,addedLatencyFrames} = filter;
+  const buffer = ctx.createBuffer(channels.length, channels[0].length, rate);
+  channels.forEach((samples,i) => buffer.copyToChannel(samples,i));
+  return {buffer,addedLatencyFrames};
+}
 
 /** Samples at 0 dB sit at the same level as the live Pianoteq engine at 0 dB in demanding chords (see PHASE7). */
 export const SAMPLE_LEVEL = 0.6;
@@ -51,22 +80,29 @@ export class SampleEngine {
    * Unnormalized, exactly as designed (e.g. a REW minimum-phase filter), like the live engine's exact convolution.
    */
   async setCorrection(url) {
-    if ((url || '') === this.correction) return;
-    let conv = null;
+    if (!url && !this.correction) return;
+    let conv = null, delay = 0;
     if (url) {
-      const buf = await this.ctx.decodeAudioData(await (await fetch(url)).arrayBuffer());
+      const {buffer,addedLatencyFrames} = await correctionBuffer(this.ctx,url);
       conv = this.ctx.createConvolver();
       conv.normalize = false;
-      conv.buffer = buf;
+      conv.buffer = buffer;
+      delay = addedLatencyFrames / this.ctx.sampleRate;
     }
     this.master.disconnect();
     this.conv?.disconnect(); this.wet?.disconnect(); this.dry?.disconnect();
-    this.wet = this.dry = null;
+    this.dryDelay?.disconnect();
+    this.wet = this.dry = this.dryDelay = null;
+    this.irDelay = delay;
     if (conv) {
       // Parallel dry path, silent unless the correction is bypassed for an A/B comparison.
       this.wet = this.ctx.createGain(); this.dry = this.ctx.createGain(); this.dry.gain.value = 0;
       this.master.connect(conv).connect(this.wet).connect(this.pre);
-      this.master.connect(this.dry).connect(this.pre);
+      if (delay) {
+        this.dryDelay = this.ctx.createDelay();
+        this.dryDelay.delayTime.value = delay;
+        this.master.connect(this.dryDelay).connect(this.dry).connect(this.pre);
+      } else this.master.connect(this.dry).connect(this.pre);
     } else this.master.connect(this.pre);
     this.conv = conv; this.correction = url || '';
   }
@@ -75,8 +111,14 @@ export class SampleEngine {
   setBypass(bypass) {
     if (!this.conv) return { applied: false };
     const t = this.ctx.currentTime;
-    this.wet.gain.setTargetAtTime(bypass ? 0 : 1, t, 0.004);
-    this.dry.gain.setTargetAtTime(bypass ? 1 : 0, t, 0.004);
+    for (const [parameter, value] of [[this.wet.gain, bypass ? 0 : 1], [this.dry.gain, bypass ? 1 : 0]]) {
+      // A suspended context has a frozen sample clock. Reopening its device just to change A/B
+      // could compete with a native output or resume a paused exercise.
+      if (this.ctx.state === 'suspended') {
+        parameter.cancelScheduledValues(t);
+        parameter.value = value;
+      } else parameter.setTargetAtTime(value, t, 0.004);
+    }
     return { applied: true };
   }
 
@@ -219,9 +261,9 @@ export class SampleEngine {
   }
 
   /** Live MIDI from the piano (monitoring): note on/off with velocity + damper pedal. */
-  live([st, n, v]) {
+  live([st, n, v], source = 'piano') {
     const type = st & 0xf0;
-    const channel = st & 15, key = channel * 128 + n;
+    const channel = (st & 15) + (source === 'screen' ? 16 : 0), key = channel * 128 + n;
     this.held ??= new Map(); this.sustained ??= new Set(); this.keysDown ??= new Set();
     this.sustain ??= new Map(); this.sostenuto ??= new Map(); this.soft ??= new Map();
     const release = (k) => { this._release(this.held.get(k)); this.held.delete(k); this.sustained.delete(k); };
@@ -236,6 +278,7 @@ export class SampleEngine {
       this.held.set(key, voice); this.keysDown.add(key);
     } else if (type === 0x80 || type === 0x90) {
       this.keysDown.delete(key);
+      if (!this.held.has(key)) return;
       if (this.sustain.get(channel) || this.sostenuto.get(channel)?.has(key)) this.sustained.add(key);
       else release(key);
     } else if (type === 0xb0 && n === 64) {
@@ -246,29 +289,61 @@ export class SampleEngine {
       releasePedals();
     } else if (type === 0xb0 && n === 67) {
       this.soft.set(channel, v >= 64);
-    } else if (type === 0xb0 && [120, 121, 123].includes(n)) this.stopAll();
+    } else if (type === 0xb0 && [120,121,123].includes(n)) {
+      // CC120 silences this channel immediately. CC121 resets controllers,
+      // keeping physical keys down. CC123 releases keys through the pedals.
+      if (n !== 123) {
+        this.sustain.delete(channel); this.sostenuto.delete(channel); this.soft.delete(channel);
+      }
+      if (n !== 121) for (const k of this.held.keys()) {
+        if (Math.floor(k/128) !== channel) continue;
+        this.keysDown.delete(k);
+        if (this.sustain.get(channel) || this.sostenuto.get(channel)?.has(k)) this.sustained.add(k);
+        else release(k);
+      }
+      releasePedals();
+    }
+  }
+
+  releaseInput() {
+    for (let channel=0;channel<16;channel++) this.live([0xb0 | channel,120,0]);
   }
 
   /** Seconds from now until audio scheduled "now" is actually heard (for timing). */
-  get outputLatency() { return (this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0); }
+  get outputLatency() { return (this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0) + (this.irDelay || 0); }
 }
 
 export class PianoteqEngine {
   constructor(onError = () => {}, base = '/api/pianoteq') { this.base = base; this.state = 'off'; this.info = {}; this.queue = Promise.resolve(); this.onError = onError; }
   request(url, body, timeout = 4000) {
+    const key = this.client?.key;
+    const quiet = url.endsWith('/close') || url.startsWith(this.base + '/stop');
     const call = this.queue.then(async () => {
-      const r = await fetch(url, { method: 'POST', body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout) });
-      if (!r.ok) { const j = await r.json(); throw new Error(j.error || `HTTP ${r.status}`); }
-      return r.json();
+      if (this.client && (!key || this.client.key !== key)) {
+        if (quiet) return {inactive:true};
+        throw new Error('Esta orden pertenece a una salida anterior');
+      }
+      const before=performance.now();
+      const r = await instanceFetch(url, { method: 'POST', body: body && JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json', ...this.client?.headers(key) }, signal: AbortSignal.timeout(timeout) });
+      const j = await r.json();
+      if (this.client && this.client.key !== key) throw new Error('Esta orden pertenece a una salida anterior');
+      if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), {code:j.code, facts:j.facts});
+      if (this.clock && j?.clock) j.reference=this.clock.observe(this.info.configurationId,before,performance.now(),j);
+      return j;
     });
-    this.queue = call.catch((e) => { this.state = 'unavailable'; this.info = { ...this.info, state: 'unavailable', reason: e.message }; this.onError(e); });
+    this.queue = call.catch((e) => {
+      if (this.client && this.client.key !== key || e.facts?.previousPreserved) return;
+      this.state = 'unavailable'; this.info = { ...this.info, state: 'unavailable', reason: e.message, configurationId:null, info:null };
+      this.onError(e);
+    });
     return call;
   }
   async refresh() {
     const previous = this.info;
     let info;
     try {
-      const r = await fetch(this.base + '/status', { signal: AbortSignal.timeout(5000) });
+      const r = await instanceFetch(this.base + '/status', { signal: AbortSignal.timeout(5000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       info = await r.json();
     } catch (e) { info = { state: 'unavailable', reason: `servidor no disponible (${e.message})` }; }
@@ -285,7 +360,7 @@ export class PianoteqEngine {
   }
   /** The licensed catalogue of the running standalone application (only licensed presets are offered). */
   async presets() {
-    const r = await fetch(this.base + '/presets', { signal: AbortSignal.timeout(8000) });
+    const r = await instanceFetch(this.base + '/presets', { signal: AbortSignal.timeout(8000) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
@@ -309,11 +384,32 @@ export class PianoteqEngine {
     await this.request(this.base + '/play', { events, stop: true });
     return { endsIn: Math.max(0, ...events.map((e) => e.t + e.dur)) };
   }
-  stopAll(all = true) { if (all) this._pending = []; return this.request(`${this.base}/stop${all ? '?all' : ''}`); }
-  retry() { return fetch(this.base + '/retry', { method: 'POST' }); }
+  stopAll(all = true) {
+    if (all) { this._pending = []; this._pianoKeys?.clear(); this._pianoPedals?.clear(); }
+    return this.request(`${this.base}/stop${all ? '?all' : ''}`);
+  }
+  retry() { return this.request(this.base + '/retry'); }
   /** Forward live MIDI from the piano. Messages are batched while a request is in flight so order is preserved. */
-  live(bytes) {
+  releaseInput() {
+    // Only the notes and pedals relayed from Web MIDI. Keep screen keys and the model.
+    for (const key of this._pianoKeys ?? []) this.live([0x80 | (key >> 7), key & 127, 0]);
+    for (const key of this._pianoPedals ?? []) this.live([0xb0 | (key >> 7), key & 127, 0]);
+  }
+  live(bytes, source = 'piano') {
     if (this._midiBlocked) return;
+    if (source === 'piano') {
+      const [st,n,v] = bytes, key = (st & 15)*128+n, type = st & 0xf0;
+      const keys = this._pianoKeys ??= new Set(), pedals = this._pianoPedals ??= new Set();
+      if (type === 0x90 && v) keys.add(key);
+      else if (type === 0x80 || type === 0x90) keys.delete(key);
+      else if (type === 0xb0 && [64,66,67].includes(n)) {
+        if (v) pedals.add(key); else pedals.delete(key);
+      } else if (type === 0xb0 && [120,121,123].includes(n)) {
+        for (const k of keys) if (n !== 121 && (k >> 7) === (st & 15)) this.live([0x80 | (st & 15), k & 127, 0]);
+        for (const k of pedals) if (n !== 123 && (k >> 7) === (st & 15)) this.live([st, k & 127, 0]);
+        return;
+      }
+    }
     (this._pending ??= []).push(...bytes);
     if (this._pending.length > 4095 * 16) {
       this._midiBlocked = true; this._pending = [];
@@ -333,11 +429,29 @@ export class PianoteqEngine {
 }
 
 export class LiveEngine extends PianoteqEngine {
-  constructor(onError) { super(onError, '/api/live'); }
+  constructor(onError) { super(onError, '/api/live'); this.clock=new HostClock(); }
+  get outputLatency() {
+    const ir = this.info?.info?.config?.ir;
+    return ir?.rate ? (ir.addedLatencyFrames ?? 0) / ir.rate : 0;
+  }
+  async refresh() {
+    const before = this.info;
+    const updated = await super.refresh();
+    const previous = before?.info?.midiInput, input = updated?.info?.midiInput;
+    if (input && previous && before.configurationId === updated.configurationId && updated !== this.lastObservedStatus) {
+      this.lastObservedStatus = updated;
+      if (input.inboxOverflow > (previous.inboxOverflow ?? 0) || input.disconnects > (previous.disconnects ?? 0)) {
+        this.onInputLoss?.(input.inboxOverflow > (previous.inboxOverflow ?? 0)
+          ? 'Se saturó la entrada MIDI.' : 'Se perdió la entrada MIDI del motor.');
+      }
+    }
+    return updated;
+  }
   async play(events) {
     const result = await this.request(this.base + '/play', { events });
     const endsIn = Math.max(0, ...events.map((event) => event.t + event.dur));
     return { endsIn, targetLead: 0,
+      ...(result.reference && {reference:result.reference}),
       ...(Number.isInteger(result.acceptedAtAudioFrame) && Number.isFinite(result.rate)
         ? { startFrame: result.acceptedAtAudioFrame, sampleRate: result.rate } : {}) };
   }
@@ -347,28 +461,31 @@ export class LiveEngine extends PianoteqEngine {
     this.info = await this.request(this.base + '/configure', fields, 65000);
     this.state = this.info.state;
   }
-  /** Silently opens each plausible driver for this profile's device and reports the lowest stable declared latency. */
-  async detect(hints, profile) {
-    const result = await this.request(this.base + '/detect', { hints, profile }, 90000);
-    this.info = { ...this.info, state: 'off', configurationId: null };
-    this.state = 'off';
-    return result;
+  /** A probe is temporary. Read the actual restored configuration, including its new id. */
+  async detect(profile) {
+    const report = await this.request(this.base + '/detect', {profile}, 90000);
+    await this.refresh();
+    return report;
   }
   /** Changes the output gain of the running stream (one-block ramp in the host; no reopening, no click). */
   setGain(gainDb) { return this.request(this.base + '/gain', { gainDb, configurationId: this.info.configurationId }); }
   /** A/B comparison: plays the instrument without its correction (one-block crossfade in the host, no reopening). */
   setBypass(bypass) { return this.request(this.base + '/bypass', { bypass, configurationId: this.info.configurationId }); }
   async devices() {
-    const r = await fetch(this.base + '/devices', { signal: AbortSignal.timeout(65000) });
+    const r = await instanceFetch(this.base + '/devices', { headers:this.client?.headers(), signal: AbortSignal.timeout(65000) });
     const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
   }
   /** The host reads the instrument itself (lower latency than relaying through the browser). */
-  get nativeMidi() { return !!this.info?.info?.midiInput?.open?.length; }
+  get nativeMidi() {
+    const input = this.info?.info?.midiInput;
+    // The host may reopen a missing port. Relaying during that window would duplicate attacks.
+    return !!(input?.requested?.length || input?.open?.length);
+  }
   async deactivate() {
-    this._pending = [];
+    this._pending = []; this._pianoKeys?.clear(); this._pianoPedals?.clear();
     await this.request(this.base + '/close');
-    this.info = { ...this.info, state: 'off', configurationId: null };
+    this.info = { ...this.info, state: 'off', configurationId: null, info:null };
     this.state = 'off';
   }
 }

@@ -64,24 +64,29 @@ const GENERIC = new Set(['audio', 'device', 'devices', 'usb', 'asio', 'driver', 
 export function tokens(name) {
   return new Set(String(name ?? '').toLowerCase().normalize('NFKD').split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !GENERIC.has(w) && !/^\d+$/.test(w)));
 }
-const shares = (a, b) => [...tokens(a)].some((w) => tokens(b).has(w));
 /**
  * Probe only the explicitly selected API/device, or the unique WASAPI default on a fresh profile.
  * A brand/model shared by driver names is not proof of the same physical endpoint. MIDI hints never route audio.
  */
-export function candidates(devices, { api = '', device = '', block = 64, rate = 44100 } = {}) {
-  const matches = device ? devices.filter((d) => d.name === device && (!api || d.api === api))
-    : devices.filter((d) => d.api === 'wasapi' && d.isDefault);
+export function matchingOutputs(devices, {api,device}) {
+  return devices.filter((d) => (d.outputChannels == null || d.outputChannels >= 2) &&
+    (device ? d.name === device && d.api === api : d.api === 'wasapi' && d.isDefault));
+}
+
+export function candidates(devices, { api = '', device = '', block = 64, rate = 44100, exclusive = false } = {}) {
+  const matches = matchingOutputs(devices, {api, device});
   if (matches.length !== 1) return [];
   const endpoint = matches[0];
   if (endpoint.api === 'asio') {
     const rates = [...new Set([rate, endpoint.defaultRate, ...RATES].filter((value) => RATES.includes(value)))];
-    return rates.map((sampleRate) => ({ api: 'asio', device: endpoint.name, block: BLOCKS.includes(block) ? block : 64, exclusive: false, rate: sampleRate }));
+    return rates.map((sampleRate) => ({api:'asio',device:endpoint.name,
+      block:BLOCKS.includes(block) ? block : 64, exclusive:false, rate:sampleRate}));
   }
-  return [
-    ...(endpoint.isDefault ? [] : [{ api: 'wasapi', device: endpoint.name, block: 0, exclusive: true }]),
-    { api: 'wasapi', device: endpoint.name, block: 0, exclusive: false },
-  ];
+  if (endpoint.api !== 'wasapi') return [];
+  const explicitExclusive = !!device && exclusive === true;
+  if (!explicitExclusive && endpoint.defaultRate && !RATES.includes(endpoint.defaultRate)) return [];
+  return [{api:'wasapi',device:endpoint.name,block:0,exclusive:explicitExclusive,
+    rate:explicitExclusive ? rate : endpoint.defaultRate ?? rate}];
 }
 
 /** Browser endpoints are not interchangeable with similarly named ASIO drivers or other outputs of one interface. */
@@ -92,12 +97,16 @@ export function browserOutput(outputs, profile) {
 }
 
 /** The native (host) MIDI port that corresponds to a browser MIDI input name, if exactly identifiable. */
-export function matchPort(webName, ports) {
-  const key = (n) => String(n).replace(/\s+\d+$/, '').trim().toLowerCase();
-  const exact = (ports ?? []).filter((p) => key(p) === key(webName));
-  if (exact.length) return exact[0];
-  const similar = (ports ?? []).filter((p) => shares(p, webName));
-  return similar.length === 1 ? similar[0] : null;
+export function matchPort(webName, ports = []) {
+  const key = (n) => String(n ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const wanted = key(webName);
+  if (!wanted || !Array.isArray(ports)) return null;
+  const exact = ports.filter((p) => key(p) === wanted);
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  // python-rtmidi appends a space and the zero-based Windows port index.
+  // Never strip a possible model number from the browser's own port name.
+  const native = ports.filter((p, index) => key(p) === `${wanted} ${index}`);
+  return native.length === 1 ? native[0] : null;
 }
 
 /** Use the advertised rate of a uniquely identified endpoint when choosing a new route. */
@@ -107,5 +116,5 @@ export function preferredRate(devices, profile) {
   return RATES.includes(profile.rate) ? profile.rate : 44100;
 }
 
-export const describe = (p) => p.engine === 'midi' ? 'instrumento MIDI' : !p.device ? 'detección automática'
+export const describe = (p) => p.engine === 'midi' ? 'instrumento MIDI' : !p.device ? 'WASAPI compartido · predeterminada'
   : `${p.api === 'asio' ? 'ASIO' : p.exclusive ? 'WASAPI exclusivo' : 'WASAPI compartido'} · ${p.device}`;

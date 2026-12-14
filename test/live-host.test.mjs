@@ -15,6 +15,18 @@ setTimeout(() => emit({ event: 'ready', noNativeMidiInput: true, midiInputsOpen:
 const input = readline.createInterface({ input: process.stdin });
 input.on('line', (line) => {
   const { id, op, ...fields } = JSON.parse(line);
+  if (op === 'close') {
+    if (status.config?.badClose) { emit({id, ok:false, code:'close_failed', detail:'failed test close'}); return; }
+    status.configured = status.active = false;
+    emit({id, ok:true, result:{closed:true,active:false,configured:false}}); return;
+  }
+  if (op === 'stall') {
+    status.configured = status.active = false;
+    emit({id, ok:false, code:'callback_timeout', detail:'no callback', facts:{closed:true}}); return;
+  }
+  if (op === 'configure' && fields.fail) {
+    emit({id, ok:false, code:'device_missing', detail:'missing', facts:{previousPreserved: fields.fail === 'early'}}); return;
+  }
   if (op === 'configure') {
     status.configured = status.active = true; status.config = fields;
     status.effective = { correction: Boolean(fields.ir) }; status.correctionBypassed = false;
@@ -119,4 +131,42 @@ test('malformed JSON and valid JSON with the wrong shape fail closed instead of 
       assert.equal(host.proc, null); assert.equal(host.pending.size, 0);
     } finally { await host.close(); }
   }
+});
+
+test('a stopped callback invalidates the stream before the next status and stop is idempotent', async () => {
+  const host = fake();
+  try {
+    await host.configure({label:'a'});
+    await assert.rejects(host.request('stall'), {code:'callback_timeout'});
+    assert.equal(host.snapshot().info, null);
+    assert.equal(host.outputState, 'closed');
+    assert.equal(host.configurationId, null);
+    assert.equal(host.configKey, null);
+    const sequence = host.sequence;
+    for (const op of ['panic','stop']) assert.deepEqual(await host.request(op), {inactive:true});
+    assert.equal(host.sequence, sequence);
+    assert.equal((await host.configure({label:'a'})).info.active, true);
+  } finally { await host.close(); }
+});
+
+test('only a failure before driver changes keeps the old confirmed generation', async () => {
+  const host = fake();
+  try {
+    const {configurationId} = await host.configure({label:'a'});
+    await assert.rejects(host.configure({fail:'early'}), {code:'device_missing'});
+    assert.equal(host.configurationId, configurationId);
+    await assert.rejects(host.configure({fail:'later'}), {code:'device_missing'});
+    assert.equal(host.configurationId, null);
+    assert.equal(host.info, null);
+    assert.equal(host.outputState, 'closed');
+    const next = await host.configure({label:'c',badClose:true});
+    assert.notEqual(next.configurationId,configurationId);
+    await assert.rejects(host.deactivate(), {code:'close_failed'});
+    assert.equal(host.outputState,'unconfirmed');
+    assert.equal(host.proc,null);
+    assert.equal(host.configurationId,null);
+    assert.equal((await host.configure({label:'d'})).info.active, true);
+    await host.deactivate();
+    assert.equal(host.outputState, 'closed');
+  } finally { await host.close(); }
 });

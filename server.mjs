@@ -5,15 +5,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { probeOutput, verifyRoute } from './lib/output-probe.mjs';
+import { AudioLease, audioKey } from './lib/audio-lease.mjs';
+import { runningInstance } from './lib/instance.mjs';
+import { acquireDataOwner } from './lib/data-owner.mjs';
 import { ProgressFiles } from './lib/storage.mjs';
 import { PROGRESS_LIMIT } from './public/js/model.js';
 import { schedule, validateEvents, filterMusicalMidi, panic } from './public/js/midi-events.js';
-import { normalizeProfile, candidates, dbToGain, GAIN_DB } from './public/js/audio-profile.js';
+import { normalizeProfile, dbToGain, GAIN_DB } from './public/js/audio-profile.js';
+import { createHash } from 'node:crypto';
+import { IR_ALGORITHM, irLatency } from './public/js/ir-resample.js';
 import { validateIr } from './lib/wav.mjs';
 import { LiveHost, liveEvents } from './lib/live-host.mjs';
 import { applyPreset, presetCatalog, validPreset } from './lib/pianoteq-presets.mjs';
 import { songLibraryApi } from './lib/song-library.mjs';
-import { buildKitZip, kitFileName } from './lib/ai-kit.mjs';
+import { buildKitArchive } from './lib/ai-kit.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -31,7 +37,9 @@ const PT_DEFAULT = Object.freeze({ name: PT_PRESET, bank: '' });
 const PT_AUDIO_STOPPED = 'La salida de audio de Pianoteq está detenida. Elige o revisa la salida en Opciones → Dispositivos de Pianoteq, cierra Pianoteq y pulsa el indicador de sonido de Oído para reintentar';
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
-fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
+const instance = await runningInstance(ROOT,DATA);
+const owner = await acquireDataOwner(DATA);
+owner?.unref(); // Keep ownership until process exit, even if an incomplete request outlives server.close().
 // ───────────────────────────── local song library ─────────────────────────────
 // data/songs/*.json: the player's own transcriptions (not in the repository). Each file is checked with the same
 // validator the app uses, so a mistake is reported with its file name instead of breaking the exercise.
@@ -56,6 +64,31 @@ function routeChange(action) {
   });
   routeQueue = call;
   return call;
+}
+
+const audioLease = new AudioLease(async () => {
+  liveRequested = null;
+  routeTarget = null;
+  if (pt.starting) await pt.starting.catch(() => {});
+  const results = await Promise.allSettled([live.deactivate(), stopOwnedPianoteq()]);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw Object.assign(new Error('Cierre de la salida sin confirmar'), {code:'close_failed', status:503});
+}, {log:(event, ms) => log('Audio',event,Math.round(ms))});
+let leaseSweep = false;
+setInterval(() => {
+  if (closing || leaseSweep || !audioLease.due()) return;
+  probeController?.abort();
+  leaseSweep = true;
+  routeChange(() => audioLease.sweep()).catch(() => log('Audio release not confirmed'))
+    .finally(() => { leaseSweep = false; });
+}, 1000).unref();
+
+function audioCommand(req, action, allowIdle = false) {
+  const key = audioKey(req);
+  return routeChange(() => {
+    audioLease.require(key, {allowIdle});
+    return action();
+  });
 }
 
 function findPianoteq() {
@@ -224,15 +257,21 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   log('Shutting down');
+  probeController?.abort();
   await routeQueue.catch((e) => log('Audio switch during shutdown', e.message));
   try { await live.close(); } catch (e) { log('Live close failed', e.message); }
   try { await stopOwnedPianoteq(); } catch (e) { log('Native close failed', e.message); }
-  server.close(); agent.destroy();
-  setTimeout(() => process.exit(0), 300);
+  agent.destroy();
+  server.close(() => {
+    owner?.close();
+    setTimeout(() => process.exit(0), 50);
+  });
+  server.closeIdleConnections?.();
+  setTimeout(() => process.exit(1), 16000).unref();
 }
 
 // ───────────────────────────── Progress storage ─────────────────────────────
-const progress = new ProgressFiles(DATA);
+const progress = new ProgressFiles(DATA, { allowReadOnly: true });
 if (progress.notice) log(progress.notice);
 
 // ───────────────────────────── HTTP ─────────────────────────────
@@ -270,8 +309,8 @@ const listIr = () => [
 ];
 const irName = (s) => path.basename(String(s ?? '')).replace(/[^\w .()+-]/g, '_').replace(/\.wav$/i, '').slice(0, 80) + '.wav';
 const invalid = (message) => { const error = new Error(message); error.status = 400; throw error; };
-function correctionPath(correction) {
-  if (correction === '') return '';
+function correctionFile(correction) {
+  if (correction === '') return null;
   if (typeof correction !== 'string' || !/^(ir|user-ir)\/[^/\\]+\.wav$/i.test(correction)) invalid('Ruta de corrección inválida');
   const [folder, encoded] = correction.split('/');
   let name;
@@ -281,8 +320,9 @@ function correctionPath(correction) {
   try {
     const irPath = fs.realpathSync(path.join(base, name));
     if (!irPath.startsWith(fs.realpathSync(base) + path.sep)) invalid('Corrección fuera de su carpeta');
-    validateIr(fs.readFileSync(irPath));
-    return irPath;
+    if (fs.statSync(irPath).size > 50e6) invalid('Corrección demasiado grande');
+    const data = fs.readFileSync(irPath);
+    return {irPath, ...validateIr(data), sha256:createHash('sha256').update(data).digest('hex')};
   } catch (error) { invalid(`No se pudo validar la corrección: ${error.message}`); }
 }
 function midiRouting(raw) {
@@ -290,57 +330,48 @@ function midiRouting(raw) {
   const inputs = raw?.inputs ?? [], ignoreCC = raw?.ignoreCC ?? [];
   if (!Array.isArray(inputs) || inputs.length > 8 || inputs.some((n) => typeof n !== 'string' || !n || n.length > 200) ||
     !Array.isArray(ignoreCC) || ignoreCC.some((c) => ![66, 67].includes(c))) invalid('Entrada MIDI nativa inválida');
-  return { inputs, ignoreCC };
+  const channel = raw?.channel ?? 0;
+  if (!Number.isInteger(channel) || channel < 0 || channel > 16) invalid('Canal MIDI no válido');
+  return { inputs, ignoreCC, ...(channel ? {channel} : {}) };
 }
 /** A complete, explicit host configuration: no silent default-device fallback. */
 function liveConfiguration(raw, devices = live.devices ?? []) {
   if (!raw || typeof raw.profile !== 'object' || raw.profile === null) invalid('Perfil de directo inválido');
-  correctionPath(raw.profile.correction ?? ''); // reject, rather than silently drop, a bad correction path
+  const filter = correctionFile(raw.profile.correction ?? ''); // reject, rather than silently drop, a bad correction path
   const profile = normalizeProfile(raw.profile);
   if (profile.engine !== 'live' || !profile.api || !profile.device) invalid('Perfil de directo incompleto: falta el controlador o el dispositivo');
   let rate = profile.rate;
   if (profile.api === 'wasapi' && !profile.exclusive) {
     // Shared WASAPI must run at the Windows mixer rate; Oído never asks Windows to resample silently.
     const device = devices.find((d) => d.api === 'wasapi' && d.name === profile.device);
-    if (device && [44100, 48000].includes(device.defaultRate)) rate = device.defaultRate;
+    if (device && ![44100,48000].includes(device.defaultRate)) invalid('El mezclador de Windows requiere 44,1 o 48 kHz');
+    if (device) rate = device.defaultRate;
   }
+  if (filter && irLatency(filter.rate,rate) === null) invalid(`Conversión de ${filter.rate} a ${rate} Hz sin validar. Elige un filtro nativo.`);
   // The ceiling is only a full-scale safety net (counted in diagnostics); the level is set by the profile's gain.
   return { label: profile.name, api: profile.api, device: profile.device, block: profile.block, rate, exclusive: profile.exclusive,
-    gain: dbToGain(profile.gainDb), ceiling: 1, irPath: correctionPath(profile.correction), measurementWindow: 2048,
+    gain: dbToGain(profile.gainDb), ceiling: 1, irPath: filter?.irPath ?? '', measurementWindow: 2048,
+    ...(filter ? {irKey:{hash:filter.sha256,algorithm:IR_ALGORITHM,channels:filter.channels,sourceRate:filter.rate}} : {}),
     ...(raw.midi !== undefined ? { midi: midiRouting(raw.midi) } : {}) };
 }
 let liveRequested = null;
-/** Opens each plausible driver silently (the host is muted until the first note) and keeps the lowest reported latency. */
-async function detectOutput(raw) {
-  if (!raw || typeof raw.profile !== 'object' || raw.profile === null) invalid('Perfil inválido');
-  await live.refreshDevices();
-  const devices = live.devices ?? [];
-  const results = [];
+let probeController;
+async function detectOutput(raw, key) {
+  if (!raw?.profile || typeof raw.profile !== 'object') invalid('Perfil inválido');
   const requested = normalizeProfile(raw.profile);
+  if (requested.device && !requested.api) invalid('Elige el controlador del dispositivo');
   if (requested.correction && !requested.device) invalid('Elige un dispositivo explícito antes de aplicar una corrección');
-  for (const candidate of candidates(devices, requested)) {
-    const profile = { ...raw.profile, engine: 'live', ...candidate };
-    const result = { ...candidate };
-    try {
-      const config = liveConfiguration({ profile }, devices);
-      result.rate = config.rate;
-      const snapshot = await live.configure(config);
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      const info = (await live.status()).info ?? snapshot.info;
-      if (!info?.active || info.callbackError) throw new Error(info?.callbackError || 'salida inactiva');
-      result.reportedLatencyMs = Math.round(info.effective.reportedOutputLatencyMs * 10) / 10;
-      result.underflows = info.reportedOutputUnderflows;
-      result.ok = result.underflows === 0 && info.processingExceededBlockBudget === 0;
-      if (!result.ok) result.error = 'cortes durante la prueba';
-    } catch (error) {
-      result.ok = false; result.error = error.message;
-      if (live.state !== 'ready') await live.start().catch(() => {});
-    }
-    results.push(result);
+  const correctionRate = correctionFile(raw.profile.correction ?? '')?.rate ?? null;
+  probeController = new AbortController();
+  try {
+    const report = await probeOutput({host:live, requested, correctionRate,
+      current:() => !closing && audioLease.current(key), signal:probeController.signal,
+      configure:(profile,devices) => liveConfiguration({profile},devices)});
+    return report;
+  } finally {
+    probeController = null;
+    if (!live.info?.active) liveRequested = null;
   }
-  await live.deactivate();
-  const ok = results.filter((r) => r.ok).sort((a, b) => a.reportedLatencyMs - b.reportedLatencyMs);
-  return { results, best: ok[0] ?? null };
 }
 async function handleIr(req, res, url) {
   if (req.method === 'GET') return send(res, 200, listIr());
@@ -372,6 +403,7 @@ async function handleIr(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (closing) return send(res, 503, { error: 'Oído se está cerrando.' });
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   try {
@@ -384,10 +416,18 @@ const server = http.createServer(async (req, res) => {
     let url;
     try { url = new URL(req.url, 'http://x'); decodeURIComponent(url.pathname); }
     catch { return send(res, 400, { error: 'URL inválida' }); }
+    if (url.pathname === '/api/heartbeat') return send(res,200,{ok:true,...await instance.inspect()});
+    const write = !['GET','HEAD'].includes(req.method) && url.pathname.startsWith('/api/');
+    const release = url.pathname === '/api/audio/release';
+    const guarded = write || req.headers['x-oido-instance'];
+    if (guarded && !release && !instance.allows(req)) {
+      return send(res,412,{error:'El servidor o el código ha cambiado. Reinicia la copia correspondiente de Oído.'});
+    }
     if (url.pathname === '/api/progress') {
       if (req.method === 'GET') {
         progress.refresh();
         res.setHeader('ETag', `"${progress.revision}"`);
+        if (progress.blocked) res.setHeader('X-Oido-Recovery', progress.blocked);
         if (progress.notice) res.setHeader('X-Oido-Notice', encodeURIComponent(progress.notice));
         return send(res, 200, progress.data);
       }
@@ -397,7 +437,7 @@ const server = http.createServer(async (req, res) => {
         const raw = await readJson(req, PROGRESS_LIMIT);
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return send(res, 400, { error: 'Documento de progreso inválido' });
         const revision = progress.save(raw, expected);
-        return send(res, 200, { ok: true, revision });
+        return send(res, 200, { ok: true, revision, notice: progress.maintenance });
       }
     }
     if (url.pathname === '/api/progress/restore' && req.method === 'POST') {
@@ -406,9 +446,25 @@ const server = http.createServer(async (req, res) => {
       const raw = await readJson(req, PROGRESS_LIMIT);
       return send(res, 200, progress.restore(raw, expected));
     }
-    if (url.pathname === '/api/heartbeat') return send(res, 200, { ok: true, app: 'oido', version: 4 });
+    if (url.pathname.startsWith('/api/audio/') && req.method === 'POST') {
+      const key = await readJson(req, 1024);
+      if (url.pathname === '/api/audio/acquire') return send(res, 200, await routeChange(() => audioLease.acquire(key)));
+      if (url.pathname === '/api/audio/renew') return send(res, 200, audioLease.renew(key));
+      if (url.pathname === '/api/audio/cancel') {
+        audioLease.require(key);
+        probeController?.abort();
+        return send(res, 200, {ok:true});
+      }
+      if (url.pathname === '/api/audio/release') {
+        const accepted = audioLease.depart(key, key?.immediate === true);
+        if (accepted) probeController?.abort();
+        if (accepted && key.immediate) await routeChange(() => audioLease.sweep());
+        return send(res, 200, {accepted, ...audioLease.snapshot()});
+      }
+    }
     if (url.pathname === '/api/diagnostics') return send(res, 200, {
-      app: 'oido', version: 4, uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
+      ...await instance.inspect(), uptimeSeconds: Math.round(process.uptime()), progressRevision: progress.revision,
+      audio:audioLease.snapshot(),
       pianoteq: { state: pt.state, reason: pt.reason, owned: pt.ownProcess, scheduled: pt.timers.size, bufferMs: pt.bufferMs, device: pt.device, droppedMidi: pt.dropped },
       live: { ...(await live.status()), requested: liveRequested },
     });
@@ -423,12 +479,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/pianoteq/preset' && req.method === 'POST') {
       const want = validPreset(await readJson(req, 4096));
       if (!want) return send(res, 400, { error: 'Preset inválido' });
-      await routeChange(async () => {
+      await audioCommand(req, async () => {
         pt.want = want;
         if (pt.state !== 'ready' || !pt.proc) return;
         await stopAll(true);
         try { await ensurePreset(); } catch (e) { pt.state = 'unavailable'; pt.reason = e.message; }
-      });
+      }, true);
       return send(res, 200, ptStatus());
     }
     if (url.pathname === '/api/pianoteq/activate' && req.method === 'POST') {
@@ -436,7 +492,7 @@ const server = http.createServer(async (req, res) => {
       let want;
       if (body.trim()) { try { want = JSON.parse(body).preset; } catch { return send(res, 400, { error: 'Petición inválida' }); } }
       if (want !== undefined && want !== null && !validPreset(want)) return send(res, 400, { error: 'Preset inválido' });
-      await routeChange(async () => {
+      await audioCommand(req, async () => {
         if (want !== undefined) pt.want = validPreset(want) ?? PT_DEFAULT;
         routeTarget = 'standalone'; await live.close();
         if (pt.state !== 'ready') await startPianoteq();
@@ -447,97 +503,127 @@ const server = http.createServer(async (req, res) => {
       });
       return send(res, 200, ptStatus());
     }
-    if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') { if (routeTarget === 'standalone' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') startPianoteq(); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/pianoteq/retry' && req.method === 'POST') {
+      await audioCommand(req, async () => {
+        if (audioLease.current(audioKey(req)) && routeTarget === 'standalone' && !live.proc && pt.state !== 'starting' && pt.state !== 'ready') await startPianoteq();
+      }, true);
+      return send(res, 200, { ok:true });
+    }
     if (url.pathname === '/api/pianoteq/close' && req.method === 'POST') {
-      await routeChange(async () => {
+      await audioCommand(req, async () => {
         if (pt.starting) await pt.starting;
         await stopOwnedPianoteq();
         if (routeTarget === 'standalone') routeTarget = null;
-      });
+      }, true);
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/live/status') return send(res, 200, { ...(await live.status()), requested: liveRequested });
     if (url.pathname === '/api/live/devices') {
-      const result = await routeChange(async () => { await live.refreshDevices(); return { devices: live.devices, midiPorts: live.midiPorts }; });
+      const result = await routeChange(async () => {
+        if (pt.proc || pt.starting || (audioLease.owner && !audioLease.current(audioKey(req)))) {
+          return {devices:live.devices ?? [], midiPorts:live.midiPorts ?? [], stale:true};
+        }
+        await live.refreshDevices();
+        return { devices:live.devices, midiPorts:live.midiPorts, stale:!!live.info?.active };
+      });
       return send(res, 200, result);
     }
     if (['/api/live/configure', '/api/live/detect'].includes(url.pathname) && req.method === 'POST') {
       const body = await readJson(req);
       const detect = url.pathname.endsWith('/detect');
       if (!detect) liveConfiguration(body); // reject malformed profiles before touching any engine
-      const result = await routeChange(async () => {
+      const result = await audioCommand(req, async () => {
         routeTarget = 'live';
         if (pt.starting) await pt.starting;
         await stopOwnedPianoteq();
         if ((await pianoteqProcesses(true)).length) throw new Error('Hay otro Pianoteq o Cantabile abierto; no se bloquearán sus preferencias. Usa muestras o cierra esa instancia.');
-        if (detect) { liveRequested = null; return detectOutput(body); }
+        if (detect) return detectOutput(body, audioKey(req));
         try {
           await live.start();
           const effective = liveConfiguration(body);
-          liveRequested = { ...effective, irPath: effective.irPath ? path.basename(effective.irPath) : '' };
-          return await live.configure(effective);
-        } catch (error) { if (live.state !== 'ready') { await live.close(); live.fail(error); } throw error; }
+          const snapshot = await live.configure(effective);
+          try { verifyRoute(snapshot, effective, snapshot.configurationId); }
+          catch (error) { await live.deactivate(); throw error; }
+          const {irKey, ...publicRoute} = effective;
+          liveRequested = { ...publicRoute, irPath: effective.irPath ? path.basename(effective.irPath) : '' };
+          return snapshot;
+        } catch (error) {
+          if (!error.facts?.previousPreserved) liveRequested = null;
+          if (live.state !== 'ready') { await live.close(); live.fail(error); }
+          throw error;
+        }
       });
       return send(res, 200, detect ? result : { ...result, requested: liveRequested });
     }
     if (url.pathname === '/api/live/close' && req.method === 'POST') {
-      await routeChange(async () => { await live.deactivate(); liveRequested = null; if (routeTarget === 'live') routeTarget = null; });
+      await audioCommand(req, async () => { await live.deactivate(); liveRequested = null; if (routeTarget === 'live') routeTarget = null; }, true);
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/live/gain' && req.method === 'POST') {
       const { gainDb, configurationId } = await readJson(req);
       if (!Number.isFinite(gainDb) || gainDb < GAIN_DB.min || gainDb > GAIN_DB.max) invalid('Ganancia inválida');
-      const result = await routeChange(async () => {
+      const result = await audioCommand(req, async () => {
         if (!liveRequested) return { applied: false };
         const applied = await live.setGain(dbToGain(gainDb), configurationId);
         if (!applied.applied) return applied;
         // Keep the requested configuration in step, so re-applying the same profile does not reopen the stream.
         liveRequested = { ...liveRequested, gain: dbToGain(gainDb) };
         return { applied: true };
-      });
+      }, true);
       return send(res, 200, result);
     }
     if (url.pathname === '/api/live/bypass' && req.method === 'POST') {
       const { bypass, configurationId } = await readJson(req);
       if (typeof bypass !== 'boolean') invalid('Comparación A/B inválida');
-      return send(res, 200, await routeChange(async () => (liveRequested ? live.setBypass(bypass, configurationId) : { applied: false })));
+      return send(res, 200, await audioCommand(req, async () => (liveRequested ? live.setBypass(bypass, configurationId) : { applied: false }), true));
     }
     if (url.pathname.startsWith('/api/live/') && req.method === 'POST') {
       const op = url.pathname.slice('/api/live/'.length);
       try {
-        let result;
-        if (op === 'play') result = await live.request('play', { events: liveEvents((await readJson(req)).events) });
-        else if (op === 'midi') result = await live.midi((await readJson(req)).bytes);
-        else if (op === 'stop') { if (live.state === 'ready' && live.info?.configured) result = await live.request(url.searchParams.has('all') ? 'panic' : 'stop'); }
-        else if (op === 'pause' || op === 'resume') result = await live.request(op);
-        else return send(res, 404, { error: 'Operación de directo desconocida' });
+        if (!['play','midi','stop','pause','resume'].includes(op)) return send(res, 404, { error: 'Operación de directo desconocida' });
+        const events = op === 'play' ? liveEvents((await readJson(req)).events) : null;
+        const bytes = op === 'midi' ? (await readJson(req)).bytes : null;
+        const result = await audioCommand(req, async () => {
+          if (op === 'stop') return live.request(url.searchParams.has('all') ? 'panic' : 'stop');
+          if (!live.info?.active || routeTarget !== 'live') throw Object.assign(new Error('Salida de directo inactiva'), {status:409});
+          if (op === 'play') return live.request('play', {events});
+          if (op === 'midi') return live.midi(bytes);
+          return live.request(op);
+        }, op === 'stop');
         return send(res, 200, { ok: true, ...(result ?? {}) });
       } catch (error) { if (/inválid|no admitido|incompleto|Demasiadas notas/.test(error.message)) error.status = 400; throw error; }
     }
     if (url.pathname === '/api/pianoteq/play' && req.method === 'POST') {
       const { events, stop } = await readJson(req);
       try { validateEvents(events); } catch (e) { e.status = 400; throw e; }
-      if (pt.state !== 'ready') return send(res, 503, { error: pt.state });
-      if (stop) await stopAll();
-      playEvents(events);
+      await audioCommand(req, async () => {
+        if (pt.state !== 'ready') throw Object.assign(new Error(pt.state), {status:503});
+        if (stop) await stopAll();
+        playEvents(events);
+      });
       return send(res, 200, { ok: true });
     }
-    if (url.pathname === '/api/pianoteq/stop' && req.method === 'POST') { await stopAll(url.searchParams.has('all')); return send(res, 200, { ok: true }); }
+    if (url.pathname === '/api/pianoteq/stop' && req.method === 'POST') {
+      await audioCommand(req, () => stopAll(url.searchParams.has('all')), true);
+      return send(res, 200, { ok:true });
+    }
     if (url.pathname === '/api/pianoteq/midi' && req.method === 'POST') {
       const { bytes } = await readJson(req);
       let filtered;
       try { filtered = filterMusicalMidi(bytes); } catch (e) { e.status = 400; throw e; }
-      for (const [reason, n] of Object.entries(filtered.dropped)) pt.dropped[reason] = (pt.dropped[reason] ?? 0) + n;
-      if (pt.state !== 'ready') return send(res, 503, { error: pt.state });
-      if (filtered.bytes.length) await midiSend(filtered.bytes);
+      await audioCommand(req, async () => {
+        if (pt.state !== 'ready') throw Object.assign(new Error(pt.state), {status:503});
+        for (const [reason, n] of Object.entries(filtered.dropped)) pt.dropped[reason] = (pt.dropped[reason] ?? 0) + n;
+        if (filtered.bytes.length) await midiSend(filtered.bytes);
+      });
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/shutdown' && req.method === 'POST') { send(res, 200, { ok: true }); return shutdown(); }
     if (url.pathname === '/api/songs') return send(res, 200, await library.list());
     if (url.pathname === '/api/ai-kit' && req.method === 'GET') {
-      const zip = await buildKitZip();
+      const { name, bytes:zip } = await buildKitArchive();
       res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Cache-Control': 'no-store',
-        'Content-Disposition': `attachment; filename="${kitFileName()}"` });
+        'Content-Disposition': `attachment; filename="${name}"` });
       return res.end(zip);
     }
     if (url.pathname.startsWith('/api/song-library/')) {
@@ -557,6 +643,11 @@ const server = http.createServer(async (req, res) => {
     if (/^\/samples\/[\w-]+\/manifest\.json$/.test(p) && file.startsWith(base + path.sep) && !fs.existsSync(file)) return send(res, 200, { missing: true });
     if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
     const ext = path.extname(file).toLowerCase();
+    if (file === path.join(PUBLIC,'index.html')) {
+      const html = await fs.promises.readFile(file,'utf8');
+      res.writeHead(200,{'Content-Type':TYPES[ext],'Cache-Control':'no-store'});
+      return res.end(html.replace('content="OIDO_INSTANCE"',`content="${instance.key}"`));
+    }
     res.writeHead(200, { 'Content-Type': TYPES[ext] ?? 'application/octet-stream', 'Cache-Control': ext === '.ogg' ? 'max-age=86400' : 'no-cache' });
     const stream = fs.createReadStream(file);
     stream.on('error', (e) => { log('Static read failed', e.message); res.destroy(); });
@@ -565,11 +656,11 @@ const server = http.createServer(async (req, res) => {
     log('Error', req.url, e.message);
     // A rejected body can abort the request; its socket must not re-enter the keep-alive pool.
     if (e.status === 413) res.setHeader('Connection', 'close');
-    send(res, e.status ?? 500, { error: e.message });
+    send(res, e.status ?? 500, { error:e.message, ...(e.code ? {code:e.code, facts:e.facts} : {}) });
   }
 });
 
-server.on('error', (e) => { log('Server cannot start', e.message); process.exit(1); });
+server.on('error', (e) => { owner?.close(); log('Server cannot start', e.message); process.exit(1); });
 server.requestTimeout = 15000;
 // No engine starts here: the browser chooses one, and low-latency drivers (ASIO) may admit a single client.
 server.listen(PORT, '127.0.0.1', () => { log(`Oído at http://localhost:${server.address().port}`); });

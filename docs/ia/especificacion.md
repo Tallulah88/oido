@@ -145,7 +145,7 @@ Casos típicos:
 
 ## 7. Tempo
 
-- `bpm`: tempo escrito en **negras por minuto** (30–260), aunque el compás sea 6/8 o 2/2. Conversión: ♩. = 60 → `90`; 𝅗𝅥 = 60 → `120`; ♪ = 120 → `60`. Si la partitura no da metrónomo, estima uno razonable según la indicación de carácter y dilo en el informe.
+- `bpm`: tempo escrito en **negras por minuto** (30–260), aunque el compás sea 6/8 o 2/2. Conversión: ♩. = 60 → `90`; 𝅗𝅥 = 60 → `120`; ♪ = 120 → `60`. Si falta la cifra de metrónomo, omite `bpm`. Oído utilizará 80 negras/min para practicar. Una sugerencia de tempo estimado solo pertenece al informe externo.
 - `openingTempoText`: texto de la indicación inicial tal como aparece («Andante», «Medium swing»; máximo 48 caracteres).
 - `tempoChanges`: cambios de metrónomo escritos: `[{"bar": 33, "beat": 1, "bpm": 72}]`.
 - `tempoDirections`: indicaciones textuales en un compás: {{INDICACIONES_TEMPO}}. Una por compás. **(v2)** `beat` sitúa la indicación en un pulso concreto.
@@ -154,7 +154,9 @@ Casos típicos:
   - **(v2)** Con `fromBeat`, `toBeat`, `target` y `hold`, rit./rall./accel. son una **curva real de tempo** en la reproducción y en «Con ritmo»: `target` es el factor de tempo alcanzado al final (rit./rall. por defecto 0,75; accel. 1,25; admitido 0,3–2) y `hold: true` mantiene ese tempo después del pasaje hasta un «a tempo» o un cambio de tempo. `rubato` no admite curva.
   - Un `tempoDirections` del mismo tipo en el mismo punto (por ejemplo `rit` en el compás y pulso donde empieza la curva) se imprime una sola vez.
 - **(v2)** `swing`: `{"unit": "e", "ratio": "triplet"}` — las corcheas (`"e"`) o semicorcheas (`"s"`) escritas iguales se tocan desiguales. `ratio` puede ser `"triplet"` (2:1) o un número entre 0,5 y 0,75 (proporción de la primera). La partitura se sigue dibujando con figuras iguales.
-- Calderón (`^`): en la práctica, Oído espera lo que haga falta antes de la siguiente nota.
+  - Un grupo irregular explícito mantiene recta la pareja de swing afectada en todas las voces. No vuelvas a escribir como tresillos unas corcheas ya indicadas como swing.
+- En una curva, el factor multiplica el metrónomo vigente en cada instante. Un cambio interior conserva el factor alcanzado. Un cambio o `aTempo` en el extremo cancela `hold`. Si hay un `aTempo` interior revisa el punto de fin de la curva. El texto y la curva coincidentes solo se interpretan una vez.
+- El calderón (`^`) prolonga la escucha y la práctica guiada. Sin guía, Oído adapta el margen de la interpretación. Un calderón no autoriza a abandonar el pulso de la otra mano.
 
 ## 8. Dinámicas, reguladores y ligaduras de fraseo
 
@@ -218,6 +220,7 @@ Con Node.js 18 o posterior (sin dependencias):
 
 ```
 node oido-validar.mjs cancion.json              # valida y resume
+node oido-validar.mjs cancion.json --estricto   # rechaza también campos desconocidos, incluso dentro de una indicación
 node oido-validar.mjs cancion.json --listado    # además, listado compás a compás para cotejar con el PDF
 node oido-validar.mjs cancion.json --json       # salida en JSON
 node oido-validar.mjs ejemplos/*.json           # varios archivos
@@ -225,11 +228,15 @@ node oido-validar.mjs ejemplos/*.json           # varios archivos
 
 Código de salida: 0 válido, 1 no válido, 2 error de uso o lectura. El resultado indica la ubicación del error (compás, campo o línea y columna del JSON) y avisos de auditoría que **no** bloquean pero merecen revisión: saltos de octava sospechosos, extensiones imposibles para una mano, armaduras dudosas (muchas alteraciones accidentales iguales), compases sin sonido, campos desconocidos y metadatos ausentes.
 
+Una clave duplicada invalida el archivo, incluso si se escribe con escapes. Los campos desconocidos se señalan por ruta, por ejemplo `tempoChanges[0].beet`. Confirma la lectura en la fuente antes de corregir. En modo normal Oído omite los campos desconocidos. En modo estricto debes resolverlos. Los demás avisos, como saltos grandes o alcance de una mano, requieren revisión musical.
+
+La duración indicada excluye la cuenta de entrada. Usa el recorrido con repeticiones, los cambios y las curvas de tempo cuantificados y el modelo de calderones. El fraseo libre puede variar.
+
 El **listado** muestra por compás el compás, la armadura, el número de ataques y los símbolos de cada voz: compáralo con el PDF compás a compás para detectar octavas, alteraciones y figuras erróneas.
 
 ### Transporte en la aplicación
 
-El JSON debe conservar la tonalidad y las notas del arreglo original. No añadas un campo de transporte: **Canciones → Transportar** permite al estudiante cambiar de tonalidad o de semitonos sin reescribir el archivo. Esta transformación conserva el modo, transporta también modulaciones, alteraciones, cifrados, bajos y adornos, y se aplica por igual al dibujo, reproducción, práctica y acompañamiento. Las digitaciones originales permanecen y pueden no resultar ergonómicas; no se generan alternativas. Un PDF vinculado corresponde siempre a la tonalidad original. El progreso se separa por intervalo y tonalidad; restaurar el original recupera sus datos anteriores.
+El JSON debe conservar la tonalidad y las notas del arreglo original. No añadas un campo de transporte: **Canciones → Transportar** permite al estudiante cambiar de tonalidad o de semitonos sin reescribir el archivo. Esta transformación conserva el modo, transporta también modulaciones, alteraciones, cifrados, bajos y adornos, y se aplica por igual al dibujo, reproducción, práctica y acompañamiento. Las digitaciones originales permanecen y pueden no resultar ergonómicas; no se generan alternativas. El progreso se separa por intervalo y tonalidad; restaurar el original recupera sus datos anteriores.
 
 ## 15. Limitaciones reales
 

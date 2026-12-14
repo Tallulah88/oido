@@ -19,7 +19,7 @@ test('a page closing while PUT is in flight retains a dirty browser copy until a
   globalThis.localStorage = { getItem: () => cache, setItem: (_, value) => { cache = value; } };
   const gate = new Promise((resolve) => { release = resolve; });
   globalThis.fetch = async (_, options) => {
-    if (options?.method !== 'PUT') return new Response('{}', { headers: { ETag: '"0"' } });
+    if (options?.method !== 'PUT') return Response.json(normalizeProgress({}), { headers: { ETag: '"0"' } });
     await gate;
     return new Response('{"revision":"saved"}');
   };
@@ -56,7 +56,7 @@ test('a stale window cannot replace another window’s offline draft, even when 
   const oldFetch = globalThis.fetch, oldStorage = globalThis.localStorage;
   let cache = null;
   globalThis.localStorage = { getItem: () => cache, setItem: (_, value) => { cache = value; } };
-  globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"server"' } });
+  globalThis.fetch = async () => Response.json(normalizeProgress({}), { headers: { ETag: '"server"' } });
   try {
     const first = new ProgressStore(), stale = new ProgressStore();
     await Promise.all([first.load(), stale.load()]);
@@ -78,7 +78,7 @@ test('a stale window cannot replace another window’s offline draft, even when 
   } finally { globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; }
 });
 
-test('an offline quota error does not claim safety and a damaged cache can be replaced once storage works', async () => {
+test('an offline quota error does not claim safety and an unrecognized draft survives until explicitly removed', async () => {
   const oldFetch = globalThis.fetch, oldStorage = globalThis.localStorage;
   let cache = null, quota = true;
   globalThis.localStorage = { getItem: () => cache,
@@ -92,6 +92,9 @@ test('an offline quota error does not claim safety and a damaged cache can be re
     assert.ok(store.pending);
     quota = false; cache = 'incomplete JSON';
     await store.flush();
+    assert.equal(cache, 'incomplete JSON');
+    cache = null;
+    await store.flush();
     assert.equal(JSON.parse(cache).data.settings.sessionLength, 27);
     assert.match(store.status, /La copia local está pendiente de guardar/);
     globalThis.fetch = async () => new Response('{"revision":"ack"}');
@@ -104,7 +107,7 @@ test('an offline quota error does not claim safety and a damaged cache can be re
 test('a future schema is refused without renaming, normalizing away or overwriting its progress', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-future-'));
   try {
-    const text = '{"version":7,"newSkill":{"valuable":"untouched"}}';
+    const text = '{"version":8,"newSkill":{"valuable":"untouched"}}';
     fs.writeFileSync(path.join(dir, 'progress.json'), text);
     assert.throws(() => new ProgressFiles(dir), /versión más nueva/);
     assert.equal(fs.readFileSync(path.join(dir, 'progress.json'), 'utf8'), text);
@@ -118,10 +121,10 @@ test('a failed atomic replacement leaves the acknowledged file and revision inta
   const rename = fs.renameSync;
   try {
     const files = new ProgressFiles(dir);
-    files.save({}, '0');
+    files.save(normalizeProgress({}), '0');
     const before = fs.readFileSync(files.file), revision = files.revision;
     fs.renameSync = () => { const e = new Error('Injected sharing violation'); e.code = 'EPERM'; throw e; };
-    assert.throws(() => files.save({ settings: { sessionLength: 20 } }, revision), /sharing violation/);
+    assert.throws(() => files.save(normalizeProgress({ settings: { sessionLength: 20 } }), revision), /sharing violation/);
     assert.deepEqual(fs.readFileSync(files.file), before);
     assert.equal(files.revision, revision);
     assert.ok(!fs.readdirSync(dir).some((name) => name.endsWith('.tmp')));
@@ -186,7 +189,7 @@ test('abrupt process exits during repeated synchronous commits leave a complete 
       const program = `import {ProgressFiles} from ${JSON.stringify(storageUrl)};
         const files=new ProgressFiles(${JSON.stringify(folder)});
         for(let n=1;n<=2000;n++){
-          files.save({daily:{"2026-11-26":{n,ok:n}},exercises:{functional:{total:n,correct:n}}},files.revision);
+          files.save({settings:{},sessions:[],daily:{"2026-11-26":{n,ok:n}},exercises:{functional:{total:n,correct:n}}},files.revision);
           if(n===1) console.log('ready');
         }`;
       child = spawn(process.execPath, ['--input-type=module', '-e', program], { stdio: ['ignore', 'pipe', 'pipe'] });

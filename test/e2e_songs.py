@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from browser_lab import edge, isolated_context
 from playwright.sync_api import sync_playwright
 import fixtures
 from e2e_pieces import phase, wait_phase, take, press, play_tempo, play_study, report, set_select
@@ -75,8 +76,8 @@ def home(page):
 def run(url, headed=False):
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
-        ctx = browser.new_context(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        browser = edge(p, headed)
+        ctx = isolated_context(browser, viewport={'width': 1280, 'height': 900})
         page = ctx.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
@@ -387,6 +388,9 @@ def run(url, headed=False):
         assert 'tie-pending' in continuation_head.get_attribute('class'), 'future tie heads remain pending while the first key is held'
         page.evaluate('(n) => oido.midi.simulate("noteoff", {note: n, source: "screen"})', 61)
         assert 'tie-released' in source_head.get_attribute('class')
+        page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: true})')
+        assert 'tie-released' in source_head.get_attribute('class'), 'a late pedal cannot revive the released key'
+        page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: false})')
         press(page, [62])
         assert targets() == [41, 44, 48, 61]
         press(page, [48])
@@ -427,6 +431,13 @@ def run(url, headed=False):
         tie_midi = page.evaluate('() => oido.trainer.take.tieChains[0].midi')
         assert tie_midi == 63, 'the tie map follows the transported score'
         source_ref, continuation_ref = page.evaluate('() => oido.trainer.take.tieChains[0].segments.map(s => s.ref)')
+        # A silent take has a written cursor but cannot claim a single observed held or completed segment.
+        page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"][data-tie-position="active"]`)', arg=continuation_ref)
+        assert page.locator('#p-score .tie-sounding, #p-score .tie-complete, #p-score .tie-pedal').count() == 0
+        home(page)
+        start(page)
+        page.wait_for_function('() => performance.now() >= oido.trainer.take.entryTime')
+        page.evaluate('(n) => oido.midi.simulate("noteon", {note: n, vel: 80, source: "screen"})', tie_midi)
         page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-sounding`)', arg=source_ref)
         page.wait_for_function('(ref) => document.querySelector(`[data-note-ref="${ref}"].tie-sounding`)', arg=continuation_ref)
         page.evaluate('() => oido.midi.simulate("pedal", {cc: 64, down: true})')
@@ -440,7 +451,7 @@ def run(url, headed=False):
         page.keyboard.press('p')
         page.wait_for_function('() => oido.trainer.phase === "answering" && oido.trainer.playback && !oido.trainer.playback.paused')
         assert page.evaluate('oido.trainer.take.entryTime') > 0
-        assert page.evaluate('oido.trainer.take.played.length') == 0
+        assert page.evaluate('oido.trainer.take.played.length') == 1
         assert page.evaluate('oido.trainer.playback.offset') == musical_time
         home(page)
         page.click('[data-song-restore]')

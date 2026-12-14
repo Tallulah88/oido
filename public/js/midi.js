@@ -1,4 +1,6 @@
-// MIDI input/output manager (Web MIDI). Listens to every input; handles hot-plug (piano auto power-off).
+// One selected Web MIDI piano. Keep the physical channel voices for monitoring,
+// but present one key and one pedal to the student, even in a layered sound.
+const normalizedName = (s) => String(s ?? '').trim().toLowerCase().replace(/\s+/g,' ');
 // Raw input and voice identifiers are emitted only for messages from MIDI ports.
 
 export class Midi extends EventTarget {
@@ -7,7 +9,8 @@ export class Midi extends EventTarget {
     this.access = null;
     this.status = 'init'; // init | unsupported | denied | nodevice | connected
     this.inputs = []; this.outputs = []; this.available = []; this.preferred = '';
-    this.pedals = new Map(); this.held = new Map();
+    this.pedals = new Map(); this.held = new Map(); this.keys = new Map();
+    this.preferredChannel = 0; this.generation = 0; this.issue = '';
     this.diagnostics = { messages: 0, attacks: 0, releases: 0, pedals: 0, lastEvents: [] };
   }
 
@@ -26,23 +29,47 @@ export class Midi extends EventTarget {
   _scan() {
     const connected = [...this.access.inputs.values()].filter((i) => i.state === 'connected');
     const physical = connected.filter((i) => !VIRTUAL.test(i.name));
-    // One instrument at a time: two listened ports would double every answer. The user may pin one by name.
-    const pinned = this.preferred && physical.find((i) => i.name === this.preferred);
-    const ins = pinned ? [pinned] : physical.slice(0, 1);
+    const pinned = this.preferred ? physical.filter((i) => normalizedName(i.name) === normalizedName(this.preferred)) : [];
+    const existing = physical.find((i) => i === this.inputs[0]);
+    const choices = this.preferred ? pinned : existing ? [existing] : physical;
+    const ins = choices.length === 1 ? choices : [];
+    this.issue = choices.length > 1 ? 'ambiguous' : this.preferred && !ins.length ? 'missing' : '';
     this.available = physical.map((i) => i.name);
-    const lost = this.inputs.filter((i) => !ins.some((j) => j.id === i.id));
-    for (const i of lost) {
-      i.onmidimessage = null;
-      for (const [key, note] of this.held) if (key.startsWith(`${i.id}:`)) {
-        this._emit('noteoff', { note, source: 'midi', voice: key }); this.held.delete(key);
-      }
-      for (const key of this.pedals.keys()) if (key.startsWith(`${i.id}:`)) this.pedals.delete(key);
-    }
-    if (lost.length) this._emit('disconnect', { inputs: lost.map((i) => i.id) });
-    for (const i of ins) i.onmidimessage = (m) => this._msg(m, i);
+    if (this.inputs.length && this.inputs[0] !== ins[0]) this._disconnect();
     this.inputs = ins;
+    const generation = this.generation;
+    for (const i of ins) i.onmidimessage = (m) => {
+      if (this.generation === generation && this.inputs[0] === i) this._msg(m, i);
+    };
     this.outputs = [...this.access.outputs.values()].filter((o) => o.state === 'connected' && !/wavetable/i.test(o.name));
     this._set(ins.length ? 'connected' : 'nodevice');
+  }
+
+  _disconnect() {
+    this.generation++;
+    const inputs = this.inputs.map((i) => i.id);
+    for (const i of this.inputs) i.onmidimessage = null;
+    this.inputs = [];
+    for (const [note, k] of this.keys) this._emit('noteoff', { note, source:'midi', voice:k.voice });
+    this.held.clear(); this.keys.clear(); this.pedals.clear();
+    this._emit('disconnect', {inputs});
+  }
+
+  _up(key) {
+    const note = this.held.get(key);
+    if (!this.held.delete(key)) return;
+    const k = this.keys.get(note);
+    if (k && --k.count === 0) {
+      this.keys.delete(note);
+      this._emit('noteoff', { note, source:'midi', voice:k.voice });
+    }
+  }
+
+  _pedal(key, cc, down, reset = false) {
+    if (down === this.pedals.has(key)) return;
+    const another = [...this.pedals].some(([k, number]) => k !== key && number === cc);
+    if (down) this.pedals.set(key,cc); else this.pedals.delete(key);
+    if (!another) this._emit('pedal', { cc, down, reset });
   }
 
   _set(s) {
@@ -63,20 +90,24 @@ export class Midi extends EventTarget {
       d.lastEvents.push({ input: input.name, bytes: [st, d1, d2], receivedAt: Math.round(timeStamp) });
       d.lastEvents = d.lastEvents.slice(-20);
     }
-    const key = `${input.id}:${st & 15}:${d1}`;
+    if (this.preferredChannel && (st & 15)+1 !== this.preferredChannel) return;
+    const prefix = `${input.id}:${st & 15}:`, key = prefix + d1;
     if (type === 0x80 || type === 0x90 || type === 0xb0) this._emit('raw', { data: [st, d1, d2], source: 'midi', input: input.id });
     if (type === 0x90 && d2 > 0) {
-      if (!this.held.has(key)) this._emit('noteon', { note: d1, vel: d2, time: timeStamp, source: 'midi', voice: key });
+      if (this.held.has(key)) return;
       this.held.set(key, d1);
-    } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
-      if (this.held.delete(key)) this._emit('noteoff', { note: d1, source: 'midi', voice: key });
-    } else if (type === 0xb0 && (d1 === 120 || d1 === 123)) {
-      for (const [voice, note] of this.held) if (voice.startsWith(`${input.id}:${st & 15}:`)) {
-        this.held.delete(voice); this._emit('noteoff', { note, source: 'midi', voice });
-      }
+      const old = this.keys.get(d1);
+      if (old) { old.count++; return; }
+      const voice = `piano:${this.generation}:${d1}`;
+      this.keys.set(d1,{ voice, count:1 });
+      this._emit('noteon', {note:d1,vel:d2,time:timeStamp,source:'midi',voice});
+    } else if (type === 0x80 || type === 0x90) {
+      this._up(key);
+    } else if (type === 0xb0 && [120,121,123].includes(d1)) {
+      if (d1 !== 121) for (const voice of this.held.keys()) if (voice.startsWith(prefix)) this._up(voice);
+      if (d1 !== 123) for (const cc of [64,66,67]) this._pedal(prefix+cc, cc, false, true);
     } else if (type === 0xb0 && [64, 66, 67].includes(d1)) {
-      const down = d2 >= 64;
-      if (down !== !!this.pedals.get(key)) { this.pedals.set(key, down); this._emit('pedal', { cc: d1, down }); }
+      this._pedal(key, d1, d2 >= 64);
     }
   }
 
@@ -86,14 +117,20 @@ export class Midi extends EventTarget {
   simulate(type, detail) { this._emit(type, { time: performance.now(), source: 'screen', ...detail }); }
 
   findOutput(name) {
-    const words = (n) => new Set(String(n ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !['midi', 'port', 'usb'].includes(w)));
-    const input = words(name ?? this.inputs[0]?.name);
-    return this.outputs.find((o) => o.name === name) ?? this.outputs.find((o) => [...words(o.name)].some((w) => input.has(w)));
+    const input = this.inputs[0];
+    const wanted = normalizedName(name ?? input?.name);
+    if (!input || !wanted || normalizedName(input.name) !== wanted) return;
+    const outputs = this.outputs.filter((o) => normalizedName(o.name) === wanted);
+    if (outputs.length === 1) return outputs[0];
   }
-  /** Prefer an input by exact name (empty: the first physical input). */
-  prefer(name) { this.preferred = name || ''; if (this.access) this._scan(); }
-  get deviceName() { return this.inputs[0]?.name?.replace(/-\d+$/, '').replace(/\s+\d+$/, '') ?? ''; }
-  /** Names that help find the same instrument among audio devices (port name, manufacturer). */
+  prefer(name, channel = 0) {
+    if (this.preferredChannel !== channel && this.inputs.length) this._disconnect();
+    this.preferredChannel = channel;
+    this.preferred = name || '';
+    if (this.access) this._scan();
+  }
+  get deviceName() { return this.inputs[0]?.name ?? ''; }
+  /** Available for diagnostics only. A MIDI name does not select an audio endpoint. */
   get hints() { const i = this.inputs[0]; return i ? [i.name, i.manufacturer].filter(Boolean) : []; }
 }
 const VIRTUAL = /loop|virtual|oido|through|wavetable|microsoft gs/i;

@@ -1,4 +1,4 @@
-# Lanzador de Oído: arranca el servidor (y Pianoteq en segundo plano) si no está ya activo y abre la app en Edge.
+﻿# Lanzador de Oído: arranca el servidor (y Pianoteq en segundo plano) si no está ya activo y abre la app en Edge.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $url = 'http://localhost:8765'
@@ -7,27 +7,23 @@ $log = Join-Path $root 'data\server.log'
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $node) { $node = Join-Path $env:ProgramFiles 'nodejs\node.exe' }
 
-function Test-Server {
-  try {
-    $response = Invoke-WebRequest 'http://127.0.0.1:8765/api/heartbeat' -UseBasicParsing -TimeoutSec 2
-  } catch {
-    if ($_.Exception.Response) { throw 'El puerto 8765 está ocupado por otro programa. No se abrirá una página ajena.' }
-    return $false
-  }
-  $identity = $response.Content | ConvertFrom-Json
-  if ($identity.app -ne 'oido') { throw 'El puerto 8765 no pertenece a Oído.' }
-  return $true
+. (Join-Path $root 'tools\launcher.ps1')
+$probe = & $node (Join-Path $root 'tools\instance-id.mjs')
+if ($LASTEXITCODE -ne 0 -or -not $probe) { throw 'No se pudo identificar la instalación de Oído.' }
+$expected = $probe | ConvertFrom-Json
+function Test-OidoServer {
+  return Test-OidoEndpoint -Expected $expected -Endpoint 'http://127.0.0.1:8765'
 }
 
 $mutex = New-Object System.Threading.Mutex($false, 'Local\OidoStartup')
 try {
 if (-not $mutex.WaitOne(15000)) { throw 'Otro arranque de Oído sigue en curso.' }
-if (-not (Test-Server)) {
+if (-not (Test-OidoServer)) {
   New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
   Start-Process -FilePath $node -ArgumentList 'server.mjs', '--auto-exit' -WorkingDirectory $root -WindowStyle Hidden `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-  for ($i = 0; $i -lt 50 -and -not (Test-Server); $i++) { Start-Sleep -Milliseconds 200 }
-  if (-not (Test-Server)) { throw 'El servidor de Oído no pudo arrancar. Consulta data\server.log y data\server.log.err.' }
+  for ($i = 0; $i -lt 50 -and -not (Test-OidoServer); $i++) { Start-Sleep -Milliseconds 200 }
+  if (-not (Test-OidoServer)) { throw 'El servidor de Oído no pudo arrancar. Consulta data\server.log y data\server.log.err.' }
 }
 
 # Dedicated Edge profile (keeps the user's own profile untouched) with this app's permissions pre-granted, so there are no prompts

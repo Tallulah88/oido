@@ -1,5 +1,6 @@
 """Focused hardware-independent checks for the new live DSP/scheduler."""
 import importlib.util
+import collections
 import hashlib
 from pathlib import Path
 import unittest
@@ -17,6 +18,228 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("live_core", ROOT / "tools" / "live-core.py")
 core = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(core)
+
+
+host_spec = importlib.util.spec_from_file_location("live_host", ROOT / "tools" / "live-host.py")
+live_host = importlib.util.module_from_spec(host_spec)
+host_spec.loader.exec_module(live_host)
+
+
+class Port:
+    names = []
+
+    def get_ports(self):
+        return list(self.names)
+
+    def open_port(self, index, name):
+        self.opened = (index, name)
+
+    def ignore_types(self, **kw):
+        pass
+
+    def set_callback(self, callback):
+        self.send = lambda data: callback((data, 0))
+
+    def cancel_callback(self):
+        pass
+
+    def close_port(self):
+        pass
+
+    def delete(self):
+        pass
+
+
+class MidiOwnershipTests(unittest.TestCase):
+    def make_host(self, names=("Piano 1 0",), wanted=("Piano 1",), channel=0, ignore=()):
+        host = live_host.Host.__new__(live_host.Host)
+        host.timeline = core.Timeline(44100)
+        Port.names = list(names)
+        with patch.object(live_host.NativeMidi, "watch", return_value=None):
+            host.native = live_host.NativeMidi(core, SimpleNamespace(MidiIn=Port), wanted, ignore, channel)
+            host.native.thread.join(timeout=1)
+        self.addCleanup(host.native.close)
+        host.clock_errors = collections.Counter()
+        host.measurements = {"midiQueueMs": [], "midiToDacMs": []}
+        host.muted = True
+        return host
+
+    def run_block(self, host):
+        host._drain_native(10, 4)
+        return [message for message, _ in host.timeline.block(32)]
+
+    def test_real_drain_and_dac_lead_have_different_origins(self):
+        host = self.make_host()
+        port = host.native.ports["Piano 1"][0]
+        def observe(arrival, drained, lead):
+            with patch.object(live_host.time, "perf_counter", side_effect=[arrival, drained]):
+                port.send([144, 60, 90])
+                host._drain_native(10, lead)
+            host.timeline.block(32)
+        observe(10.0003, 10.0005, 4)
+        self.assertAlmostEqual(host.measurements["midiQueueMs"][0], 0.2, places=6)
+        self.assertAlmostEqual(host.measurements["midiToDacMs"][0], 3.7, places=6)
+        observe(10.0003, 10.0005, None)
+        observe(10.0020, 10.0010, 5)
+        observe(10.0005, 10.0015, 1)
+        self.assertEqual(len(host.measurements["midiQueueMs"]), 3)
+        self.assertEqual(len(host.measurements["midiToDacMs"]), 1)
+        self.assertEqual(dict(host.clock_errors), {"arrival": 1, "presentation": 1})
+        values = live_host.summarize(np, list(range(101)))
+        self.assertEqual(values, dict(count=101, median=50, p95=95, p99=99, max=100))
+        self.assertIsNone(live_host.summarize(np, []))
+
+    def test_disconnect_before_drain_after_drain_separate_and_paused(self):
+        for when in ("before", "after", "next", "paused"):
+            host = self.make_host()
+            port = host.native.ports["Piano 1"][0]
+            port.send([144, 60, 70])
+            port.send([176, 64, 127])
+            if when != "before":
+                host._drain_native(10, 4)
+            if when in ("next", "paused"):
+                self.assertEqual(len(host.timeline.block(32)), 2)
+            if when == "paused":
+                host.timeline.pause()
+            Port.names = []
+            host.native.scan()
+            port.send([144, 62, 70])  # stale callback after cancellation
+            result = self.run_block(host)
+            self.assertEqual(result, [(128,60,0),(176,64,0)] if when in ("next","paused") else [])
+            self.assertFalse(host.timeline.live or host.timeline.pedals)
+            self.assertFalse(self.run_block(host))
+            self.assertTrue(all(wait >= 0 for wait in host.measurements["midiQueueMs"]))
+
+    def test_loss_invalidates_a_whole_generation_once_and_new_port_can_reopen(self):
+        host = self.make_host()
+        port = host.native.ports["Piano 1"][0]
+        port.send([144, 60, 70])
+        port.send([176, 64, 127])
+        self.run_block(host)
+        port.send([128, 60, 0])
+        for _ in range(5000):
+            port.send([144, 61, 70])
+        self.assertEqual(host.native.facts()["inboxOverflow"], 1)
+        self.assertEqual(self.run_block(host), [(128,60,0),(176,64,0)])
+        self.assertFalse(host.timeline.live or host.timeline.pedals)
+        host.native.scan()
+        port.send([144, 63, 70])
+        host.native.ports["Piano 1"][0].send([144, 67, 70])
+        self.assertEqual(self.run_block(host), [(144,67,70)])
+        self.assertEqual(host.native.facts()["reopened"], 1)
+
+    def test_channel_modes_cannot_release_another_port_or_the_model(self):
+        host = self.make_host(("Piano 1 0", "Piano 2 1"), ("Piano 1", "Piano 2"))
+        a, b = [v[0] for v in host.native.ports.values()]
+        host.timeline.play([{"atMs":0, "bytes":[144,60,90]}, {"atMs":1000, "bytes":[128,60,0]}])
+        for p in (a, b):
+            p.send([144,60,70])
+            p.send([176,64,127])
+        a.send([144,63,70])
+        self.run_block(host)
+        a.send([176,121,0])
+        self.assertEqual(self.run_block(host), [(176,64,127)])
+        self.assertIn((0,63),host.timeline.live)
+        a.send([176,120,0])
+        self.assertEqual(self.run_block(host), [(128,63,0)])
+        self.assertEqual(host.timeline.live[(0,60)],1)
+        b.send([176,123,0])
+        self.assertFalse(self.run_block(host))
+        self.assertTrue(host.timeline.pedals and host.timeline.script)
+        self.assertFalse(host.timeline.live)
+        host.timeline.stop()
+        self.assertEqual(self.run_block(host), [(128,60,64)])
+
+    def test_exact_name_precedence_channel_and_remote_pedals(self):
+        self.assertEqual(live_host.match_port("Piano 2",["Piano 1","Piano 2"]), (1,"Piano 2"))
+        self.assertIsNone(live_host.match_port("Piano",["Piano 0","Piano 1"]))
+        self.assertIsNone(live_host.match_port("Piano",["Piano 42"]))
+        host = self.make_host(channel=2,ignore=[66,67])
+        p = host.native.ports["Piano 1"][0]
+        for message in ([144,60,70],[145,61,80],[177,66,127],[177,67,127],[177,64,127]):
+            p.send(message)
+        self.assertEqual(self.run_block(host),[(145,61,80),(177,64,127)])
+        self.assertEqual(host.native.dropped["controlPedal"],2)
+
+
+class OutputCleanupTests(unittest.TestCase):
+    def make_host(self, *fail):
+        log = []
+        def action(stage, ignore_errors=False):
+            self.assertFalse(ignore_errors)
+            log.append(stage)
+            if stage in fail:
+                raise RuntimeError("private driver message")
+
+        h = object.__new__(live_host.Host)
+        h.core, h.rate, h.timeline = core, 44100, core.Timeline(44100)
+        h.timeline.panic = lambda: action("panic")
+        h.native = SimpleNamespace(close=lambda: action("MIDI"))
+        h.commands = live_host.queue.Queue()
+        h.stream = SimpleNamespace(active=True, abort=lambda **k: action("abort", **k),
+                                   close=lambda **k: action("close", **k))
+        h.config = {"api": "asio"}
+        return h, log
+
+    def test_cleanup_proceeds_after_failure_and_finishes_pending_commands_once(self):
+        for failures in [(), ("MIDI",), ("abort",), ("close",), ("abort", "close", "MIDI")]:
+            h, log = self.make_host(*failures)
+            done = []
+            item = {"done": SimpleNamespace(set=lambda: done.append(1))}
+            h.commands.put(item)
+            if failures:
+                with self.assertRaises(live_host.RouteError) as error:
+                    h.close_stream()
+                self.assertEqual(error.exception.code, "close_failed")
+                self.assertEqual(error.exception.facts["errors"], len(failures))
+                self.assertNotIn("private", str(error.exception))
+                self.assertTrue(h.retired)
+            else:
+                self.assertTrue(h.close_stream()["closed"])
+            self.assertEqual(log, ["MIDI", "abort", "close"] + ([] if len(failures) == 3 else ["panic"]))
+            self.assertEqual(done, [1])
+            self.assertIn("error", item)
+            self.assertIsNone(h.stream)
+            self.assertIsNone(h.config)
+            self.assertEqual(h.submit("panic", {}), {"inactive": True})
+            self.assertEqual(done, [1])
+
+    def test_submit_with_no_callback_then_repeated_stop_is_inactive(self):
+        h, log = self.make_host()
+        with self.assertRaises(live_host.RouteError) as error:
+            h.submit("stop", {})
+        self.assertEqual(error.exception.code, "callback_timeout")
+        self.assertTrue(error.exception.facts["closed"])
+        for op in ("panic", "stop"):
+            self.assertEqual(h.submit(op, {}), {"inactive": True})
+        self.assertEqual(log, ["MIDI", "abort", "close", "panic"])
+        self.assertTrue(h.commands.empty())
+
+    def test_exact_device_before_and_after_stopping(self):
+        for before, after in [(0, 1), (2, 1), (1, 0), (1, 2), (1, 1)]:
+            h, log = self.make_host()
+            def devices(rescan=False):
+                self.assertEqual(h.stream is None, rescan)
+                log.append("scan" if rescan else "list")
+                return [dict(name="A", api="asio", index=i+5) for i in range(after if rescan else before)] + [
+                    dict(name="A", api="asio", index=9, outputChannels=1), dict(name="A", api="wasapi", index=0)]
+            h.devices = devices
+            def reject(device, **kwargs):
+                self.assertEqual(device, 5)
+                log.append("settings")
+                raise RuntimeError("parameters")
+            h.sd = SimpleNamespace(check_output_settings=reject)
+            with self.assertRaises(RuntimeError) as error:
+                h.configure({"api": "asio", "device": "A", "block": 32, "rate": 44100})
+            self.assertEqual(h.stream is None, before == 1)
+            if before != 1 or after != 1:
+                count = before if before != 1 else after
+                self.assertEqual(error.exception.code, "device_ambiguous" if count else "device_missing")
+                self.assertEqual(error.exception.facts["matches"], count)
+                self.assertEqual(error.exception.facts["previousPreserved"], before != 1)
+                self.assertNotIn("settings", log)
+            else:
+                self.assertEqual(log, ["list", "MIDI", "abort", "close", "panic", "scan", "settings"])
 
 
 class LiveTests(unittest.TestCase):
@@ -91,8 +314,17 @@ class LiveTests(unittest.TestCase):
             core.compare_factory_parameters(plugin, [{"name": "Dynamics", "normalized_value": 0.6}])
 
     def test_full_ir_preserved_across_small_blocks(self):
-        convolution = core.ExactConvolver(block=128)
-        kernel, _ = sf.read(core.IR, dtype="float32")
+        # A fresh checkout contains no private correction. Use the same
+        # multi-block invariant with a deterministic stereo fixture.
+        path = core.IR
+        if not path.is_file():
+            from fixtures import synthetic_ir
+            folder = tempfile.TemporaryDirectory(prefix="oido-dsp-ir-")
+            self.addCleanup(folder.cleanup)
+            path = Path(folder.name) / "stereo.wav"
+            synthetic_ir(path)
+        convolution = core.ExactConvolver(path=path, block=128)
+        kernel, _ = sf.read(path, dtype="float32")
         blocks = []
         for offset in range(0, len(kernel) + 128, 128):
             x = np.zeros((2, 128), dtype=np.float32)
@@ -114,6 +346,43 @@ class LiveTests(unittest.TestCase):
             actual = convolution.process(impulse)
             np.testing.assert_allclose(actual[:, :len(kernel)], np.tile(kernel, (2, 1)), atol=2e-6, rtol=0)
             self.assertLess(float(np.max(np.abs(actual[:, len(kernel):]))), 2e-6)
+
+    def test_filter_preview_hash_full_wet_and_bypass_delays_match(self):
+        for source, target in [(44100,48000),(48000,44100),(48000,48000)]:
+            with tempfile.TemporaryDirectory(prefix="oido-impulse-") as directory:
+                path = Path(directory) / "impulse.wav"
+                coefficients = np.zeros((1025,2), dtype=np.float32)
+                coefficients[0] = [.6,-.7]
+                coefficients[-1] = [.2,.1]
+                sf.write(path, coefficients, source, subtype="FLOAT")
+                key = dict(algorithm="fir-kaiser-1",hash=hashlib.sha256(path.read_bytes()).hexdigest(),
+                           channels=2,sourceRate=source)
+                fx = core.ExactConvolver(path=path, block=64, rate=target,key=key)
+                delay = core.ir_latency(source,target)
+                self.assertEqual(fx.facts["addedLatencyFrames"], delay)
+                actual, original = [], []
+                for i in range(24):
+                    x = np.zeros((2,64), dtype=np.float32)
+                    if i == 0:
+                        x[:,0] = 1
+                    original.append(fx.align_dry(x, True))
+                    actual.append(fx.process(x))
+                wet = np.concatenate(actual,axis=1).T
+                dry = np.concatenate(original,axis=1).T
+                wanted = core.resample_ir(coefficients,source,target)
+                np.testing.assert_allclose(wet[:len(wanted)],wanted,atol=2e-6,rtol=0)
+                self.assertEqual(np.nonzero(dry[:,0])[0].tolist(),[delay])
+                fx.reset()
+                # Continuous dry history even while it isn't currently audible.
+                x = np.zeros((2,8),dtype=np.float32)
+                x[:,0] = 1
+                self.assertIsNone(fx.align_dry(x,False))
+                x.fill(0)
+                history = np.concatenate([fx.align_dry(x,True) for _ in range(5)],axis=1)
+                self.assertEqual(np.nonzero(history[0])[0].tolist(), [delay-8] if delay else [])
+                sf.write(path, coefficients * .5, source, subtype="FLOAT")
+                with self.assertRaisesRegex(ValueError, "cambiado"):
+                    core.ExactConvolver(path=path,block=64,rate=target,key=key)
 
     def test_stop_releases_script_but_not_live(self):
         timeline = core.Timeline()
@@ -175,8 +444,10 @@ class LiveTests(unittest.TestCase):
         timeline.midi([0x90, 62, 90])
         timeline.midi([0x80, 60, 0])
         timeline.midi([0xB0, 64, 127])
-        self.assertEqual(timeline.block(10), [((0x80, 60, 0), 0), ((0xB0, 64, 127), 0)])
-        self.assertFalse(timeline.live)
+        self.assertEqual(timeline.block(10), [((0x80, 60, 0), 0)])
+        self.assertFalse(timeline.live or timeline.pedals)
+        timeline.midi([0xB0, 64, 0])
+        self.assertEqual(timeline.block(10), [((0xB0, 64, 0), 0)])
         timeline.resume()
         self.assertEqual(timeline.block(10), [])
 
@@ -205,6 +476,7 @@ class LiveTests(unittest.TestCase):
         host.config, host.muted = {"gain": 1.0}, False
         host.gain = host.target_gain = 1.0
         host.ceiling = 1.0
+        host.clock_errors = collections.Counter()
         host.measurements = {key: [] for key in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs", "dacLeadMs")}
         host.frames_seen, host.flags = live_host.collections.Counter(), live_host.collections.Counter()
         host.first_callback = host.last_callback = None
@@ -305,6 +577,7 @@ class LiveTests(unittest.TestCase):
         host.config, host.muted = {"gain": 1.0}, False
         host.gain = host.target_gain = 1.0
         host.ceiling = 1.0
+        host.clock_errors = collections.Counter()
         host.measurements = {k: [] for k in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs", "dacLeadMs")}
         host.frames_seen, host.flags = live_host.collections.Counter(), live_host.collections.Counter()
         host.first_callback = host.last_callback = None
@@ -338,6 +611,9 @@ class LiveTests(unittest.TestCase):
                 return np.full((2, buffer_size), 0.5, dtype=np.float32)
 
         class HalfConvolver:
+            def align_dry(self, audio, needed):
+                return audio.copy() if needed else None
+
             calls = 0
 
             def process(self, audio):
@@ -354,6 +630,7 @@ class LiveTests(unittest.TestCase):
         host.gain = host.target_gain = 1.0
         host.target_bypass, host.bypass_mix = False, 0.0
         host.ceiling = 1.0
+        host.clock_errors = collections.Counter()
         host.measurements = {k: [] for k in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs", "dacLeadMs")}
         host.frames_seen, host.flags = live_host.collections.Counter(), live_host.collections.Counter()
         host.first_callback = host.last_callback = None

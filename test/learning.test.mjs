@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { rng, pc } from '../public/js/theory.js';
 import { EXERCISES, functional, intervals, melodies } from '../public/js/exercises.js';
 import { normalizeProgress } from '../public/js/model.js';
-import { emptyExerciseState, recordAnswer, recordExposure, trialKind, evidenceSummary, masteryStatus, pickItem, DELAYED_GAP, pieceLearning, pieceValue } from '../public/js/progress.js';
+import { emptyExerciseState, recordAnswer, recordExposure, trialKind, evidenceSummary, masteryStatus, pickItem, DELAYED_GAP, pieceLearning, performanceSummary } from '../public/js/progress.js';
 import { practicePlan, practiceScope, masteryScope, practiceAdvice } from '../public/js/practice.js';
 
 test('delayed evidence requires a known variant and an actual exposure-free gap; help and abandoned questions cannot create retention', () => {
@@ -12,7 +12,7 @@ test('delayed evidence requires a known variant and an actual exposure-free gap;
   recordAnswer(s, { item: 7, ok: true, now, scope, variant });
   assert.equal(trialKind(s, 7, scope, variant, now + DELAYED_GAP - 1), 'practice');
   assert.equal(trialKind(s, 7, scope, variant, now + DELAYED_GAP), 'delayed');
-  assert.equal(trialKind(s, 7, scope, '61', now + DELAYED_GAP), 'transfer');
+  assert.equal(trialKind(s, 7, scope, '61', now + DELAYED_GAP), 'practice');
   assert.equal(trialKind(s, 7, 'intervals|harmonic', variant, now + DELAYED_GAP), 'practice');
   recordExposure(s, 7, scope, now + DELAYED_GAP);
   assert.equal(trialKind(s, 7, scope, variant, now + DELAYED_GAP + 1000), 'practice');
@@ -94,13 +94,14 @@ test('melodic phrases vary across keys and patterns, preserve repeated attacks, 
 
 test('practice plans prioritise due known items without introducing unseen material in a review block', () => {
   const d = normalizeProgress({}), now = 1_800_000_000_000;
-  assert.deepEqual(practicePlan(d, now).map((b) => b.id), ['functional', 'reading', 'melodies']);
+  assert.deepEqual(practicePlan(d, now).map((b) => b.workshop), ['echo', 'pulse-0', 'read-treble-step']);
   recordAnswer(d.exercises.chords, { item: 0, ok: false, now: now - 86400000, scope: practiceScope('chords', d.settings) });
   const plan = practicePlan(d, now);
   assert.equal(plan[0].id, 'chords'); assert.equal(plan[0].review, true);
   assert.equal(new Set(plan.map((b) => b.id)).size, plan.length);
   assert.ok(plan.every((b) => EXERCISES[b.id]));
-  assert.deepEqual(plan.map((b) => b.count), [1, 6, 6]);
+  assert.deepEqual(plan.map((b) => b.count), [1, 9, 12]);
+  assert.ok(plan.every(b=>b.seconds<=b.capacity));
   const restored = normalizeProgress(d);
   assert.deepEqual(normalizeProgress(restored), restored);
   assert.equal(restored.exercises.chords.trials.length, 1);
@@ -114,8 +115,9 @@ test('review follows overdue material from an earlier level while respecting the
   state.level = 2;
   const current = practiceScope('intervals', data.settings, state.level);
   recordAnswer(state, { item: EXERCISES.intervals.levels[2].items[0], ok: true, now: now - day, scope: current, level: 2 });
-  assert.deepEqual(practicePlan(data, now)[0], { id: 'intervals', review: true, level: 0, scope: earlier, count: 1,
-    reason: 'Recuperar lo aprendido antes de estudiar' });
+  const {id,review,level,scope,count,item}=practicePlan(data, now)[0];
+  assert.deepEqual({id,review,level,scope,count,item}, {id:'intervals',review:true,level:0,scope:earlier,count:1,
+    item:EXERCISES.intervals.levels[0].items[0]});
   assert.equal(state.level, 2);
   data.settings.intervalMode = 'harmonic';
   assert.equal(practicePlan(data, now)[0].review, false);
@@ -126,23 +128,24 @@ test('review follows overdue material from an earlier level while respecting the
   assert.equal(practicePlan(data, now)[0].review, false);
 });
 
-test('daily practice reaches every active skill even while review and weak skills stay pinned', () => {
+test('daily practice reaches every active skill even with a pending repair and assisted trials', () => {
   const d = normalizeProgress({}), start = 1_800_000_000_000, day = 86_400_000;
   for (const [id, at] of [['functional', start - 4 * day], ['reading', start - 3 * day]]) {
     recordAnswer(d.exercises[id], { item: EXERCISES[id].levels[0].items[0], ok: false, now: at, scope: practiceScope(id, d.settings) });
   }
-  const third = new Set();
-  for (let i = 0; i < 4; i++) {
+  const reached = new Set();
+  for (let i = 0; i < 14; i++) {
     const now = start + i * day, plan = practicePlan(d, now);
-    assert.deepEqual(plan.slice(0, 2).map((b) => b.id), ['functional', 'reading']);
-    third.add(plan[2].id);
+    assert.equal(plan[0].id,'functional');
+    assert.equal(plan[0].repair,true);
+    for(const b of plan) reached.add(b.id);
     for (const { id } of plan) recordAnswer(d.exercises[id], {
       item: EXERCISES[id].levels[0].items[0], ok: true, assisted: true, scope: practiceScope(id, d.settings), now,
     });
   }
-  assert.deepEqual(third, new Set(['intervals', 'chords', 'melodies', 'rhythm']));
+  assert.deepEqual(reached,new Set(['functional','reading','intervals','chords','melodies','rhythm','progressions']));
   d.settings.intervalMode = 'harmonic';
-  assert.equal(practicePlan(d, start + 5 * day)[2].id, 'intervals');
+  assert.ok(practicePlan(d,start+15*day).some(b=>b.id==='intervals'&&b.scope===practiceScope('intervals',d.settings)));
 });
 
 test('wide tonal questions distinguish registers and harmonic unison preserves an exact reference', () => {
@@ -165,16 +168,16 @@ test('piece learning separates first day, delayed re-tests of known pieces and n
   const trial = (at, mode, value, extra = {}) => ({ at, level: 5, ok: value >= 0.85, assisted: false,
     score: mode === 'study' ? { mode, firstTry: value } : { mode, pitch: value, rhythm: value, continuity: value }, ...extra });
   const s = { trials: [trial(t0, 'tempo', 0.6), trial(t0 + 1000, 'tempo', 0.8), trial(t0 + 2000, 'study', 0.5),
-    trial(t0 + 2 * day, 'tempo', 0.9, { score: { mode: 'tempo', pitch: 0.9, rhythm: 0.9, continuity: 0.9, delayed: true } }),
-    trial(t0 + 2 * day + 1, 'tempo', 0.7), trial(t0 + 3 * day, 'tempo', 1, { assisted: true }),
+    trial(t0 + 2 * day, 'tempo', 0.9, { kind:'delayed',trace:{kind:'delayed'}, score: { mode: 'tempo', pitch: 0.9, rhythm: 0.9, continuity: 0.9, delayed: true } }),
+    trial(t0 + 2 * day + 1, 'tempo', 0.7, {kind:'transfer',trace:{kind:'transfer'}}), trial(t0 + 3 * day, 'tempo', 1, { assisted: true }),
     trial(t0 + 3 * day, 'tempo', 1, { level: 6 }), { at: t0, level: 5, ok: true, score: { mode: 'placement', firstTry: 1 } }] };
   const r = pieceLearning(s, 5, 'tempo');
-  assert.equal(r.initial.n, 2); assert.ok(Math.abs(r.initial.mean - 0.7) < 1e-9);
-  assert.equal(r.delayed.n, 1); assert.equal(r.delayed.mean, 0.9);
+  assert.equal(r.initial.n, 2); assert.ok(Math.abs(r.initial.pitch.mean - 0.7) < 1e-9);
+  assert.equal(r.delayed.n, 1); assert.equal(r.delayed.rhythm.mean, 0.9);
   assert.equal(r.transfer.n, 1); assert.equal(r.transfer.pass, 0);
-  assert.equal(pieceLearning(s, 5, 'study').initial.mean, 0.5);
+  assert.equal(pieceLearning(s, 5, 'study').initial.firstTry.mean, 0.5);
   assert.equal(pieceLearning(s, 4, 'tempo'), null);
-  assert.equal(pieceValue({ mode: 'tempo', pitch: 1 }), null);
+  assert.equal(performanceSummary([{score:{mode:'tempo',pitch:1}}]).rhythm.mean, null);
 });
 test('study reads of pieces have their own scope and cannot master a reading level; only tempo reads count', () => {
   const lvl = EXERCISES.reading.levels.findIndex((l) => l.piece);

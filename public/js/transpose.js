@@ -1,6 +1,6 @@
 // One non-destructive transformation of the compiled written score. All consumers (SVG, audio, keyboard,
 // practice, accompaniment and scoring) receive this same model, after form expansion and before section cuts.
-import { KEYS, indexAttacks, markFreeEnding } from './score.js';
+import { KEYS, indexAttacks, markFreeEnding, tieChains } from './score.js';
 
 const STEPS = 'CDEFGAB', PC = [0, 2, 4, 5, 7, 9, 11];
 const mod = (n, d) => ((n % d) + d) % d;
@@ -64,22 +64,19 @@ export function transposeScore(source, { key, semitones }) {
     ...(e.ornament && { ornament: { ...e.ornament, note: pitch(e.ornament.note, e.bar) } }),
   })) }));
   // Across a modulation, a held/tied key keeps its original spelling until it is struck again.
+  // Follow the complete source chain in musical order. A staff pass can visit a target and its successors before their source.
   const cross = new Map();
-  for (const st of staves) {
-    let previous;
-    for (const e of st.events) {
-      for (const n of e.notes) {
-        const from = n.crossTieFrom !== undefined ? cross.get(n.crossTieFrom) : n.tieIn && previous?.notes.find((p) => p.midi === n.midi);
-        if (from) Object.assign(n, { step: from.step, alter: from.alter, octave: from.octave, d: from.d });
-        if (n.crossTieTo !== undefined) cross.set(n.crossTieTo, n);
-      }
-      previous = e;
+  const noteByRef = (ref) => {
+    const [staff,event,note] = ref.split(':').map(Number);
+    return staves[staff].events[event].notes[note];
+  };
+  for (const chain of tieChains(source)) {
+    const { step, alter, octave, d } = noteByRef(chain.id);
+    for (const part of chain.segments) {
+      const n = noteByRef(part.ref);
+      Object.assign(n, { step, alter, octave, d });
+      if (n.crossTieTo !== undefined) cross.set(n.crossTieTo, n);
     }
-  }
-  // Cross-staff targets may be visited before their sources in staff order.
-  for (const st of staves) for (const e of st.events) for (const n of e.notes) {
-    const from = cross.get(n.crossTieFrom);
-    if (from) Object.assign(n, { step: from.step, alter: from.alter, octave: from.octave, d: from.d });
   }
   const chordPitch = (n, bar) => {
     if (!n) return n;

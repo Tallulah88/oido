@@ -33,7 +33,7 @@ test('simple repeat visits the same written bars and cuts ties at the jump but n
     repeats: [{ from: 2, to: 3, times: 3, explicitStart: true }] });
   const c = compilePiece(songPiece(song));
   const q = { compiled: c, bpm: 120, song: true, visualOnly: true, click: true };
-  const { demonstration, endAt } = pieceQuestionScript(q, { model: true });
+  const { demonstration, endAt } = pieceQuestionScript(q, { model: true, followForm: true });
   assert.deepEqual(demonstration.barOrder, [0, 1, 2, 1, 2, 1, 2, 3, 4]);
   assert.deepEqual(demonstration.barTimes, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.deepEqual(demonstration.notes.map((e) => [e.t, e.notes[0], e.attack]),
@@ -83,7 +83,7 @@ test('first and second endings follow the written branches without altering prac
   const song = validateSong({ title: 'Casillas', time: [2, 4], rh: 'C4h | D4h | E4h | F4h | G4h',
     repeats: [{ from: 1, to: 3, times: 2, explicitStart: true, firstEnding: 3, secondEndingEnd: 4 }] });
   const c = compilePiece(songPiece(song));
-  const { demonstration } = pieceQuestionScript({ compiled: c, bpm: 120, song: true }, { model: true });
+  const { demonstration } = pieceQuestionScript({ compiled: c, bpm: 120, song: true }, { model: true, followForm: true });
   assert.deepEqual(demonstration.barOrder, [0, 1, 2, 0, 1, 3, 4]);
   assert.deepEqual(demonstration.notes.map((e) => e.notes[0]), [60, 62, 64, 60, 62, 65, 67]);
   assert.match(pieceSVG(c), /Primera vez/);
@@ -355,8 +355,10 @@ test('a rolled chord completed late but with a wrong key in it is not graded cor
 test('an extra key just before a barline is located on beat 1 of the next bar, never on beat 5', () => {
   const c = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'treble', hand: 'right', voice: 'C4q D4q E4q F4q | G4q A4q B4q C5q' }] });
   const played = [0, 1, 2, 3, 4, 5, 6, 7].map((b, i) => ({ t: b * 1000, midi: c.perf[i].notes[0] }));
-  const r = scorePerformance(c.perf, [...played, { t: 3800, midi: 50 }], { bpm: 60, barBeats: 4 });
-  assert.deepEqual(r.extras.map(({ bar, beat }) => ({ bar, beat })), [{ bar: 1, beat: 1 }]);
+  for (const barStarts of [undefined, c.barStarts]) {
+    const r = scorePerformance(c.perf, [...played, { t: 3800, midi: 50 }], { bpm: 60, barBeats: 4, barStarts });
+    assert.deepEqual(r.extras.map(({ bar, beat }) => ({ bar, beat })), [{ bar: 1, beat: 1 }]);
+  }
 });
 
 test('fast alternating sixteenths on two keys are separate attacks, not chords', () => {

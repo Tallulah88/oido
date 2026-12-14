@@ -55,7 +55,7 @@ test('level 4 stays in C, G or F with only quarter, half and eighth values', () 
   }
 });
 
-const FEATURE = { 7: /\bre\b/, 8: /~|q\.|C4e C4q C4e/, 9: /C4s/, 10: /./ };
+const FEATURE = { 6:/\brq\b/, 7: /\bre\b/, 8: /~|q\.|C4e C4q C4[eq]/, 9: /C4s/, 10: /./ };
 for (const item of [6, 7, 8, 9, 10]) {
   test(`rhythm phrase ${item} has its feature, starts with a note and has no adjacent rests`, () => {
     for (const seed of SEEDS) {
@@ -91,5 +91,5 @@ test('generator output for stored seeds only changes together with its revision'
   for (const [l, its] of [[4, [100, 101]], [5, [100, 101]], [6, [102]], [7, [102]]]) for (const it of its) for (let s = 1; s <= 25; s++) reading.push(sig(readingPiece(l, it, s).piece));
   for (const it of [6, 7, 8, 9, 10]) for (let s = 1; s <= 25; s++) rhythm.push(sig(rhythmPiece(it, s).piece));
   assert.deepEqual({ reading: [PIECE_GEN.reading, fnv(reading.join('|'))], rhythm: [PIECE_GEN.rhythm, fnv(rhythm.join('|'))] },
-    { reading: [2, '6b1526cd'], rhythm: [1, '681ef1bd'] });
+    { reading: [2, '6b1526cd'], rhythm: [2, 'c8d9ca6c'] });
 });

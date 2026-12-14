@@ -9,6 +9,17 @@ const STEP_NAMES = { es: ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si'], en: [...ST
 const accidentalName = (alter) => ({ 1: '♯', [-1]: '♭', 2: '𝄪', [-2]: '𝄫', 0: '' }[alter]
   ?? (alter > 0 ? '♯' : '♭').repeat(Math.abs(alter)));
 export const spelled = (n, sys = 'es') => STEP_NAMES[sys][STEPS.indexOf(n.step)] + accidentalName(n.alter);
+/** Spell a known diatonic degree at its actual sounding MIDI pitch. The octave belongs to the written letter. */
+export function degreePitch(key, degree, midi) {
+  const root = STEPS.indexOf(key?.[0]);
+  if (root < 0 || !Number.isInteger(degree) || degree < 1 || !Number.isInteger(midi)) return null;
+  const index = (root + degree - 1) % 7;
+  const natural = STEP_PC[index];
+  const alter = ((midi - natural + 6) % 12 + 12) % 12 - 6;
+  if (Math.abs(alter) > 2) return null;
+  return { step: STEPS[index], alter, octave: (midi - natural - alter) / 12 - 1, midi };
+}
+
 export const DUR = { m: 32, l: 16, d: 8, w: 4, h: 2, q: 1, e: 0.5, s: 0.25, t: 0.125,
   u: 1 / 16, v: 1 / 32, a: 1 / 64, b: 1 / 128, c: 1 / 256 };
 export const KEYS = { C: 0, G: 1, D: 2, A: 3, E: 4, F: -1, Bb: -2, Eb: -3, Ab: -4,
@@ -436,9 +447,10 @@ export function compilePiece(piece) {
   }));
   const ramps = format >= 2 && tempo ? agogicRamps(piece, { bars, barStarts, barLens, shift, pickup, total, tempo, label }) : [];
   if (tempo && ramps.length) tempo.ramps = ramps;
+  const swingCells = swing ? swingGrid(staves, swing, barStarts, barLens) : undefined;
   return { ...piece, format, pickup, optionalNotes, fifths, barBeats, bars, totalBeats: total, firstBarNumber: pickup ? 0 : 1, staves, perf, holds, chords,
     barLens, timeBars, barStarts, keyBars, fifthsBars: keyBars.map((k) => KEYS[k]), tempo, dynamics, wedges, wedgePlayback,
-    repeats, markers, jumps, pedal, ...(swing ? { swing } : {}) };
+    repeats, markers, jumps, pedal, ...(swing ? { swing, swingCells } : {}) };
 }
 
 // ───────────────────────────── musical form: repeats, endings and jumps ─────────────────────────────
@@ -693,40 +705,110 @@ function agogicRamps(piece, { barStarts, barLens, shift, pickup, total, tempo, l
     }
     return { start, end, f0: 1, f1, hold: !!x.hold };
   }).sort((a, b) => a.start - b.start);
-  const stops = [...tempo.changes.map((m) => m.beat), ...(piece.tempoDirections ?? []).filter((m) => m.kind === 'aTempo')
-    .map((m) => position(m.bar, m.beat, Math.max(0, barStarts[m.bar])))];
+  const resets = (piece.tempoDirections ?? []).filter((m) => m.kind === 'aTempo')
+    .map((m) => position(m.bar, m.beat, Math.max(0, barStarts[m.bar])));
+  if (ramps.some((r) => resets.some((s) => s > r.start + EPS && s < r.end - EPS))) {
+    throw new Error('«aTempo» dentro de una rampa cuantificada. Termina la rampa en ese pulso o revisa la indicación.');
+  }
+  const stops = [...tempo.changes.map((m) => m.beat), ...resets];
   const out = [];
   ramps.forEach((r, i) => {
     out.push({ start: r.start, end: r.end, f0: r.f0, f1: r.f1 });
     if (!r.hold) return;
-    const until = Math.min(total, ramps[i + 1]?.start ?? Infinity, ...stops.filter((s) => s > r.end + EPS));
+    const until = Math.min(total, ramps[i + 1]?.start ?? Infinity, ...stops.filter((s) => s >= r.end - EPS));
     if (until > r.end + EPS) out.push({ start: r.end, end: until, f0: r.f1, f1: r.f1 });
   });
   if (out.some((r, i) => i && r.start < out[i - 1].end - EPS)) throw new Error('Dos rit./accel. se solapan.');
   return out;
 }
-// Reference beats elapsed inside the ramps up to a written beat, beyond what the written tempo alone would take.
-function rampExtra(c, beat) {
-  let extra = 0;
-  for (const r of c.tempo?.ramps ?? []) {
-    if (beat <= r.start) break;
-    const x = Math.min(beat, r.end) - r.start, L = r.end - r.start, df = r.f1 - r.f0;
-    const integral = Math.abs(df) < 1e-12 ? x / r.f0 : (L / df) * Math.log((r.f0 + df * x / L) / r.f0);
-    extra += (integral - x) * c.tempo.bpm / (tempoAt(c, r.start) ?? c.tempo.bpm);
+
+// A written tuplet already states its subdivision. Keep the whole affected swing cell straight across all voices.
+function swingGrid(staves, swing, starts, lengths) {
+  const neutral = new Set(), cells = [];
+  const { period } = swing;
+  for (const st of staves) for (const e of st.events) {
+    if (!e.tuplet) continue;
+    const first = Math.floor((e.inBar + EPS) / period);
+    for (let k = first; k * period < e.inBar + e.dur - EPS; k++) neutral.add(`${e.bar}:${k}`);
   }
-  return extra;
+  for (const [bar, origin] of starts.entries()) {
+    for (let k = 0; k * period < lengths[bar] - EPS; k++) {
+      const start = origin + k * period, end = Math.min(start + period, origin + lengths[bar]);
+      if (end <= 0) continue;
+      const straight = neutral.has(`${bar}:${k}`);
+      cells.push({ start, end, straight });
+    }
+  }
+  return cells;
 }
 
-/** Swing (format 2): the written beat moved to where a swung off-beat sounds; beats and bar lines stay put. */
+// Clock prefixes are in beats of the opening metronome. Multiplication by 60 / playback BPM happens just once.
+// The slope is the product of the local tempo, the swing weight and the reciprocal of the linear tempo factor.
+// Integrating this density (instead of adding independent time offsets) keeps all boundaries continuous.
+const clockCache = new WeakMap();
+const integrateTempo = (x, a, k) => k === 0 ? x / a : Math.log1p(k * x / a) / k;
+const invertTempo = (y, a, k) => k === 0 ? y * a : a * Math.expm1(k * y) / k;
+function clockIndex(segments, key, value) {
+  let lo = 0, hi = segments.length;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (segments[mid][key] <= value) lo = mid; else hi = mid;
+  }
+  return segments[lo];
+}
+
+function pieceClock(c) {
+  const cached = clockCache.get(c);
+  if (cached) return cached;
+  const changes = c.tempo?.changes ?? [], ramps = c.tempo?.ramps ?? [], holds = c.holds ?? [];
+  const bpm = c.tempo?.bpm ?? 60;
+  const cells = c.swingCells ?? (c.swing && c.barStarts ? swingGrid(c.staves ?? [], c.swing, c.barStarts, c.barLens) : []);
+  const duration = c.totalBeats ?? Math.max(1, changes.at(-1)?.beat ?? 0, ramps.at(-1)?.end ?? 0, holds.at(-1)?.end ?? 0);
+  const cuts = [0, duration, ...(c.barStarts ?? []), ...changes.map((m) => m.beat)];
+  for (const r of ramps) cuts.push(r.start, r.end);
+  for (const h of holds) cuts.push(h.beat, h.end);
+  for (const cell of cells) cuts.push(cell.start, cell.start + c.swing.period / 2, cell.end);
+  const points = cuts.filter((x) => x >= 0 && x <= duration).sort((a, b) => a - b)
+    .filter((x, i, list) => !i || x > list[i - 1] + 1e-10);
+  const segments = [];
+  let paced = 0, held = 0, ci = 0, ri = 0, hi = 0, si = 0;
+  for (let i = 1; i < points.length; i++) {
+    const x = points[i - 1], d = points[i] - x, mid = x + d / 2;
+    while (ci < changes.length && changes[ci].beat <= mid) ci++;
+    while (ri < ramps.length && ramps[ri].end <= mid) ri++;
+    while (hi < holds.length && holds[hi].end <= mid) hi++;
+    while (si < cells.length && cells[si].end <= mid) si++;
+    const r = ramps[ri]?.start <= mid ? ramps[ri] : null;
+    const h = holds[hi]?.beat <= mid ? holds[hi] : null;
+    const s = cells[si]?.start <= mid ? cells[si] : null;
+    const k = r ? (r.f1 - r.f0) / (r.end - r.start) : 0;
+    const a = r ? r.f0 + k * (x - r.start) : 1;
+    const swing = s && !s.straight ? 2 * (mid < s.start + c.swing.period / 2 ? c.swing.long : 1 - c.swing.long) : 1;
+    const rate = swing * bpm / (ci ? changes[ci - 1].bpm : bpm);
+    const stretch = h ? 1 + h.extra / (h.end - h.beat) : 1;
+    const delta = rate * integrateTempo(d, a, k);
+    if (!(delta > 0) || !(stretch > 0) || !Number.isFinite(delta * stretch)) throw new Error('Duración no válida en el mapa de tempo.');
+    segments.push({ x, paced, held, rate, stretch, a, k });
+    paced += delta; held += delta * stretch;
+  }
+  segments.push({ x: duration, paced, held, rate: bpm / (changes.at(-1)?.bpm ?? bpm), stretch: 1, a: 1, k: 0 });
+  clockCache.set(c, segments);
+  return segments;
+}
+
+function clockTime(c, position, holds, invert = false) {
+  if (position <= 0 || (!c.tempo?.changes?.length && !c.tempo?.ramps?.length && !c.swing && (!holds || !c.holds?.length))) return position;
+  const key = holds ? 'held' : 'paced';
+  const s = clockIndex(pieceClock(c), invert ? key : 'x', position);
+  const weight = s.rate * (holds ? s.stretch : 1);
+  return invert ? s.x + invertTempo((position - s[key]) / weight, s.a, s.k)
+    : s[key] + weight * integrateTempo(position - s.x, s.a, s.k);
+}
+
+/** Swing in isolation. Real playback uses the joint tempo map below. */
 export function swingWarp(c, beat, inverse = false) {
-  const s = c.swing;
-  if (!s || !c.barStarts) return beat;
-  const bar = barOfBeat(c, beat), origin = c.barStarts[bar];
-  const rel = beat - origin, k = Math.floor((rel + EPS) / s.period), x = rel - k * s.period, half = s.period / 2, long = s.long * s.period;
-  const y = inverse
-    ? (x < long ? x * half / long : half + (x - long) * half / (s.period - long))
-    : (x < half ? x * long / half : long + (x - half) * (s.period - long) / half);
-  return origin + k * s.period + y;
+  if (!c.swing || !c.barStarts) return beat;
+  return clockTime({ ...c, tempo: undefined, holds: [] }, beat, false, inverse);
 }
 
 function resolveCrossStaffTies(staves, ties) {
@@ -790,49 +872,79 @@ export function tieChains(compiled) {
   return chains;
 }
 
+
 /**
- * Expected attacks. Optional (parenthesised) notes: 'required' expects them like any other note; otherwise ('free', the
- * default) they are accepted but never required, and an attack made only of optional notes is not expected at all — its
- * pitches are remembered on the next attack (optionalBefore) so playing them is not called a wrong key.
+ * Project one physical attack per instant and key. Each optional-only group keeps its own position and
+ * references even at the edges of the excerpt. A simultaneous compulsory unison always wins.
  */
 export function indexAttacks(staves, holds, optionalNotes = 'free') {
-  const byBeat = new Map(), skipped = [];
-  for (const [staffIndex, st] of staves.entries()) for (const e of st.events) {
+  const byBeat = new Map();
+  for (const [staff, st] of staves.entries()) for (const e of st.events) {
     delete e.perf;
     const attacks = e.notes.filter((n) => !n.tieIn);
     if (!attacks.length) continue;
-    const key = Math.round(e.beat * 1000);
-    const required = optionalNotes === 'required' ? attacks : attacks.filter((n) => !n.optional);
-    if (!required.length) { skipped.push({ beat: e.beat, notes: attacks.map((n) => n.midi), ref: [staffIndex, e.index] }); continue; }
+    const key = Math.round(e.beat * 1e7);
     const p = byBeat.get(key) ?? { beat: e.beat, bar: e.bar, inBar: e.inBar, notes: [], refs: [], dur: Infinity, hands: [] };
+    const ref = [staff,e.index];
+    let required = false;
     for (const n of attacks) {
-      const list = required.includes(n) ? p.notes : (p.optional ??= []);
+      const compulsory = optionalNotes === 'required' || !n.optional;
+      const list = compulsory ? p.notes : (p.optional ??= []);
       if (!list.includes(n.midi)) list.push(n.midi);
-      const hand = n.hand ?? st.hand;
-      if (!p.hands.includes(hand)) p.hands.push(hand);
-    }
-    if (e.arpeggio) p.rolled = [...new Set([...(p.rolled ?? []), ...attacks.map((n) => n.midi)])];
-    p.refs.push([e.staff, e.index]); p.dur = Math.min(p.dur, e.dur);
-    byBeat.set(key, p);
-  }
-  const perf = [...byBeat.values()].sort((a, b) => a.beat - b.beat).map((p, i) => ({ ...p, i, notes: p.notes.sort((a, b) => a - b) }));
-  for (const p of perf) {
-    if (p.optional) p.optional = p.optional.filter((m) => !p.notes.includes(m)).sort((a, b) => a - b);
-    if (!p.optional?.length) delete p.optional;
-  }
-  for (const s of skipped) {
-    const next = perf.find((p) => p.beat > s.beat - 1e-9) ?? perf.at(-1);
-    if (next) {
-      next.optionalBefore = [...new Set([...(next.optionalBefore ?? []), ...s.notes])].sort((a, b) => a - b);
-      next.optionalBeforeRefs ??= [];
-      if (!next.optionalBeforeRefs.some(([staff, event]) => staff === s.ref[0] && event === s.ref[1])) {
-        next.optionalBeforeRefs.push(s.ref);
+      if (compulsory) {
+        required = true;
+        const hand = n.hand ?? st.hand;
+        if (!p.hands.includes(hand)) p.hands.push(hand);
       }
     }
+    if (required) {
+      p.refs.push(ref);
+      p.dur = Math.min(p.dur, e.dur);
+      if (e.arpeggio) {
+        const joint = e.jointArpeggio !== undefined;
+        const id = joint ? `joint-${e.jointArpeggio}` : `staff-${staff}-${e.index}`;
+        const rolls = p.rolls ??= [];
+        let roll = rolls.find((r) => r.id === id);
+        if (!roll) {
+          roll = {id, joint, direction:e.arpeggio, notes:[]};
+          rolls.push(roll);
+        }
+        roll.notes = [...new Set([...roll.notes, ...attacks.map((n) => n.midi)])].sort((a,b) => a-b);
+        p.rolled = [...new Set([...(p.rolled ?? []), ...roll.notes])];
+      }
+      if (e.ornament) {
+        const ornaments = p.ornaments ??= [];
+        const midi = attacks[0].midi;
+        if (!ornaments.some((o) => o.midi === midi)) ornaments.push(
+          {kind:e.ornament.kind, auxiliary:e.ornament.note.midi, midi, dur:e.dur});
+      }
+    } else (p.optionalBeforeRefs ??= []).push(ref);
+    byBeat.set(key, p);
   }
-  for (const p of perf) for (const [s, e] of p.refs) staves[s].events[e].perf = p.i;
-  // The attack after a fermata may come at any time later: the scorer must not call that wait a stop.
-  for (const [k, p] of perf.entries()) if (k && holds.some((h) => h.end > perf[k - 1].beat + 1e-9 && h.end <= p.beat + 1e-9)) p.afterHold = true;
+  const perf = [], pending = [];
+  for (const p of [...byBeat.values()].sort((a,b) => a.beat - b.beat)) {
+    if (p.optional) p.optional = p.optional.filter((m) => !p.notes.includes(m)).sort((a,b) => a-b);
+    if (!p.optional?.length) delete p.optional;
+    if (!p.notes.length) {
+      pending.push({ beat: p.beat, bar: p.bar, inBar: p.inBar, notes: p.optional, refs: p.optionalBeforeRefs });
+      continue;
+    }
+    p.notes.sort((a,b) => a-b);
+    p.i = perf.length;
+    const detached = p.optionalBeforeRefs ?? [];
+    if (pending.length) {
+      p.before = pending.splice(0);
+      p.optionalBeforeRefs = [...p.before.flatMap((slot) => slot.refs), ...detached];
+    }
+    // Compatibility for older notation/tie consumers. The scorer uses only the individual slots.
+    const earlier = [...(p.before ?? []).flatMap((slot) => slot.notes), ...(detached.length ? p.optional ?? [] : [])];
+    if (earlier.length) p.optionalBefore = [...new Set(earlier)].sort((a,b) => a-b);
+    for (const [s,e] of p.refs) staves[s].events[e].perf = p.i;
+    const prev = perf.at(-1);
+    if (prev && holds.some((h) => h.end > prev.beat + 1e-9 && h.end <= p.beat + 1e-9)) p.afterHold = true;
+    perf.push(p);
+  }
+  if (pending.length && perf.length) perf.at(-1).after = pending;
   return perf;
 }
 
@@ -889,33 +1001,11 @@ export function tempoTrack(bpm, marks = []) {
 }
 
 export const tempoAt = (c, beat) => c.tempo?.changes.findLast((m) => m.beat <= beat + EPS)?.bpm ?? c.tempo?.bpm;
-// Written beat → reference beats at the opening tempo: written tempo changes, and in format 2 swing and rit./accel. ramps.
-export function pacedBeat(c, beat) {
-  const w = c.swing ? swingWarp(c, beat) : beat;
-  const m = c.tempo?.changes.findLast((m) => m.beat <= beat);
-  const linear = m ? m.paced + (w - m.beat) * c.tempo.bpm / m.bpm : w;
-  return c.tempo?.ramps ? linear + rampExtra(c, beat) : linear;
-}
-export function writtenBeat(c, paced) {
-  if (c.swing || c.tempo?.ramps) {
-    // Monotonic: invert by bisection.
-    let lo = Math.min(-8, paced - 8), hi = Math.max(8, paced * 2 + 8);
-    while (pacedBeat(c, hi) < paced) hi *= 2;
-    for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (pacedBeat(c, mid) < paced) lo = mid; else hi = mid; }
-    return (lo + hi) / 2;
-  }
-  const m = c.tempo?.changes.findLast((m) => m.paced <= paced);
-  return m ? m.beat + (paced - m.paced) * m.bpm / c.tempo.bpm : paced;
-}
-
-/** Written beat → elapsed reference beats, including written tempo changes and fermatas. */
-export function heldBeat(compiled, beat) {
-  let t = pacedBeat(compiled, beat);
-  for (const h of compiled.holds ?? []) {
-    if (beat > h.beat) t += (pacedBeat(compiled, Math.min(beat, h.end)) - pacedBeat(compiled, h.beat)) * h.extra / (h.end - h.beat);
-  }
-  return t;
-}
+/** Written beats and reference beats, either flexible (no holds) or with the model's fixed fermatas. */
+export const pacedBeat = (c, beat) => clockTime(c, beat, false);
+export const writtenBeat = (c, paced) => clockTime(c, paced, false, true);
+export const heldBeat = (c, beat) => clockTime(c, beat, true);
+export const writtenHeldBeat = (c, paced) => clockTime(c, paced, true, true);
 /** True while a written beat lies inside a fermata (a metronome stays silent there). */
 export const inHold = (compiled, beat) => (compiled.holds ?? []).some((h) => beat > h.beat + 1e-9 && beat < h.end - 1e-9);
 
@@ -932,9 +1022,56 @@ export function handPiece(piece, hand, staff, { mixed = false } = {}) {
   return { ...piece, staves, pruned: true, slurs: piece.slurs?.filter((mark) => mark.hand === hand) };
 }
 
-export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity, rollArpeggios = false, trackScore = false } = {}) {
+// The same physical key can be written in several voices. Keep one sound, with
+// every written tie head available for the demonstration. Later attacks remain distinct.
+const attackKey = (beat, midi) => `${Math.round(beat * 1e7)}:${midi}`;
+/** Finite realization of an ornament shared by playback and the structural assessment.
+ * All three durations use the same units. Keep the principal clear of the next attack in another voice. */
+export function ornamentFigure({kind, midi, auxiliary}, quarter, duration, next = Infinity) {
+  const figures = kind === 'g' ? [auxiliary] : [midi, auxiliary];
+  const part = Math.min(quarter * (kind === 'g' ? 0.5 : 0.125), duration / (figures.length + 2),
+    next * 0.55 / figures.length);
+  return {figures, part};
+}
+
+function mergeSound(prev, event, rolled) {
+  const first = prev.event;
+  const start = rolled && !prev.rolled ? event.t : first.t;
+  const end = Math.max(first.t + first.dur, event.t + event.dur);
+  if (first.tieProgress || event.tieProgress) {
+    const tie = first.tieProgress ?? event.tieProgress;
+    const segments = [first, event].flatMap((e) => (e.tieProgress?.segments ?? []).map((s, index) => ({
+      ...s, chain: s.chain ?? e.tieProgress.chain, index: s.index ?? index,
+      start: Math.max(0, e.t + s.start - start), end: e.t + s.end - start,
+    })));
+    first.tieProgress = { chain:tie.chain, segments };
+  }
+  if (event.attack !== undefined) first.attack ??= event.attack;
+  first.t = start;
+  first.dur = end - start;
+  first.vel = Math.max(first.vel, event.vel);
+  prev.rolled ||= rolled;
+}
+
+export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Infinity,
+  rollArpeggios = false, trackScore = false, requiredOnly = false, playedPart = null } = {}) {
   const beat = 60 / bpm, events = [], shared = new Map(), t0 = heldBeat(compiled, from);
   const at = (b) => (heldBeat(compiled, b) - t0) * beat;
+  const cutoff = Number.isFinite(to) ? at(to) : Infinity;
+  const occupied = new Set(playedPart?.perf.flatMap((p) => p.notes.map((n) => attackKey(p.beat,n))));
+  const required = requiredOnly ? new Set(compiled.perf.flatMap((p) => p.notes.map((n) => attackKey(p.beat,n)))) : null;
+  const pedals = requiredOnly ? [] : (compiled.pedal ?? []).map((p) => ({ down: at(p.start.beat), up: at(p.end.beat) }));
+  // Sorted, non-overlapping spans. Test the actual release in seconds, after articulation and tempo.
+  const sustainedEnd = (release) => {
+    let lo = 0, hi = pedals.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pedals[mid].down < release - 1e-9) lo = mid + 1;
+      else hi = mid;
+    }
+    const p = pedals[lo-1];
+    return Math.min(cutoff, p && p.up > release + 1e-9 ? p.up : release);
+  };
   const tieByStart = new Map(tieChains(compiled).map((chain) => [chain.id, chain]));
   // One roll across both staves: each note's place in the whole chord, low to high (or high to low).
   const jointRolls = new Map();
@@ -951,53 +1088,48 @@ export function pieceScript(compiled, bpm, { velocity = 0.72, from = 0, to = Inf
     if (e.rest || e.beat < from || e.beat >= to) continue;
     const notes = e.notes.filter((n) => !n.tieIn);
     if (!notes.length) continue;
-    const rolled = rollArpeggios && e.arpeggio;
+    const rolled = !requiredOnly && rollArpeggios && e.arpeggio;
     const joint = rolled && e.jointArpeggio !== undefined ? jointRolls.get(e.jointArpeggio) : null;
     const ordered = rolled && e.arpeggio === 'down' ? [...notes].reverse() : notes;
     const count = joint ? joint.length : ordered.length;
     const t = at(e.beat), step = rolled
       ? Math.min(0.025, beat * 0.20 / Math.max(1, count - 1), (at(e.beat + e.dur) - t) * 0.45 / Math.max(1, count - 1)) : 0;
-    const level = velocity * dynamicAt(compiled, st.hand ?? (st.clef === 'bass' ? 'left' : 'right'), e.beat);
     for (const [i, n] of ordered.entries()) {
+      const key = attackKey(e.beat, n.midi);
+      if (occupied.has(key) || required && (!required.has(key) || n.optional && compiled.optionalNotes !== 'required')) continue;
+      const hand = n.hand ?? st.hand ?? (st.clef === 'bass' ? 'left' : 'right');
+      const level = requiredOnly ? velocity : velocity * dynamicAt(compiled, hand, e.beat);
       let delay = (joint ? joint.indexOf(n.midi) : i) * step;
       const chain = tieByStart.get(`${staffIndex}:${e.index}:${e.notes.indexOf(n)}`);
       const tiedDuration = chain?.segments.reduce((sum, segment) => sum + segment.dur, 0) ?? e.dur;
-      const length = n.tieOut ? 1 : !e.fermata && !e.ornament && !rolled
+      const length = n.tieOut ? 1 : !requiredOnly && !e.fermata && !e.ornament
         ? (e.articulation === 'staccato' ? 0.55 : e.articulation === 'tenuto' ? 0.99 : 0.92) : 0.92;
       const written = e.beat + tiedDuration;
-      // A held pedal sustains a released key until the pedal rises; a key released as the pedal goes down
-      // (a pedal change, or a pedal taken on the next chord) is not caught.
-      const held = compiled.pedal?.find((p) => written > p.start.beat + 1e-9 && written < p.end.beat - 1e-9);
-      const duration = held ? at(held.end.beat) - t : (at(written) - t) * length;
-      const noteEvent = (midi, start, end, includeTieProgress = true) => ({ t: t + start, notes: [midi], dur: end - start, vel: Math.min(1, level * (e.articulation === 'accent' ? 1.17 : 1)),
+      const release = t + (at(written) - t) * length;
+      const duration = sustainedEnd(release) - t;
+      const noteEvent = (midi, start, end, includeTieProgress = true) => ({ t: t + start, notes: [midi], dur: end - start, vel: Math.min(1, level * (!requiredOnly && e.articulation === 'accent' ? 1.17 : 1)),
         ...(trackScore ? { attack: e.perf, ...(includeTieProgress && chain ? { tieProgress: {
           chain: chain.id, segments: chain.segments.map((segment) => ({
             ref: segment.ref, bar: segment.bar, inBar: segment.inBar, midi: segment.midi,
-            start: delay + at(segment.beat) - t, end: delay + at(segment.beat + segment.dur) - t,
+            start: Math.max(0, at(segment.beat) - t - start), end: Math.min(end, at(segment.beat + segment.dur) - t) - start,
           })),
         } } : {}) } : {}) });
-      if (trackScore && e.ornament) {
-        const { kind, note } = e.ornament;
-        const figures = kind === 'g' ? [note.midi] : [n.midi, note.midi];
-        const part = Math.min(beat * (kind === 'g' ? 0.5 : 0.125), (at(e.beat + e.dur) - t) / (figures.length + 2));
+      if (trackScore && !requiredOnly && e.ornament) {
+        const next = compiled.perf[e.perf + 1];
+        const {figures,part} = ornamentFigure({kind:e.ornament.kind, midi:n.midi, auxiliary:e.ornament.note.midi},
+          beat, at(e.beat + e.dur) - t, next ? at(next.beat) - t : Infinity);
         for (const midi of figures) {
           events.push(noteEvent(midi, delay, delay + part * 0.9, false));
           delay += part;
         }
-        events.push(noteEvent(n.midi, delay, duration));
-        continue;
       }
+      if (duration <= delay) continue;
       const event = noteEvent(n.midi, delay, duration);
-      if (!rollArpeggios) { events.push(event); continue; }
-      // Two voices can share one physical key at the same beat.
-      const key = `${e.beat}:${n.midi}`, prev = shared.get(key);
-      if (prev && (rolled || prev.rolled)) {
-        const onset = rolled ? event.t : prev.event.t;
-        Object.assign(prev.event, { t: onset, dur: Math.max(prev.end, t + duration) - onset });
-        prev.end = Math.max(prev.end, t + duration); prev.rolled = true;
-      } else {
+      const prev = shared.get(key);
+      if (prev) mergeSound(prev, event, rolled);
+      else {
         events.push(event);
-        shared.set(key, { event, rolled, end: t + duration });
+        shared.set(key, { event, rolled });
       }
     }
   }
@@ -1051,15 +1183,31 @@ function staffEvents(c) {
 /** Which accidentals are printed: key signature, then accidentals earlier in the same bar on the same staff (any voice). */
 function markAccidentals(c, lists) {
   for (const list of lists) {
-    let bar = -1, state = new Map();
-    for (const { e, st } of list) {
-      if (e.bar !== bar) { bar = e.bar; state = new Map(); }
-      for (const n of e.notes) {
-        const k = `${n.step}${n.octave}`;
-        const current = state.has(k) ? state.get(k) : keyAlter(fifthsAt(c, e.bar), n.step);
-        n.show = !n.tieIn && n.alter !== current ? n.alter : null;
-        if (st.clef === 'rhythm') n.show = null;
-        state.set(k, n.alter);
+    let bar = -1;
+    const state = new Map();
+    for (let i=0; i<list.length;) {
+      const first = list[i].e;
+      if (first.bar !== bar) { bar = first.bar; state.clear(); }
+      // Voices sharing a staff read the same state at an onset. A conflict calls for clarification on the next entry.
+      const simultaneous = new Map();
+      while (i < list.length && list[i].e.bar === bar && Math.abs(list[i].e.beat - first.beat) < 1e-8) {
+        const { e, st } = list[i++];
+        for (const n of e.notes) {
+          n.show = null;
+          if (st.clef === 'rhythm') continue;
+          const k = `${n.step}${n.octave}`;
+          if (!simultaneous.has(k)) simultaneous.set(k, []);
+          simultaneous.get(k).push(n);
+        }
+      }
+      for (const [k,notes] of simultaneous) {
+        const current = state.has(k) ? state.get(k) : keyAlter(fifthsAt(c, bar), notes[0].step);
+        const conflict = notes.some((n) => n.alter !== notes[0].alter);
+        const attacks = notes.filter((n) => !n.tieIn);
+        for (const n of attacks) if (conflict || n.alter !== current) n.show = n.alter;
+        // A tie from the previous measure does not establish a new accidental. Print a courtesy sign even on a return to the signature.
+        if (conflict || (!attacks.length && current !== notes[0].alter)) state.set(k, null);
+        else if (attacks.length) state.set(k, attacks[0].alter);
       }
     }
   }
@@ -1200,8 +1348,9 @@ export const TEMPO_DIRECTIONS = {
 };
 
 export function expressionWindows(c, { includeFermatas = false } = {}) {
-  const windows = (c.expression ?? []).map(({ from, to, kind }) => ({
-    start: pacedBeat(c, Math.max(0, c.barStarts[from])), end: pacedBeat(c, c.barStarts[to] + c.barLens[to]),
+  const windows = (c.expression ?? []).map(({ from, to, fromBeat, toBeat, kind }) => ({
+    start: pacedBeat(c, Math.max(0, c.barStarts[from] + (fromBeat ?? 1) - 1)),
+    end: pacedBeat(c, c.barStarts[to] + (toBeat == null ? c.barLens[to] : toBeat - 1)),
     ...EXPRESSION[kind],
   }));
   if (includeFermatas) for (const h of c.holds ?? []) {

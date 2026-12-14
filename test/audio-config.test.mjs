@@ -66,7 +66,7 @@ test('phase 6 outputs become named profiles with their devices, corrections, mon
   // the old 0.2 cap (with a 0.25 sample ceiling that clipped ff) becomes -9 dB with a full-scale safety net only
   assert.deepEqual([piano.id, piano.exclusive, piano.correction, piano.gainDb, piano.monitor], ['piano', true, 'ir/room.wav', LEGACY_CAP_DB, false]);
   for (const gone of ['audio', 'output', 'monitor', 'monitorPiano', 'volume']) assert.equal(gone in s, false, gone);
-  assert.equal(normalizeProgress({ version: 4, settings: v4 }).version, 6);
+  assert.equal(normalizeProgress({ version: 4, settings: v4 }).version, 7);
   // a lower piano gain keeps its level; an untouched piano output is not invented
   assert.equal(migrateAudio({ output: 'piano', audio: { piano: { gain: 0.1 } } }).profiles[1].gainDb, -20);
   assert.equal(migrateAudio({ output: 'pc', audio: { pc: {}, piano: {} } }).profiles.length, 1);
@@ -105,8 +105,11 @@ test('driver candidates never infer an audio output from a brand or from MIDI hi
   ];
   const list = (opts) => candidates(devices, opts).map((c) => `${c.api}${c.exclusive ? '-ex' : ''}:${c.device}`);
   assert.deepEqual(list({}), ['wasapi:Speakers (Acme Studio DAC)']);
-  assert.deepEqual(list({ device: 'Line (Pianoco P-1)', hints: ['Pianoco P-1'] }),
-    ['wasapi-ex:Line (Pianoco P-1)', 'wasapi:Line (Pianoco P-1)']);
+  const route = {api:'wasapi',device:'Line (Pianoco P-1)'};
+  assert.deepEqual(list({device:route.device}), []);
+  assert.deepEqual(list({...route,hints:['Pianoco P-1']}), ['wasapi:Line (Pianoco P-1)']);
+  assert.deepEqual(list({...route,exclusive:true}), ['wasapi-ex:Line (Pianoco P-1)']);
+  assert.deepEqual(list({exclusive:true}), ['wasapi:Speakers (Acme Studio DAC)']);
   // MIDI hints alone never move the default output's search to the instrument's driver
   assert.deepEqual(list({ hints: ['Pianoco P-1'] }), ['wasapi:Speakers (Acme Studio DAC)']);
 });
@@ -134,7 +137,13 @@ test('samples reroute muted, discard voices/IR tails and set the exact new gain 
   globalThis.AudioContext = class extends EventTarget {
     currentTime = 0; sinkId = ''; destination = node();
     createGain = node; createWaveShaper = node; createConvolver = node;
-    async decodeAudioData() { return {}; }
+    sampleRate = 48000;
+    createBuffer(channels,length,rate) {
+      assert.equal(channels,1); assert.equal(length,65); assert.equal(rate,48000);
+      return {copyToChannel(values,i) {assert.equal(i,0); assert.ok(values[32] > 0.4);}};
+    }
+    createDelay() { return {...node(), delayTime:{value:0}}; }
+    async decodeAudioData() { throw new Error('FIR coefficients cannot be decoded as samples'); }
     async setSinkId(id) {
       sinkCalls.push(id);
       assert.equal(sample.pre.gain.value, 0);
@@ -144,9 +153,13 @@ test('samples reroute muted, discard voices/IR tails and set the exact new gain 
       this.dispatchEvent(new Event('sinkchange'));
     }
   };
-  globalThis.fetch = async () => ({ arrayBuffer: async () => new ArrayBuffer(0) });
+  const wav = Buffer.from('524946462600000057415645666d7420100000000100010044ac0000885801000200100064617461020000000040','hex');
+  globalThis.fetch = async () => ({ok:true,arrayBuffer:async () => wav.buffer.slice(wav.byteOffset,wav.byteOffset+wav.length)});
   sample = new SampleEngine(undefined, (e) => routingErrors.push(e.message));
   await sample.setCorrection('old.wav');
+  assert.equal(sample.conv.normalize,false);
+  assert.equal(sample.outputLatency,32/48000);
+  assert.equal(sample.dryDelay.delayTime.value,32/48000);
   const oldConv = sample.conv, oldVoice = { src: node(), g: node() }, released = { src: node(), g: node() };
   sample.voices.add(oldVoice); sample.tails.add(released);
   sample.gainDb = 12;
@@ -210,7 +223,7 @@ test('detection keeps an explicit driver/device and refuses missing or ambiguous
   assert.deepEqual(candidates(devices, { ...asio, rate: 48000 }), [{ ...asio, rate: 48000 }, { ...asio, rate: 44100 }]);
   assert.deepEqual(candidates([...devices, devices[0]], asio), []);
   assert.deepEqual(candidates(devices, { api: 'wasapi', device: 'Speakers (Acme Studio 3)' }).map((p) => p.device),
-    ['Speakers (Acme Studio 3)', 'Speakers (Acme Studio 3)']);
+    ['Speakers (Acme Studio 3)']);
   assert.deepEqual(candidates(devices, { api: 'wasapi', device: 'Speakers (Acme Studio 4)' }), []);
   assert.deepEqual(candidates([...devices, devices[1]], { api: 'wasapi', device: devices[1].name }), []);
 });
@@ -235,7 +248,12 @@ test('the samples overload curve is transparent below -3 dBFS and never exceeds 
 
 test('browser MIDI names map to the native port only when unambiguous', () => {
   assert.equal(matchPort('Pianoco-1', ['Pianoco-1 0', 'Loop 1']), 'Pianoco-1 0');
-  assert.equal(matchPort('Pianoco', ['Pianoco-1 0']), 'Pianoco-1 0');
+  assert.equal(matchPort('Pianoco', ['Pianoco-1 0']), null);
+  assert.equal(matchPort('Piano 2', ['Piano 1','Piano 2']),'Piano 2');
+  assert.equal(matchPort(' Piano  1 ', ['PIANO 1 0']), 'PIANO 1 0');
+  assert.equal(matchPort('Piano 2', ['Piano 2 0','Piano 2 1']), null);
+  assert.equal(matchPort('Piano', ['Piano 52']), null);
+  assert.equal(matchPort('Piano', ['Piano', 'Piano']), null);
   assert.equal(matchPort('Pianoco', ['Pianoco A 0', 'Pianoco B 1']), null);
   assert.equal(matchPort('Pianoco', []), null);
 });
@@ -249,4 +267,15 @@ test('playing-latency verdicts keep only valid, bounded entries (the last 10)', 
   assert.equal(checks.at(-1).midiToDacMs, null);
   assert.equal(checks[0].midiToDacMs, 6);
   assert.deepEqual(normalizeProgress({ settings: { latencyChecks: 'x' } }).settings.latencyChecks, []);
+});
+
+test('a suspended sample clock can switch A/B without opening an output or waiting for the clock', () => {
+  const part = () => ({gain:{value:0.5,cancelScheduledValues(t){assert.equal(t,3);}}});
+  const engine = Object.assign(Object.create(SampleEngine.prototype), {
+    conv:{}, ctx:{state:'suspended', currentTime:3}, wet:part(), dry:part(),
+  });
+  for (const bypass of [true,false,true]) {
+    assert.equal(engine.setBypass(bypass).applied, true);
+    assert.deepEqual([engine.wet.gain.value,engine.dry.gain.value], bypass ? [0,1] : [1,0]);
+  }
 });

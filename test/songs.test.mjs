@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songPiece, songPracticeLabel } from '../public/js/songs.js';
+import { BUILTIN_SONGS, allSongs, songById, validateSong, songSections, songMaterial, registerLibrary, currentSong, songs, songHistory, songVariant, songPiece, songPracticeLabel } from '../public/js/songs.js';
 import { compilePiece, pieceScript, pieceSVG, pacedBeat, writtenBeat, expressionWindows } from '../public/js/score.js';
 import { barExtract, pieceQuestionScript, pieceClicks, songTiming, pieceFeedback, beatLabel } from '../public/js/piece-session.js';
 import { scorePerformance, StudyFollower } from '../public/js/performance.js';
@@ -106,7 +106,7 @@ test('songMaterial: one hand plays, the other accompanies at the chosen tempo an
   assert.equal(right.hand, 'right');
   assert.equal(right.compiled.staves.length, 1);
   assert.equal(right.accomp.staves.length, 1);
-  assert.equal(right.bpm, Math.round(song.bpm * 0.7));
+  assert.equal(right.bpm, song.bpm * 70 / 100);
   assert.equal(right.compiled.bars, 4); assert.equal(right.compiled.firstBarNumber, 5);
   assert.equal(right.accomp.bars, 4);
   assert.equal(songMaterial(song, settings({ songHand: 'right', songAccomp: false })).accomp, null);
@@ -478,7 +478,7 @@ test('subdivision feedback ignores a phrase-level tempo change but finds a displ
 test('timing feedback locates thirds of a beat as triplets rather than sixteenths', () => {
   assert.equal(beatLabel(1 + 1/3), 'pulso 2 (2.ª parte del tresillo)');
   assert.equal(beatLabel(1 + 2/3), 'pulso 2 (3.ª parte del tresillo)');
-  assert.equal(beatLabel(1.25), 'pulso 2 (1.ª semicorchea)');
+  assert.equal(beatLabel(1.25), 'pulso 2 (2.ª semicorchea)');
 });
 
 test('written arpeggios keep their direction through excerpts and are optional in study', () => {
@@ -623,4 +623,25 @@ test('unguided phase centering cannot hide a compressed subdivision within each 
   assert.equal(result.events[2].status, 'late');
   assert.equal(result.events[6].status, 'early');
   assert.equal(result.pass, false);
+});
+
+test('only independent, comparable tempo takes of the whole score establish its target tempo', () => {
+  const song = validateSong({title: 'Prueba', id: 7001, format: 3, bpm: 120, rh: '(E4)q C4q D4q F4q | C4w', lh: 'C3w | C3w',
+    sections: [{name:'A', from:1, to:1}]});
+  song.id = 7001; // IDs are assigned by the library, outside validateSong.
+  const m = songMaterial(song, {songMode:'tempo', songHand:'both'});
+  const score = { mode:'tempo', bpm:120, tempo:1.077, pass:true, evidence:1, click:true, accomp:false };
+  const make = (props = {}) => ({item:song.id, variant:songVariant(m), at:1000, ok:1, assisted:false, score, ...props});
+  const bad = [make({assisted:true}), make({ok:0}), make({score:{...score, pass:false}}), make({score:{...score, evidence:undefined}}),
+    make({score:{...score, mode:'study'}}), make({score:{...score, click:false}}), make({score:{...score, accomp:true}}),
+    ...['right|all|100', 'both|0|100','both|all|100|rep','both|all|100|opt','both|all|100|transpose:1'].map(variant=>make({variant}))];
+  for (const t of bad) assert.equal(songHistory([t], m).best, null);
+  const old = normalizeProgress({}); old.exercises.songs.trials = [...bad,make()];
+  const saved = normalizeProgress(old).exercises.songs.trials;
+  assert.equal(songHistory(saved, m).best, 120);
+  assert.equal(songHistory(saved, m).historical, 1);
+  assert.equal(saved.at(-1).score.tempo, 1.077);
+  const solo = songMaterial(validateSong({title:'Solo',id:7002,rh:'C4w',bpm:120}),{songMode:'tempo',songHand:'both'});
+  solo.song.id = 7002;
+  assert.equal(songHistory([make({item:solo.song.id,variant:songVariant(solo)})], solo).best, 120);
 });

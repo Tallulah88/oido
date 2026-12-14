@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from browser_lab import edge, isolated_context
 from playwright.sync_api import sync_playwright
 import fixtures
 
@@ -21,8 +22,8 @@ MISSING = 'Chosen output missing/ambiguous; no default-device fallback'
 def run(url, headed=False, audio_delay=1.0, slow_ms=0, host_lag=0.0):
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
-        ctx = browser.new_context(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        browser = edge(p, headed)
+        ctx = isolated_context(browser, viewport={'width': 1280, 'height': 900})
         page = ctx.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
@@ -90,6 +91,10 @@ def run(url, headed=False, audio_delay=1.0, slow_ms=0, host_lag=0.0):
             back = None
         attempts = [(round(t - on, 2), ok) for t, ok in configured if t >= on]
         state = page.evaluate('() => ({ failures: oido.sound.failures, retryIn: Math.round((oido.sound.retryAt - Date.now())/1000), problem: oido.sound.problem })')
+        # A forced browser shutdown bypasses pagehide. Release explicitly before the next browser starts.
+        page.click('header [data-go="settings"]')
+        page.click('#btn-release-audio')
+        page.wait_for_function('() => oido.sound.held && !oido.sound.releasing')
         browser.close()
     return {'secondsToLiveAfterPowerOn': back and round(back, 2), 'audioDelay': audio_delay, 'slowFailMs': slow_ms, 'hostLag': host_lag, 'attemptsAfterOn': attempts,
             'routedWhileOff': routed_before, 'state': state, 'errors': errors}
@@ -132,8 +137,8 @@ def check_asio_rate(url, headed):
         route.fulfill(json=live if op in ('status', 'configure', 'devices') else {'ok': True})
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--mute-audio', '--autoplay-policy=no-user-gesture-required'])
-        page = browser.new_page()
+        browser = edge(p, headed)
+        page = isolated_context(browser).new_page()
         page.route('**/api/live/**', live_api)
         page.goto(url)
         page.wait_for_function('() => window.oido?.sound.current === window.oido?.sound.direct && !!window.oido')

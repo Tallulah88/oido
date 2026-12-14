@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { compilePiece, pieceSVG } from '../public/js/score.js';
 import { scorePerformance } from '../public/js/performance.js';
 import { pieceFeedback, statusMap, barExtract, pieceQuestionScript, countIn, expectedNames, silenceWait, pieceClicks } from '../public/js/piece-session.js';
-import { pieceSeed } from '../public/js/musical.js';
+import { validateEvents } from '../public/js/midi-events.js';
+import { pieceSeed, rhythm } from '../public/js/musical.js';
 import { pieceVariant, variantSeed } from '../public/js/pieces.js';
 import { recordAnswer, emptyExerciseState, masteryStatus, setLevel, recommendLevel, markMastered, placementRecommendation, trialKind, recordExposure } from '../public/js/progress.js';
 import { PIECE_RULE } from '../public/js/piece-session.js';
@@ -58,7 +59,7 @@ test('a stop is reported as continuity and the action is to slow down and keep g
   const fb = pieceFeedback(r, { compiled: melody, bpm, wildcard: false });
   assert.ok(r.stops >= 1);
   assert.equal(fb.kind, 'slower');
-  assert.match(fb.action, /48 pulsos\/min/);
+  assert.match(fb.action, /50 pulsos\/min/);
 });
 
 test('a repeated attack inside a written tie is identified without grading key release or pedal', () => {
@@ -105,7 +106,7 @@ test('a delayed check reuses one unassisted piece seen ≥20 h ago, once per ses
   assert.equal(pieceSeed(ctx, 100).delayed, false);
 });
 
-test('a seed from an older generator revision is never replayed as "the same piece", and its rebuild counts as new material', () => {
+test('a seed from an older generator revision is never replayed as "the same piece", and its rebuild cannot certify new material', () => {
   const state = emptyExerciseState(), now = Date.now(), scope = 'reading|treble|tempo|level:5';
   // Phase 8 stored unsuffixed seeds; the phase 9 generator builds a different level-5 piece from this one.
   const legacy = 's1';
@@ -115,9 +116,10 @@ test('a seed from an older generator revision is never replayed as "the same pie
   const { seed, delayed } = pieceSeed(ctx, 100);
   assert.equal(delayed, false);
   assert.notEqual(seed, 1);
-  assert.equal(trialKind(state, 100, scope, pieceVariant('reading', 1), now), 'transfer');
+  assert.equal(trialKind(state, 100, scope, pieceVariant('reading', 1), now), 'practice');
   assert.equal(variantSeed('reading', legacy), null);
-  assert.equal(variantSeed('rhythm', 's7'), 7, 'rhythm output is unchanged, so its phase-8 seeds stay valid');
+  assert.equal(variantSeed('rhythm','s7'),null,'a phase-8 rhythm seed must not replay as a different pattern');
+  assert.equal(variantSeed('rhythm','s7g2'),7);
 });
 
 test('piece mastery: 8 recent pieces with ≥75 % passed; skipped levels are never mastered; recommendation follows evidence', () => {
@@ -206,4 +208,27 @@ test('a half-beat pickup gets no stray click before the first downbeat', () => {
   const clicks = pieceClicks(c, 60);
   assert.deepEqual(clicks.map((k) => k.t), [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]);
   assert.equal(clicks[0].vel > 0.3, true);
+});
+
+test('each phrase lesson shows and sounds its new figure even when a review item comes first', () => {
+  const phrases = [
+    [0, 2, 2.5, 3, 4, 5, 6],
+    [0, 0.5, 1.5, 2, 3, 4, 4.5, 5.5, 6],
+    [0, 0.25, 0.5, 0.75, 1, 2, 2.5, 3, 4, 4.5, 4.75, 5, 6],
+    [0, 2, 2.5, 3, 4, 4.5, 5.5, 6, 7, 8, 8.25, 8.5, 8.75, 9, 10, 10.5, 11, 12, 13, 14],
+  ];
+  for (const [i, expected] of phrases.entries()) for (const item of rhythm.levels[i + 4].items) {
+    const { compiled: c } = rhythm.pieceIntro(item, i + 4);
+    assert.deepEqual(c.perf.map((e) => e.beat), expected);
+    assert.equal(c.bars, i === 3 ? 4 : 2);
+    const written = c.staves[0].events;
+    assert.equal(written.some((e) => e.rest), i === 0 || i === 3);
+    assert.equal(written.some((e) => e.notes.some((n) => n.tieIn)), i === 1 || i === 3);
+    assert.equal(written.filter((e) => e.dur === 0.25).length, [0, 0, 6, 4][i]);
+    const q = { compiled: c, bpm: 80, mode: 'tempo', visualOnly: true, wildcard: true };
+    const { events } = pieceQuestionScript(q, { model: true });
+    validateEvents(events);
+    assert.deepEqual(events.filter((e) => e.notes[0] === 60).map((e) => e.t / 0.75 - 4), expected);
+    assert.doesNotMatch(pieceSVG(c), /NaN|undefined|Infinity/);
+  }
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeProgress } from '../public/js/model.js';
 import { reading, rhythmQuestion, rhythm, evaluateRhythm } from '../public/js/musical.js';
 import { naturalMidi, naturalIndex, staffY, ledgerLines, scoreSVG } from '../public/js/notation.js';
-import { melodies, chords } from '../public/js/exercises.js';
+import { functional, progressions, TONICS, melodies, chords, tonalName } from '../public/js/exercises.js';
 import { rng } from '../public/js/theory.js';
 import { emptyExerciseState, recordAnswer, recordExposure, trialKind, itemHistory, itemAccuracy, learningContext,
   masteryStatus, CONTEXT_LIMIT, DELAYED_GAP } from '../public/js/progress.js';
@@ -79,7 +79,7 @@ test('rhythm scoring removes constant offset, separates tempo from spacing, and 
     assert.equal(evaluateRhythm(q, times.slice(1)).timing.issue, 'count');
     assert.equal(evaluateRhythm(q, [...times, times.at(-1) + q.beatMs / 2]).ok, false);
     assert.equal(evaluateRhythm(q, times.map((t) => offset + (t - offset) * 1.2)).timing.issue, 'tempo');
-    for (const ratio of [0.88, 1.12]) assert.equal(evaluateRhythm(q, q.onsets.map((b) => offset + b * q.beatMs * ratio)).ok, true);
+    for (const ratio of [0.88, 1.12]) assert.equal(evaluateRhythm(q, q.onsets.map((b) => offset + b * q.beatMs / ratio)).ok, true);
   }
   const q = rhythmQuestion(0, { rhythmBpm: 80, rhythmMode: 'ear' });
   assert.equal(evaluateRhythm(q, [0, 450, 1500, 2250]).timing.issue, 'spacing');
@@ -123,7 +123,7 @@ test('schema three migration keeps totals and explicit contextual trials but nev
     recent: [{ item: 7, ok: 0, scope: 'intervals|harmonic' }],
   } } };
   const d = normalizeProgress(raw), s = d.exercises.intervals;
-  assert.equal(d.version, 6);
+  assert.equal(d.version, 7);
   assert.equal(s.total, 120); assert.equal(s.correct, 100); assert.equal(s.maxLevel, 2);
   assert.equal(itemHistory(s, 7, 'intervals|ascending|level:0').independentOk, 1);
   assert.equal(itemHistory(s, 7, 'intervals|harmonic|level:1').independentOk, 0);
@@ -160,4 +160,37 @@ test('seventh qualities and all inversions use four distinct pitch classes, perm
     if (q.inversion) assert.equal(chords.evaluate(q, [...q.targets, q.root - 12]).bassOk, false);
   }
   assert.deepEqual([...inversions].sort(), [0, 1, 2, 3]);
+});
+
+test('degree labels, contexts and lessons preserve the actual major scale in both languages and registers', () => {
+  const scales = {
+    C: 'C D E F G A B', 'D♭': 'D♭ E♭ F G♭ A♭ B♭ C', D: 'D E F♯ G A B C♯', 'E♭': 'E♭ F G A♭ B♭ C D',
+    E: 'E F♯ G♯ A B C♯ D♯', F: 'F G A B♭ C D E', 'F♯': 'F♯ G♯ A♯ B C♯ D♯ E♯', G: 'G A B C D E F♯',
+    'A♭': 'A♭ B♭ C D♭ E♭ F G', A: 'A B C♯ D E F♯ G♯', 'B♭': 'B♭ C D E♭ F G A', B: 'B C♯ D♯ E F♯ G♯ A♯',
+  };
+  assert.deepEqual(Object.keys(scales), Object.keys(TONICS));
+  const names = { C: 'Do', D: 'Re', E: 'Mi', F: 'Fa', G: 'Sol', A: 'La', B: 'Si' };
+  const semitones = [0, 2, 4, 5, 7, 9, 11];
+  for (const [key, scale] of Object.entries(scales)) for (const sys of ['es', 'en']) {
+    const letters = scale.split(' ').map((s) => sys === 'es' ? names[s[0]] + s.slice(1) : s);
+    for (const [degree, item] of semitones.entries()) for (const shift of [-12, 0, 12]) {
+      const tonic = TONICS[key], target = tonic + item + shift;
+      const q = { tonic, key, item, target, exact: true };
+      const octave = Math.floor(target / 12) - 1;
+      assert.equal(functional.describe(q, sys), `${degree + 1} · ${letters[degree]}${octave}`);
+      assert.equal(functional.contextText(q, sys), `Tonalidad: ${letters[0]} mayor`);
+      assert.ok(functional.introTextFor(item, { fixedKey: key }, sys).includes(`es ${letters[degree]}.`));
+      assert.ok(functional.evaluate(q, target).ok);
+      assert.ok(!functional.evaluate(q, target + 12).ok);
+    }
+  }
+  assert.equal(tonalName('C#', 61, 72, 'en', true), 'B♯4');
+  assert.equal(tonalName('C♯', 49, 60, 'es', true), 'Si♯3');
+  assert.equal(tonalName('Cb', 59, 59, 'es', true), 'Do♭4');
+  assert.equal(tonalName('Db', 61, 67, 'en'), 'G');
+  assert.equal(tonalName('F♯', 66, 72, 'en'), 'B♯');
+  assert.equal(chords.pitchName({ root: 60, item: 2 }, 66, 'es'), 'Sol♭4');
+  assert.equal(chords.pitchName({ root: 60, item: 3 }, 68, 'en'), 'G♯4');
+  assert.match(progressions.describe(progressions.build(66, 19, [0, 19, 0], 'F♯'), 'es'), /Fa♯ Mi♯ Fa♯/);
+  assert.match(functional.answerText({ tonic: 60, key: 'C', item: 0 }, 66, 'es'), /6 semitonos/);
 });

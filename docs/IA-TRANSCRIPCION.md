@@ -4,17 +4,23 @@ Este es el flujo recomendado para añadir partituras a Oído. Una IA multimodal,
 
 ## 1. Descargar el kit
 
-En **Canciones**, pulsa **Kit de transcripción para IA**. Se descarga `Oido-kit-transcripcion-IA-<fecha>.zip` con:
+En **Canciones**, pulsa **Kit de transcripción para IA**. Se descarga `Oido-kit-transcripcion-IA-<fecha>-v<formato>-<revisión>-<huella>.zip` con:
 
 | Archivo | Para qué sirve |
 |---|---|
 | `Oido-especificacion-IA.md` | Especificación completa del formato. Las listas de duraciones, tonalidades, compases, dinámicas, indicaciones y limitaciones se generan desde el código, así que siempre coinciden con lo que Oído acepta. |
 | `oido-validar.mjs` | Validador portable: es el mismo código de Oído empaquetado en un único archivo, sin dependencias. `node oido-validar.mjs cancion.json` valida y audita; `--listado` muestra la lectura compás a compás; `--json` da el resultado estructurado. Códigos de salida: 0 válido, 1 inválido, 2 error de uso. |
 | `Prompt-transcripcion.txt` | Prompt maestro, independiente del proveedor. |
-| `ejemplos/*.json` | Ejemplos válidos de cada funcionalidad: formato 1 básico y de escritura, repeticiones y saltos, manos/voces/pentagramas y expresión (swing, pedal, arpegios, opcionales, digitación parcial, cifrados). |
+| `ejemplos/*.json` | Siete partituras de prueba con escritura básica, vueltas y saltos, voces, manos, expresión, pedal, ligaduras mixtas, paréntesis editoriales y tempo en compás compuesto. |
 | `VERSION.json` | Versión del formato, formatos admitidos, revisión de Oído, compatibilidad y contenido. |
 
 El kit no contiene canciones de tu biblioteca, rutas personales ni credenciales. También se puede generar sin la aplicación: `node tools\build-ai-kit.mjs <carpeta>`.
+
+Para ensayar el proceso, abre `ejemplos/07-eco-en-seis-por-ocho.json`. En el primer compás el primer Re de la derecha se puede omitir. El siguiente, con doble paréntesis en el JSON, sigue siendo obligatorio en la segunda corchea. El pulso de 60 negras con puntillo por minuto se declara como 90 negras. Al pasar a 48 negras con puntillo se declaran 72 negras. Al desplegar las vueltas hay seis compases y una duración de 13 segundos. Sin vueltas son cuatro compases y 9 segundos. Comprueba también la segunda visita de la llamada y los 5 segundos de la respuesta.
+
+Para comprobar el archivo generado usa `node oido-validar.mjs cancion.json --estricto --listado`. Una clave duplicada siempre bloquea la entrada. El modo estricto bloquea además propiedades desconocidas aunque el resto sea válido.
+
+`VERSION.json` indica la revisión base (o `sin-git`), la fecha UTC y las huellas SHA-256 de los archivos. La huella del contenido se calcula sobre la lista JSON compacta UTF-8 de pares `[nombre, sha256]` ordenada por nombre, excluyendo el propio manifiesto. El nombre del ZIP usa los primeros doce dígitos hexadecimales. Identifica el contenido incluso si hay cambios locales sin confirmar.
 
 ## 2. Pedir la transcripción
 
@@ -26,8 +32,8 @@ Adjunta a la IA el PDF y el ZIP (o sus archivos), y pega el prompt indicando el 
 
 - **Validación.** Los errores (por ejemplo, un compás que no suma) indican el compás afectado. La auditoría añade observaciones sobre señales de una lectura dudosa: una armadura sospechosa (muchas notas con la misma alteración accidental), acordes que una mano no abarca, saltos de octava improbables, notas fuera del piano, compases sin notas y campos que Oído ignoraría.
 - **Vista previa.** La partitura tal como se practicará y **Escuchar** para oírla antes de añadirla. También se muestran el resumen musical, los metadatos y las funcionalidades que usa.
-- **Original.** Puedes vincular el PDF y sus páginas y adjuntar el informe de la IA. Son documentos de referencia: Oído no los convierte en partituras. La ficha de la canción enlaza después ambos documentos.
-- **Duplicados y versiones.** Oído compara título, compositor, arreglista y contenido. Si es la misma partitura, lo indica. Si es una versión de una canción existente, propone una **actualización** (se conservan el archivo, el identificador y el progreso; la versión anterior se guarda) o **Añadir como canción aparte**. Un arreglo distinto se añade como canción nueva.
+- **Original e informe.** Consérvalos por separado. Revisa los pasajes dudosos con la fuente externa antes de practicar. Oído no recibe esos documentos.
+- **Duplicados y versiones.** Oído compara título, compositor, arreglista y contenido. Si es la misma partitura, lo indica. Para una versión de una canción existente puedes elegir entre **Actualizar** y **Añadir como canción aparte**. Actualizar protege la versión anterior y conserva la identidad del arreglo. Si cambia la revisión musical, sus intentos se separan al comparar el progreso. Un arreglo distinto se añade como canción nueva.
 - **Deshacer.** Cada importación queda registrada y se puede deshacer mientras no hayas modificado el archivo después.
 
 Las canciones aparecen en la biblioteca al momento, sin reiniciar, y **Practicar** las abre directamente.
@@ -54,7 +60,7 @@ Formato 3 (`"format": 3`) admite cadenas de ligadura con cabezas opcionales y ob
 
 ## Practicar en otra tonalidad
 
-Transcribe siempre la tonalidad escrita en el PDF. Después, **Canciones → Transportar** permite cambiar a cualquier tonalidad del mismo modo o indicar semitonos ascendentes y descendentes, sin modificar el JSON ni necesitar otra transcripción. La escritura, los cifrados y los cambios de armadura se transportan junto con lo que suena y se evalúa. Las digitaciones no se inventan ni se adaptan automáticamente. El PDF continúa en su tonalidad original; el progreso de cada transporte queda separado y **Restaurar original** recupera el original íntegro. El formato sigue siendo 1 o 2: el transporte es un ajuste de práctica, no un campo del JSON.
+Transcribe siempre la tonalidad escrita en el PDF. Después, **Canciones → Transportar** permite cambiar a cualquier tonalidad del mismo modo o indicar semitonos ascendentes y descendentes, sin modificar el JSON ni necesitar otra transcripción. La escritura, los cifrados y los cambios de armadura se transportan junto con lo que suena y se evalúa. Las digitaciones no se inventan ni se adaptan automáticamente. El PDF continúa en su tonalidad original; el progreso de cada transporte queda separado y **Restaurar original** recupera el original íntegro. El transporte es un ajuste de práctica para los formatos 1, 2 y 3. No modifica la transcripción.
 
 ## Límites conocidos
 

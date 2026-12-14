@@ -160,13 +160,14 @@ test('MIDI distinguishes channels, suppresses repeated scoring, ignores malforme
   midi._scan();
   assert.deepEqual(midi.inputs, [piano]);
   for (const data of [[144, 60, 70], [144, 60, 80], [145, 60, 70], [176, 64, 127], [177, 64, 127], [144, 60], [240, 1, 2]]) midi._msg({ data, timeStamp: 100 }, piano);
-  assert.equal(events.filter(([t]) => t === 'noteon').length, 2);
-  assert.equal(events.filter(([t]) => t === 'pedal').length, 2);
+  assert.equal(events.filter(([t]) => t === 'noteon').length, 1);
+  assert.equal(events.filter(([t]) => t === 'pedal').length, 1);
   midi._msg({ data: [176, 123, 0], timeStamp: 110 }, piano);
   assert.equal(midi.held.size, 1);
-  assert.equal(events.filter(([t]) => t === 'noteoff')[0][1].voice, 'piano:0:60');
+  assert.equal(events.filter(([t]) => t === 'noteoff').length, 0);
   piano.state = 'disconnected'; midi._scan();
-  assert.equal(events.filter(([t]) => t === 'noteoff').length, 2);
+  assert.equal(events.filter(([t]) => t === 'noteoff').length, 1);
+  assert.equal(events.find(([t]) => t === 'noteoff')[1].voice,events.find(([t]) => t === 'noteon')[1].voice);
   assert.equal(events.filter(([t]) => t === 'disconnect').length, 1);
   assert.equal(midi.held.size, 0);
   assert.equal(midi.pedals.size, 0);
@@ -321,7 +322,7 @@ test('browser saves serialize revisions, preserve pending offline work and refus
   let cache = null, revision = 0; const puts = [];
   globalThis.localStorage = { getItem: () => cache, setItem: (_, v) => { cache = v; } };
   globalThis.fetch = async (url, opt) => {
-    if (!opt) return new Response('{}', { headers: { ETag: '"0"' } });
+    if (opt?.method !== 'PUT') return Response.json(normalizeProgress({}), { headers: { ETag: '"0"' } });
     puts.push(opt.headers['If-Match']);
     await new Promise((r) => setTimeout(r, 5));
     return new Response(JSON.stringify({ revision: ++revision }));
@@ -336,7 +337,7 @@ test('browser saves serialize revisions, preserve pending offline work and refus
     globalThis.fetch = async () => { throw new Error('offline'); };
     s.data.settings.sessionLength = 50; await s.save(true);
     assert.equal(JSON.parse(cache).dirty, true);
-    globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"2"' } });
+    globalThis.fetch = async () => Response.json(normalizeProgress({}), { headers: { ETag: '"2"' } });
     const restarted = new ProgressStore(); await restarted.load();
     assert.equal(restarted.data.settings.sessionLength, 50);
     assert.ok(restarted.pending);
@@ -344,13 +345,19 @@ test('browser saves serialize revisions, preserve pending offline work and refus
     await restarted.flush();
     assert.ok(restarted.conflict);
     assert.ok(restarted.pending);
-    globalThis.fetch = async () => new Response('{}', { headers: { ETag: '"2"' } });
+    globalThis.fetch = async () => Response.json(normalizeProgress({}), { headers: { ETag: '"2"' } });
     const conflictedReload = new ProgressStore(); await conflictedReload.load();
     assert.ok(conflictedReload.conflict);
     await conflictedReload.flush();
     assert.ok(conflictedReload.pending);
-    globalThis.fetch = async () => new Response('{"settings":{"sessionLength":70}}', { headers: { ETag: '"remote-version"' } });
-    await restarted.loadServer();
+    globalThis.fetch = async () => Response.json(normalizeProgress({ settings: { sessionLength: 70 } }), { headers: { ETag: '"remote-version"' } });
+    await assert.rejects(restarted.loadServer(),/Falta verificar/);
+    const downloaded=JSON.stringify(restarted.data);
+    restarted.data.settings.sessionLength=51;
+    await assert.rejects(restarted.loadServer(downloaded),/desde la descarga/);
+    assert.ok(restarted.conflict && restarted.pending);
+    restarted.data.settings.sessionLength=50;
+    await restarted.loadServer(downloaded);
     assert.equal(restarted.data.settings.sessionLength, 70);
     assert.equal(restarted.revision, 'remote-version');
     assert.equal(restarted.conflict, false); assert.equal(restarted.pending, null);
@@ -371,4 +378,60 @@ test('readiness ignores assistance and old-level items; due reviews are not stre
   assert.equal(masteryStatus(s, [7]).mastered, false);
   assert.equal(pickItem(s, [0], rng(5), [0, 0]), 0);
   assert.throws(() => pickItem(s, []));
+});
+
+test('selection never substitutes a pinned instrument or a similarly named output and ignores late old callbacks', () => {
+  const m = new Midi(), attacks=[];
+  m.addEventListener('noteon',(e)=>attacks.push(e.detail.note));
+  const a={name:'Piano 1',id:'a',state:'connected'}, b={name:'Piano 2',id:'b',state:'connected'};
+  const other={name:'Piano 3',id:'out',state:'connected'};
+  m.access = { inputs:new Map([[a.id,a],[b.id,b]]), outputs:new Map([['o',other]]) };
+  m._scan();
+  assert.equal(m.issue,'ambiguous'); assert.deepEqual(m.inputs,[]);
+  m.prefer(a.name); assert.equal(m.deviceName,'Piano 1');
+  assert.equal(m.findOutput(),undefined);
+  m.access.outputs.set('same',{...other,name:a.name,id:'other'});
+  m._scan(); assert.equal(m.findOutput().id,'other');
+  const stale=a.onmidimessage;
+  a.state='disconnected'; m._scan();
+  assert.equal(m.issue,'missing'); assert.deepEqual(m.inputs,[]); assert.equal(m.findOutput(),undefined);
+  stale({data:[144,60,80],timeStamp:20}); assert.deepEqual(attacks,[]);
+  m.prefer(''); assert.equal(m.deviceName,'Piano 2');
+  a.state='connected'; m._scan(); assert.equal(m.deviceName,'Piano 2');
+  m.prefer(a.name,2);
+  for (const data of [[144,60,60],[145,61,60],[129,61,0],[145,61,70]]) a.onmidimessage({data,timeStamp:50});
+  assert.deepEqual(attacks,[61,61]);
+  m.prefer(a.name,0); assert.equal(m.held.size,0);
+});
+
+test('pedal and key transitions aggregate independent layers until the last release', () => {
+  const m=new Midi(), piano={name:'Piano 1',id:'a'}, events=[];
+  for(const name of ['pedal','noteon','noteoff']) m.addEventListener(name,(e)=>events.push([name,e.detail.down ?? e.detail.note]));
+  for(const data of [[144,60,90],[145,60,90],[176,64,127],[177,64,127],[128,60,0],[177,64,0],[176,121,0],
+    [129,60,0],[144,60,90],[176,121,0],[176,120,0]]) m._msg({data,timeStamp:50},piano);
+  assert.deepEqual(events,[['noteon',60],['pedal',true],['pedal',false],['noteoff',60],['noteon',60],['noteoff',60]]);
+});
+
+test('channel modes cannot stop a model, a screen key or another channel, even with both pedals', async () => {
+  const old=globalThis.AudioContext; globalThis.AudioContext=Context;
+  try {
+    for(const cc of [120,121,123]) {
+      const s=new SampleEngine();
+      for(const n of [60,61,63,70]) s.buffers.set(n,{duration:8});
+      await s.play([{t:0,notes:[70],dur:2}]);
+      const model=[...s.voices][0];
+      s.live([159,60,80],'screen');
+      s.live([144,60,80]); s.live([144,61,80]); s.live([145,63,80]);
+      s.live([176,64,127]); s.live([176,66,127]); s.live([128,61,0]);
+      s.live([176,cc,0]);
+      assert.ok(s.voices.has(model)); assert.ok(s.held.has(128+63));
+      assert.equal(s.keysDown.has(60),cc===121);
+      assert.equal(s.held.has(61),cc===123);
+      assert.equal(s.held.has(60),cc!==120);
+      s.releaseInput();
+      assert.equal(s.held.size,1); assert.ok(s.voices.has(model));
+      s.live([143,60,0],'screen');
+      assert.deepEqual([...s.voices],[model]);
+    }
+  } finally { globalThis.AudioContext=old; }
 });

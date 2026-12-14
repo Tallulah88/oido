@@ -40,14 +40,48 @@ def guarded_entry():
 
 
 def port_key(name):
-    """rtmidi appends ' <index>' to Windows port names; browsers do not."""
-    return re.sub(r"\s+\d+$", "", str(name)).strip().casefold()
+    return " ".join(str(name).casefold().split())
+
+
+def match_port(wanted, names):
+    key = port_key(wanted)
+    exact = [(i, n) for i, n in enumerate(names) if port_key(n) == key]
+    # Some Windows builds of rtmidi add the API's zero-based port index.
+    matches = exact or [(i, n) for i, n in enumerate(names) if port_key(n) == f"{key} {i}"]
+    return matches[0] if len(matches) == 1 else None
+
+
+class RouteError(RuntimeError):
+    """Stable error code, with no native exception text or device paths."""
+    def __init__(self, code, message, **facts):
+        super().__init__(message)
+        self.code = code
+        self.facts = facts
+
+
+def attempt_cleanup(failures, stage, fn):
+    try:
+        fn()
+        return True
+    except Exception:
+        failures.append(stage)
+        return False
+
+
+class InputGeneration:
+    """One bounded, single-producer inbox per open port. Its validity is not a MIDI message."""
+    def __init__(self, capacity):
+        self.inbox = collections.deque(maxlen=capacity)
+        self.valid = True
 
 
 def summarize(np, values):
     data = np.array(tuple(values))
-    return {"median": float(np.median(data)), "p95": float(np.percentile(data, 95)),
-            "max": float(np.max(data)), "count": int(len(data))} if len(data) else None
+    if not len(data):
+        return None
+    median, p95, p99 = np.percentile(data, (50, 95, 99))
+    return {"median": float(median), "p95": float(p95), "p99": float(p99),
+            "max": float(np.max(data)), "count": int(len(data))}
 
 
 class NativeMidi:
@@ -55,13 +89,14 @@ class NativeMidi:
 
     A watcher reopens a port that vanished (piano powered off) and releases its held keys,
     so a disconnect never leaves a note or the sustain pedal stuck."""
-    def __init__(self, core, rtmidi, wanted, ignore_cc):
+    def __init__(self, core, rtmidi, wanted, ignore_cc, channel=0):
         self.core, self.rtmidi = core, rtmidi
         self.wanted = list(dict.fromkeys(str(name) for name in wanted))
         self.ignore_cc = frozenset(ignore_cc)
-        self.inbox = collections.deque(maxlen=4096)
+        self.channel = channel
+        self.capacity = 4096 // max(1, len(self.wanted))
         self.ports = {}
-        self.channels = collections.defaultdict(set)
+        self.sources = ()  # immutable snapshot read by the audio callback
         self.received = self.forwarded = self.reopened = self.disconnects = self.overflow = 0
         self.dropped = collections.Counter()
         self.lock = threading.Lock()
@@ -72,8 +107,10 @@ class NativeMidi:
         self.thread = threading.Thread(target=self.watch, name="oido-midi-watch", daemon=True)
         self.thread.start()
 
-    def _callback(self, wanted):
+    def _callback(self, source):
         def receive(event, _data=None):
+            if not source.valid:
+                return
             message, _delta = event
             arrived = time.perf_counter()
             self.received += 1
@@ -82,55 +119,65 @@ class NativeMidi:
             except ValueError:
                 self.dropped["malformed"] += 1
                 return
-            reason = self.core.midi_drop_reason(parsed)
+            # CC121 is translated by Timeline into releases, never sent to the VST.
+            reset = parsed[0] & 0xF0 == 0xB0 and parsed[1] == 121
+            reason = None if reset else self.core.midi_drop_reason(parsed)
+            if self.channel and (parsed[0] & 15) + 1 != self.channel:
+                reason = "otherChannel"
             if reason is None and parsed[0] & 0xF0 == 0xB0 and parsed[1] in self.ignore_cc:
                 reason = "controlPedal"
             if reason is not None:
                 self.dropped[reason] += 1
                 return
-            self.channels[wanted].add(parsed[0] & 0x0F)
-            if len(self.inbox) == self.inbox.maxlen:
+            inbox = source.inbox
+            if len(inbox) == inbox.maxlen:
+                source.valid = False
                 self.overflow += 1
-            self.inbox.append((arrived, parsed))
+                return
+            inbox.append((arrived, parsed))
             self.forwarded += 1
         return receive
 
     def scan(self):
-        available = {}
-        for index, name in enumerate(self.probe.get_ports()):
-            available.setdefault(port_key(name), (index, name))
+        names = self.probe.get_ports()
         with self.lock:
             for wanted in self.wanted:
-                key = port_key(wanted)
+                match = match_port(wanted, names)
                 port = self.ports.get(wanted)
-                if port is not None and key not in available:
-                    self._close(wanted, release=True)
-                    self.disconnects += 1
-                elif port is None and key in available:
-                    index, name = available[key]
+                if port is not None and (not port[2].valid or match is None or match[1] != port[1]):
+                    if port[2].valid:
+                        self.disconnects += 1
+                    self._close(wanted)
+                    port = None
+                if port is None and match is not None and not self.stop_event.is_set():
+                    index, name = match
+                    if any(p[1] == name for p in self.ports.values()):
+                        continue
                     midi_in = self.rtmidi.MidiIn()
+                    source = InputGeneration(self.capacity)
                     try:
                         midi_in.open_port(index, name)
+                        midi_in.ignore_types(sysex=True, timing=True, active_sense=True)
+                        midi_in.set_callback(self._callback(source))
                     except Exception:
+                        source.valid = False
                         midi_in.delete()
                         continue
-                    midi_in.ignore_types(sysex=True, timing=True, active_sense=True)
-                    midi_in.set_callback(self._callback(wanted))
-                    self.ports[wanted] = (midi_in, name)
+                    self.ports[wanted] = (midi_in, name, source)
+                    self.sources = tuple(p[2] for p in self.ports.values())
                     if self.opened_once.get(wanted):
                         self.reopened += 1
                     self.opened_once[wanted] = True
 
-    def _close(self, wanted, release):
-        midi_in, _ = self.ports.pop(wanted)
-        try:
-            midi_in.cancel_callback()
-            midi_in.close_port()
-        finally:
-            midi_in.delete()
-        if release:
-            for channel in self.channels.pop(wanted, ()):
-                self.inbox.append((None, ("release", channel)))
+    def _close(self, wanted):
+        midi_in, _, source = self.ports.pop(wanted)
+        source.valid = False  # invalidate before any fallible or slow driver call
+        self.sources = tuple(p[2] for p in self.ports.values())
+        failures = []
+        for method in ("cancel_callback", "close_port", "delete"):
+            attempt_cleanup(failures, method, getattr(midi_in, method))
+        if failures:
+            raise RouteError("midi_close", "MIDI port close failed", stage=failures[0], errors=len(failures))
 
     def watch(self):
         while not self.stop_event.wait(1.0):
@@ -141,21 +188,29 @@ class NativeMidi:
 
     def close(self):
         self.stop_event.set()
-        self.thread.join(timeout=3)
-        with self.lock:
+        failures = []
+        attempt_cleanup(failures, "watch", lambda: self.thread.join(timeout=3))
+        if not self.lock.acquire(timeout=0.25):
+            # A hung scan owns the ports. Retire this worker instead of blocking audio cleanup.
+            raise RouteError("midi_close", "MIDI scan not stopped")
+        try:
             for wanted in list(self.ports):
-                self._close(wanted, release=False)
-        self.probe.delete()
+                attempt_cleanup(failures, "port", lambda: self._close(wanted))
+            attempt_cleanup(failures, "probe", self.probe.delete)
+        finally:
+            self.lock.release()
+        if failures:
+            raise RouteError("midi_close", "MIDI input close failed", stage=failures[0], errors=len(failures))
 
     def facts(self):
         with self.lock:
-            open_ports = [name for _, name in self.ports.values()]
-            missing = [name for name in self.wanted if name not in self.ports]
+            open_ports = [name for _, name, stream in self.ports.values() if stream.valid]
+            missing = [name for name in self.wanted if name not in self.ports or not self.ports[name][2].valid]
         return {"native": True, "requested": self.wanted, "open": open_ports, "missing": missing,
                 "ignoredControllers": sorted(self.ignore_cc), "received": self.received,
                 "forwarded": self.forwarded, "dropped": dict(self.dropped),
                 "disconnects": self.disconnects, "reopened": self.reopened,
-                "inboxOverflow": self.overflow}
+                "inboxOverflow": self.overflow, "channel": self.channel}
 
 
 class Host:
@@ -241,19 +296,33 @@ class Host:
         if midi is not None:
             if (not isinstance(midi, dict) or not isinstance(midi.get("inputs", []), list) or
                     len(midi.get("inputs", [])) > 8 or
+                    type(midi.get("channel", 0)) is not int or not 0 <= midi.get("channel", 0) <= 16 or
                     any(not isinstance(n, str) or not 0 < len(n) <= 200 for n in midi.get("inputs", [])) or
                     not isinstance(midi.get("ignoreCC", []), list) or
                     any(type(c) is not int or c not in (66, 67) for c in midi.get("ignoreCC", []))):
                 raise ValueError("midi must be {inputs:[names], ignoreCC:[66|67]}")
             if midi.get("inputs") and self.rtmidi is None:
                 raise RuntimeError("Native MIDI input needs python-rtmidi in the live environment")
+        def resolve(rescan):
+            matches = [d for d in self.devices(rescan=rescan) if d["api"] == api and d["name"] == device
+                       and d.get("outputChannels", 2) >= 2]
+            if len(matches) != 1:
+                code = "device_ambiguous" if matches else "device_missing"
+                raise RouteError(code, "Salida ambigua" if matches else "Salida ausente en la lista de dispositivos",
+                                 matches=len(matches), refreshed=rescan, previousPreserved=not rescan)
+            return matches[0]
+        if self.stream is not None:
+            resolve(False)  # Never reinitialise PortAudio with a stream open.
+        dsp_block = block or 128
+        try:
+            convolver = self.core.ExactConvolver(path=ir_path, block=dsp_block, rate=rate,
+                                                 key=request.get("irKey")) if ir_path else None
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise RouteError("filter_invalid", "No se pudo verificar la corrección", previousPreserved=self.stream is not None) from exc
         self.close_stream()
-        self.config = None
-        matches = [d for d in self.devices(rescan=True) if d["api"] == api and d["name"] == device]
-        if len(matches) != 1:
-            raise RuntimeError("Chosen output missing/ambiguous; no default-device fallback")
+        selected = resolve(True)
         settings = self.sd.WasapiSettings(exclusive=exclusive, auto_convert=False) if api == "wasapi" else None
-        self.sd.check_output_settings(device=matches[0]["index"], channels=2, dtype="float32",
+        self.sd.check_output_settings(device=selected["index"], channels=2, dtype="float32",
                                       samplerate=rate, extra_settings=settings)
         self.error = None
         self.rate = rate
@@ -263,8 +332,7 @@ class Host:
         if tuple(parameter.raw_value for parameter in self.plugin._parameters) != self.factory_parameters:
             raise RuntimeError("Original factory parameters were not restored; no output opened")
         self.muted = True
-        dsp_block = block or 128
-        self.convolver = self.core.ExactConvolver(path=ir_path, block=dsp_block, rate=rate) if ir_path else None
+        self.convolver = convolver
         warm = self.plugin([], duration=dsp_block / rate, sample_rate=rate,
                            buffer_size=8192 if block == 0 else dsp_block, reset=False)
         if warm.shape != (2, dsp_block):
@@ -272,6 +340,7 @@ class Host:
         self.measurements = {key: collections.deque(maxlen=measurement_window)
                              for key in ("instrumentMs", "convolutionMs", "callbackMs", "intervalMs",
                                          "dacLeadMs", "midiQueueMs", "midiToDacMs")}
+        self.clock_errors = collections.Counter()
         self.callbacks = 0
         self.frames_seen = collections.Counter()
         self.flags = collections.Counter()
@@ -290,13 +359,13 @@ class Host:
         self.ceiling = ceiling
         try:
             self.stream = self.sd.OutputStream(
-                device=matches[0]["index"], channels=2, samplerate=rate,
+                device=selected["index"], channels=2, samplerate=rate,
                 blocksize=block, dtype="float32",
                 latency="low" if latency_ms is None else latency_ms / 1000, extra_settings=settings,
                 callback=self.callback,
             )
             self.config = {"label": label, "api": api, "exclusive": exclusive,
-                           "device": matches[0]["name"], "rate": rate,
+                           "device": selected["name"], "rate": rate,
                            "requestedBlock": block, "gain": gain, "sampleCeiling": ceiling,
                            "measurementWindowCallbacks": measurement_window,
                            "reportedOutputLatencyMs": self.stream.latency * 1000,
@@ -305,7 +374,7 @@ class Host:
                            "ir": self.convolver.facts if self.convolver else None}
             self.stream.start()
             if midi and midi.get("inputs"):
-                self.native = NativeMidi(self.core, self.rtmidi, midi["inputs"], midi.get("ignoreCC", []))
+                self.native = NativeMidi(self.core, self.rtmidi, midi["inputs"], midi.get("ignoreCC", []), midi.get("channel", 0))
         except BaseException:
             self.close_stream()
             self.config = None
@@ -314,7 +383,10 @@ class Host:
 
     def submit(self, op, request):
         if self.stream is None or not self.stream.active:
-            raise RuntimeError("No active output; configure explicitly")
+            if op in ("stop", "panic"):
+                return {"inactive": True}
+            raise RouteError("inactive", "No active output; configure explicitly")
+        received = time.perf_counter()
         command = {"op": op, "request": request, "done": threading.Event()}
         if op == "play":
             # Validation is deliberately outside the real-time callback.
@@ -334,7 +406,7 @@ class Host:
             parsed = [self.core.midi_bytes(message) for message in messages]
             # While the host reads the instrument itself, the browser's relay of the same instrument would double every
             # note during the short window before the page learns about it. Channel 16 is the on-screen keyboard.
-            native_open = self.native is not None and bool(self.native.ports)
+            native_open = self.native is not None and bool(self.native.wanted)
             kept = []
             for message in parsed:
                 reason = self.core.midi_drop_reason(message)
@@ -351,30 +423,40 @@ class Host:
         self.commands.put(command, timeout=0.5)
         if not command["done"].wait(1):
             self.close_stream()
-            raise RuntimeError("Audio callback stalled; stream closed without fallback")
+            raise RouteError("callback_timeout", "Audio callback stalled; stream closed without fallback", closed=True)
         if "error" in command:
             raise ValueError(command["error"])
-        return command["result"]
+        result = command["result"]
+        # These ordinary exchanges also synchronize the host monotonic clock. No new
+        # polling client, file I/O or time conversion inside PortAudio's callback.
+        if "block_clock" in command:
+            started, lead, paused = command["block_clock"]
+            result["clock"] = {"receivedMs": received * 1000, "blockMs": started * 1000,
+                               "leadMs": lead, "paused": paused, "sentMs": time.perf_counter() * 1000}
+        return result
 
     def _drain_native(self, started, dac_lead_ms):
-        inbox = self.native.inbox
         limit = self.timeline.max_events
-        while inbox and len(self.timeline.immediate) < limit:
-            arrived, message = inbox.popleft()
-            if arrived is None:
-                channel = message[1]
-                for key in [k for k in self.timeline.live if k[0] == channel]:
-                    self.timeline.immediate.append((0x80 | channel, key[1], 0))
-                for cc in (64, 66, 67):
-                    self.timeline.immediate.append((0xB0 | channel, cc, 0))
-                continue
-            self.timeline.immediate.append(message)
-            if message[0] & 0xF0 == 0x90 and message[2]:
-                self.muted = False
-                wait = (started - arrived) * 1000
-                self.measurements["midiQueueMs"].append(wait)
-                if dac_lead_ms is not None:
-                    self.measurements["midiToDacMs"].append(wait + dac_lead_ms)
+        for source in self.native.sources:
+            inbox = source.inbox
+            while source.valid and inbox and len(self.timeline.immediate) < limit:
+                arrived, message = inbox.popleft()
+                drained = time.perf_counter()
+                self.timeline.immediate.append((source, message))
+                if message[0] & 0xF0 == 0x90 and message[2] and not self.timeline.paused:
+                    self.muted = False
+                    # The callback can receive a new note *after* it starts. Arrival,
+                    # queue drain and the estimated block presentation have different origins.
+                    if not (math.isfinite(arrived) and math.isfinite(drained) and arrived <= drained):
+                        self.clock_errors["arrival"] += 1
+                        continue
+                    self.measurements["midiQueueMs"].append((drained - arrived) * 1000)
+                    if dac_lead_ms is not None:
+                        presentation = started + dac_lead_ms / 1000
+                        if not (math.isfinite(presentation) and started <= drained <= presentation):
+                            self.clock_errors["presentation"] += 1
+                            continue
+                        self.measurements["midiToDacMs"].append((presentation - arrived) * 1000)
 
     def callback(self, outdata, frames, timing, status):
         started = time.perf_counter()
@@ -392,6 +474,8 @@ class Host:
             dac_lead_ms = dac_lead * 1000 if 0 < dac_lead < 1 else None
             if dac_lead_ms is not None:
                 self.measurements["dacLeadMs"].append(dac_lead_ms)
+            else:
+                self.clock_errors["driverLead"] += 1
             while True:
                 try:
                     command = self.commands.get_nowait()
@@ -423,7 +507,8 @@ class Host:
                     elif op == "panic":
                         self.timeline.panic()
                         if self.native:
-                            self.native.inbox.clear()
+                            for source in self.native.sources:
+                                source.inbox.clear()
                         panic = [(bytes([0xB0 | ch, cc, 0]), 0)
                                  for ch in range(16) for cc in (64, 66, 67, 120, 123)]
                         panic += [(bytes([0xE0 | ch, 0, 64]), 0) for ch in range(16)]
@@ -433,6 +518,8 @@ class Host:
                         if self.convolver:
                             self.convolver.reset()
                         self.muted = True
+                    if op in ("play", "pause", "resume", "stop", "panic"):
+                        command["block_clock"] = (started, dac_lead_ms, self.timeline.paused)
                     if "result" not in command:
                         command["result"] = {"acceptedAtAudioFrame": self.timeline.frame,
                                              "sequence": self.timeline.sequence, "rate": self.rate}
@@ -473,7 +560,7 @@ class Host:
             if self.convolver:
                 # The convolver always runs, so its state stays continuous across an A/B comparison.
                 target = 1.0 if self.target_bypass else 0.0
-                dry = audio.copy() if (self.bypass_mix or target) else None
+                dry = self.convolver.align_dry(audio, self.bypass_mix or target)
                 audio = self.convolver.process(audio)
                 if self.bypass_mix != target:
                     # ~10 ms linear crossfade between corrected and uncorrected sound, whatever the block size.
@@ -551,22 +638,27 @@ class Host:
             "heldLiveNoteCount": sum(self.timeline.live.values()),
             "heldScriptNoteCount": sum(self.timeline.script.values()),
             "muted": self.muted,
-            "latencyCaveat": "midiToDacMs = host queue wait + driver-reported DAC lead; excludes "
-                             "USB MIDI input, converter and acoustic delays",
+            "clockErrors": dict(self.clock_errors),
+            "latencyCaveat": "midiQueueMs = arrival to queue drain. midiToDacMs estimates arrival to the "
+                             "driver timestamp of the block's first frame. Excludes USB MIDI input, "
+                             "plug-in, filter, converter and acoustic delays.",
         }
 
     def close_stream(self):
-        if self.native is not None:
-            try:
-                self.native.close()
-            finally:
-                self.native = None
+        if getattr(self, "retired", False):
+            raise RouteError("close_failed", "Salida aislada tras un error de cierre")
+        failures = []
+        native = self.native
+        if native is not None:
+            attempt_cleanup(failures, "midi", native.close)
+        stopped = True
         if self.stream is not None:
-            try:
-                self.stream.abort()
-            finally:
-                self.stream.close()
-                self.stream = None
+            stream = self.stream
+            # sounddevice silently suppresses driver errors by default.
+            aborted = attempt_cleanup(failures, "abort", lambda: stream.abort(ignore_errors=False))
+            closed = attempt_cleanup(failures, "close", lambda: stream.close(ignore_errors=False))
+            stopped = closed or aborted
+        self.native = self.stream = self.config = None
         while True:
             try:
                 command = self.commands.get_nowait()
@@ -574,9 +666,17 @@ class Host:
                 break
             command["error"] = "Stream closed before command was applied"
             command["done"].set()
-        self.timeline.panic()
+        if stopped:
+            attempt_cleanup(failures, "panic", self.timeline.panic)
+        if failures:
+            self.retired = True  # Never reuse state that a native callback could still reference.
+            raise RouteError("close_failed", "No se pudo confirmar el cierre del motor",
+                             stage=failures[0], errors=len(failures))
+        return {"configured": False, "active": False, "closed": True}
 
     def close(self):
+        if getattr(self, "retired", False):
+            return
         self.close_stream()
         self.plugin = None
         self.factory_state = None
@@ -650,9 +750,7 @@ def main():
                     result = {"devices": host.devices(rescan=host.stream is None),
                               "midiPorts": host.midi_ports()}
                 elif op == "close":
-                    host.close_stream()
-                    host.config = None
-                    result = {"configured": False}
+                    result = host.close_stream()
                 elif op in ("midi", "play", "stop", "panic", "pause", "resume", "gain", "bypass"):
                     result = host.submit(op, request)
                 elif op == "quit":
@@ -668,9 +766,14 @@ def main():
                             "ok": False, "error": type(exc).__name__}
                 if isinstance(exc, sd.PortAudioError):
                     response["detail"] = audio_error_detail(exc)
+                    response["code"] = "driver_rejected"
                 elif isinstance(exc, (ValueError, RuntimeError)):
                     response["detail"] = str(exc)
+                if isinstance(exc, RouteError):
+                    response.update(code=exc.code, facts=exc.facts)
                 emit(response)
+                if getattr(host, "retired", False):
+                    return 1
     except BaseException as exc:
         emit({"event": "fatal", "error": type(exc).__name__,
               **({"detail": str(exc)} if isinstance(exc, RuntimeError) else {})})

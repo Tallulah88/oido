@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from browser_lab import edge, isolated_context
 from playwright.sync_api import sync_playwright
 import fixtures
 
@@ -37,10 +38,10 @@ def take(page):
 
 def press(page, notes, hold=60):
     for n in notes:
-        page.evaluate('(n) => oido.midi.simulate("noteon", {note:n,vel:80})', n)
+        page.evaluate('(n) => oido.midi.simulate("noteon", {note:n,vel:80,source:"midi"})', n)
     page.wait_for_timeout(hold)
     for n in notes:
-        page.evaluate('(n) => oido.midi.simulate("noteoff", {note:n})', n)
+        page.evaluate('(n) => oido.midi.simulate("noteoff", {note:n,source:"midi"})', n)
 
 
 def play_tempo(page, t, wrong_at=None, skip_at=None):
@@ -82,8 +83,8 @@ def run(url, headed=False):
     errors = []
     actions = {'beginner': 0, 'advanced': 0}
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
-        ctx = browser.new_context(viewport={'width': 1280, 'height': 900}, permissions=['midi', 'midi-sysex'])
+        browser = edge(p, headed)
+        ctx = isolated_context(browser, viewport={'width': 1280, 'height': 900})
         page = ctx.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
@@ -98,16 +99,14 @@ def run(url, headed=False):
 
         # Beginner: one action from opening the app to the first question.
         page.click('#btn-plan'); actions['beginner'] += 1
-        for _ in range(60):
-            if phase(page) == 'answering':
-                break
-            if phase(page) == 'overlay':
-                page.locator('#ov-go').click(); actions['beginner'] += 1
-            page.wait_for_timeout(150)
-        wait_phase(page, 'answering')
+        page.wait_for_selector('#ws-begin')
+        assert page.inner_text('#ws-heading') == 'Eco en el mismo registro'
+        assert page.evaluate('oido.trainer.plan.blocks.every(b=>b.count===1)')
+        page.click('#ws-begin')
+        page.wait_for_function('() => document.querySelector("#ov-check")?.textContent.includes("Tu turno")')
         page.keyboard.press('Escape')
         page.wait_for_selector('#home.active')
-        print(f'beginner: first question after {actions["beginner"]} clicks (plan start + introductions)')
+        print(f'beginner: first listening task in {actions["beginner"]} click, no level awarded')
 
         # Advanced reader: choose level 7 (grand staff) on the card. Nothing else changes, nothing is marked as mastered.
         before = page.evaluate('JSON.stringify(Object.fromEntries(Object.entries(oido.store.data.exercises).filter(([k])=>k!=="reading").map(([k,v])=>[k,v.level])))')
@@ -118,6 +117,18 @@ def run(url, headed=False):
         assert page.locator('#card-reading [data-practice-setting="readingClef"]').count() == 0, 'grand staff has no clef choice'
         set_select(page, '#card-reading [data-practice-setting="readingMode"]', 'tempo'); actions['advanced'] += 1
         set_select(page, '#card-reading [data-practice-setting="readingBpm"]', '60')
+        # The omitted-attack test needs an actual earlier attack to start the silence detector.
+        # Pin the first three draws to reproducible pieces whose second bar has several attacks.
+        page.evaluate("""async () => {
+          const {reading}=await import('./js/musical.js');
+          const draw=reading.newQuestion;
+          let n=0;
+          reading.newQuestion=function(ctx) {
+            if (ctx.state.level !== 6 || n>=3) return draw.call(this,ctx);
+            const seed=++n;
+            return draw.call(this,{...ctx,rand:()=>(seed-0.5)/2**31});
+          };
+        }""")
         page.screenshot(path=OUT / 'p8-home-advanced.png')
         page.click('[data-start="reading"]'); actions['advanced'] += 1
         for _ in range(40):
@@ -157,6 +168,7 @@ def run(url, headed=False):
         page.screenshot(path=OUT / 'p8-reading-one-error.png')
         print('reading tempo, one wrong pitch:', r['kpis'], r['problems'][:2])
         # A whole wrong bar: the take fails and offers to practise that bar.
+        count=page.evaluate('oido.trainer.session.n')
         page.click('#p-report button:has-text("Repetir")')
         wait_phase(page, 'answering')
         t = take(page)
@@ -164,13 +176,14 @@ def run(url, headed=False):
         play_tempo(page, t, wrong_at=bar2)
         r = report(page)
         n_before = page.evaluate('oido.trainer.session.n')
+        assert count==n_before and 'se conserva la primera toma' in r['title'],r
         practise = [b.replace(' Enter', '').strip() for b in r['buttons'] if b.startswith('Practicar compás')]
         assert practise == ['Practicar compás 2'], r
         if practise:
             page.click('#p-report button:has-text("Practicar compás 2")')
             wait_phase(page, 'answering')
             bt = take(page)
-            assert bt['purpose'] == 'bar'
+            assert bt['purpose'] == 'bar' and len(bt['perf']) >= 2, bt
             # Played with its last attack omitted: the report must name the written notes and the original bar number,
             # and the engraving must show the marks (phase 8 crashed here for any bar after the first).
             play_tempo(page, bt, skip_at=len(bt['perf']) - 1)
@@ -241,26 +254,56 @@ def run(url, headed=False):
         page.keyboard.press('Enter')
         wait_phase(page, 'choosing')
         page.screenshot(path=OUT / 'p8-apply-choices.png')
-        wrong = page.locator('.choice:not([data-k="0"])').first
+        index = page.evaluate('() => {const q=oido.trainer.q;return q.order.findIndex(i=>q.material.options[i]===q.material.target)}')
+        assert 0 <= index < 3
+        wrong = page.locator('.choice').nth((index+1)%3)
         wrong.click()
         assert wrong.is_disabled()
         page.wait_for_timeout(300)
         wait_phase(page, 'choosing')
-        page.click('.choice[data-k="0"]')
+        page.locator('.choice').nth(index).click()
         for hand in ['right', 'left']:
             wait_phase(page, 'answering')
             t = take(page)
             assert t['purpose'] == hand, t
             play_study(page, t)
             report(page)
+            if hand == 'right':
+                assert page.get_by_role('button', name='Pasar al conjunto').is_visible()
+            else:
+                page.select_option('.interpretation-goal select','melody')
             page.keyboard.press('Enter')
         wait_phase(page, 'answering')
+        assert 'Destacar la melodía' in page.inner_text('#p-prompt')
         t = take(page)
         assert t['purpose'] == 'both' and t['mode'] == 'tempo'
         play_tempo(page, t)
         r = report(page)
         assert r['title'].startswith('✓'), r
+        before = page.evaluate('oido.store.data.exercises.apply.total')
+        page.locator('.interpretation-notes summary').click()
+        assert 'melodía' in page.inner_text('.interpretation-notes')
+        page.get_by_role('button',name='Lo elegí yo').click()
+        assert page.evaluate('oido.store.data.reflections.at(-1).goal') == 'melody'
         page.screenshot(path=OUT / 'p8-apply-both.png')
+        page.click('.move-example')
+        page.click('#ws-begin')
+        page.wait_for_function('() => document.querySelector("#ov-check")?.textContent.includes("Tu turno")')
+        page.evaluate("""async () => {
+            const start=performance.now();
+            for(const [i,note] of [69,67,65].entries()) {
+                await new Promise(resolve=>setTimeout(resolve,start+i*60000/72-performance.now()));
+                oido.midi.simulate('noteon',{note,vel:80});
+                oido.midi.simulate('noteoff',{note});
+            }
+        }""")
+        page.wait_for_selector('#ws-next')
+        assert page.evaluate('oido.store.data.workshops.rows.at(-1).ok'), page.inner_text('#ov-check')
+        assert page.evaluate('oido.store.data.workshops.rows.at(-1).trace.kind')=='prepared'
+        page.click('#ws-stop')
+        wait_phase(page,'idle')
+        assert page.evaluate('document.activeElement.closest("#p-report")!==null')
+        assert before == page.evaluate('oido.store.data.exercises.apply.total')
         print('apply path: hear → choose (one wrong option) → right → left → both at tempo:', r['kpis'])
         page.keyboard.press('Escape')
         page.wait_for_selector('#home.active')
@@ -269,6 +312,13 @@ def run(url, headed=False):
         page.click('[data-placement="reading"]')
         wait_phase(page, 'answering')
         assert page.evaluate('oido.trainer.session.placement.level') == 4
+        page.keyboard.press('Enter')
+        empty = report(page)
+        assert 'sin calificar' in empty['title'] and not empty['kpis'], empty
+        assert 'Otra pieza de este nivel' in empty['buttons'][0], empty
+        page.keyboard.press('Enter')
+        wait_phase(page,'answering')
+        assert page.evaluate('oido.trainer.session.placement')=={'level':4,'results':[]}
         play_study(page, take(page))
         report(page)
         page.keyboard.press('Enter')

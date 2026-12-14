@@ -5,6 +5,7 @@ from datetime import datetime
 import hashlib
 import heapq
 import itertools
+import io
 import json
 import math
 import os
@@ -355,27 +356,52 @@ def factory_plugin(*, use_snapshot=True):
         raise
 
 
-def resample_ir(kernel, source, target):
-    """Band-limited FFT resampling of a whole impulse; explicit and reported, never silent."""
+def ir_latency(source, target):
     if source == target:
+        return 0
+    supported = {44100, 48000, 88200, 96000, 176400, 192000}
+    if source not in supported or target not in supported:
+        raise ValueError(f"Conversión de {source} a {target} Hz sin validar. Elige un filtro nativo.")
+    return 32 * math.ceil(target / 48000)
+
+
+def resample_ir(kernel, source, target):
+    """Same zero-extended, phase-indexed FIR as public/js/ir-resample.js, outside the audio callback."""
+    delay = ir_latency(source, target)
+    if not delay:
         return kernel
-    frames = len(kernel)
-    out_frames = max(1, round(frames * target / source))
-    size = 1 << math.ceil(math.log2(max(frames, out_frames) * 2))
-    spectrum = np.fft.rfft(kernel.astype(np.float64), n=size, axis=0)
-    out_size = round(size * target / source)
-    bins = out_size // 2 + 1
-    resized = np.zeros((bins, kernel.shape[1]), dtype=np.complex128)
-    keep = min(bins, spectrum.shape[0])
-    resized[:keep] = spectrum[:keep]
-    result = np.fft.irfft(resized, n=out_size, axis=0) * (out_size / size)
-    return np.ascontiguousarray(result[:out_frames], dtype=np.float32)
+    cutoff, divisor = min(source, target), math.gcd(source, target)
+    radius = math.ceil(delay * source / target)
+    offsets = np.arange(-radius, radius+1)
+    numerator = np.arange(0, target, divisor, dtype=np.int64)[:, None] - offsets * target
+    u = numerator / (delay * source)
+    window = np.where(np.abs(u) <= 1, np.i0(8.6 * np.sqrt(np.maximum(0, 1-u*u))) / np.i0(8.6), 0)
+    weights = (cutoff/target) * np.sinc(numerator * cutoff / (target*source)) * window
+    length = math.ceil((len(kernel)-1)*target/source)+1+2*delay
+    result = np.empty((length, kernel.shape[1]), dtype=np.float32)
+    padded = np.pad(kernel, ((2*radius+2, 2*radius+2), (0, 0)))
+    # Bound temporary storage even for a ten-second stereo correction.
+    for start in range(0, length, 1024):
+        frames = np.arange(start, min(start+1024, length), dtype=np.int64)
+        base, remainder = np.divmod((frames-delay)*source, target)
+        samples = padded[base[:, None] + offsets + 2*radius + 2]
+        result[start:start+1024] = np.einsum("ij,ijk->ik", weights[remainder//divisor], samples,
+                                             dtype=np.float64)
+    if not np.isfinite(result).all():
+        raise ValueError("Invalid IR after conversion")
+    return result
 
 
 class ExactConvolver:
     """Compensate JUCE's hidden IR normalisation, then verify the whole impulse."""
-    def __init__(self, path=IR, block=128, rate=RATE):
-        kernel, source_rate = sf.read(path, dtype="float32", always_2d=True)
+    def __init__(self, path=IR, block=128, rate=RATE, key=None):
+        data = Path(path).read_bytes()
+        if key is not None and (key.get("algorithm") != "fir-kaiser-1" or
+                                key.get("hash") != hashlib.sha256(data).hexdigest()):
+            raise ValueError("La corrección ha cambiado. Vuelve a seleccionar la salida.")
+        kernel, source_rate = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
+        if key is not None and (source_rate != key.get("sourceRate") or kernel.shape[1] != key.get("channels")):
+            raise ValueError("No coinciden los canales o la frecuencia de la corrección.")
         if rate not in RATES or kernel.shape[1] not in (1, 2) or not np.isfinite(kernel).all():
             raise ValueError("IR must be finite mono/stereo and the output rate 44100 or 48000 Hz")
         if not 8000 <= source_rate <= 192000:
@@ -384,6 +410,8 @@ class ExactConvolver:
             raise ValueError("IR length is outside the experiment's bounds")
         kernel = resample_ir(kernel, source_rate, rate)
         self.rate = rate
+        self.delay = ir_latency(source_rate, rate)
+        self.dry_tail = np.zeros((2, self.delay), dtype=np.float32)
         if kernel.shape[1] == 1:
             kernel = np.repeat(kernel, 2, axis=1)
         self.block = block
@@ -410,11 +438,31 @@ class ExactConvolver:
             "rate": rate, "irSourceRate": source_rate, "resampled": source_rate != rate,
             "normalisationCompensation": gains,
             "wholeImpulseMaxError": self.max_error, "impulsePeakIndex": np.argmax(np.abs(kernel), axis=0).tolist(),
-            "wetOnly": True, "addedLatencyFrames": 0,
+            "wetOnly": True, "addedLatencyFrames": self.delay, "algorithm": "fir-kaiser-1",
         }
         self.reset()
 
+    def align_dry(self, audio, needed):
+        """Keep bypass time-aligned even when switching in the middle of a note."""
+        delay = self.delay
+        if not delay:
+            return audio.copy() if needed else None
+        frames = audio.shape[1]
+        dry = None
+        if needed:
+            dry = np.empty_like(audio)
+            dry[:, :delay] = self.dry_tail[:, :frames]
+            if frames > delay:
+                dry[:, delay:] = audio[:, :-delay]
+        if frames >= delay:
+            self.dry_tail[:] = audio[:, -delay:]
+        else:
+            self.dry_tail[:, :-frames] = self.dry_tail[:, frames:]
+            self.dry_tail[:, -frames:] = audio
+        return dry
+
     def reset(self):
+        self.dry_tail.fill(0)
         self.effect.reset()
         self.effect(np.zeros((2, self.block), dtype=np.float32), self.rate,
                     buffer_size=self.block, reset=False)
@@ -464,6 +512,9 @@ class Timeline:
         self.serial = itertools.count()
         self.pending = []
         self.live = collections.Counter()
+        self.keys_by_source = {}
+        self.pedals = {}
+        self.native_sources = set()
         self.script = collections.Counter()
         self.immediate = []
         self.releases = []
@@ -471,34 +522,74 @@ class Timeline:
         self.max_events = 8192  # independent bound for the immediate live-MIDI queue
 
     def _emit(self, message, owner, offset, output):
-        message = tuple(message)
+        """One count per script note, one per live connection owning the key."""
         kind, channel = message[0] & 0xF0, message[0] & 0x0F
+        key = channel, message[1]
+        if kind == 0x90 and message[2] > 0:
+            owner[key] += 1
+            output.append((message, offset))
+        elif owner[key]:
+            owner[key] -= 1
+            if not owner[key]:
+                del owner[key]
+            if not self.live[key] and not self.script[key]:
+                output.append(((0x80 | channel, message[1], message[2]), offset))
+
+    def _release_source(self, source, output, channel=None, notes=True, pedals=True):
+        if notes:
+            held = self.keys_by_source.get(source, set())
+            for ch, key in tuple(held):
+                if channel is None or channel == ch:
+                    self._emit((0x80 | ch, key, 0), self.live, 0, output)
+                    held.discard((ch, key))
+            if not held:
+                self.keys_by_source.pop(source, None)
+        if pedals:
+            for ch, cc in tuple(self.pedals):
+                if (channel is None or channel == ch) and source in self.pedals[ch, cc]:
+                    self._pedal(source, ch, cc, 0, output)
+
+    def _pedal(self, source, channel, cc, value, output):
+        states = self.pedals.setdefault((channel, cc), {})
+        if value:
+            states[source] = value
+        else:
+            states.pop(source, None)
+        if not states:
+            del self.pedals[channel, cc]
+        output.append(((0xB0 | channel, cc, max(states.values(), default=0)), 0))
+
+    def _live(self, message, source, output):
+        kind, channel = message[0] & 0xF0, message[0] & 15
         if kind in (0x80, 0x90):
             key = channel, message[1]
-            on = kind == 0x90 and message[2] > 0
-            if on:
-                # A live retrigger is still one held key; overlapping scripts need reference counts.
-                owner[key] = 1 if owner is self.live else owner[key] + 1
-                output.append((message, offset))
-            elif owner[key]:
-                owner[key] -= 1
-                if not owner[key]:
-                    del owner[key]
-                if not self.live[key] and not self.script[key]:
-                    output.append(((0x80 | channel, message[1], message[2]), offset))
-        else:
-            output.append((message, offset))
-            if kind == 0xB0 and message[1] in (120, 123):
-                for counter in (self.live, self.script):
-                    for key in list(counter):
-                        if key[0] == channel:
-                            del counter[key]
+            held = self.keys_by_source.setdefault(source, set())
+            if kind == 0x90 and message[2]:
+                if self.paused:
+                    return
+                if key in held:  # restrike, one future release
+                    output.append((message, 0))
+                else:
+                    held.add(key)
+                    self._emit(message, self.live, 0, output)
+            elif key in held:
+                held.remove(key)
+                self._emit(message, self.live, 0, output)
+        elif kind == 0xB0 and message[1] in (120, 121, 123):
+            # Translate locally. A channel-wide command to the plugin would
+            # also silence other sources, including the scheduled lesson.
+            self._release_source(source, output, channel, notes=message[1] != 121, pedals=message[1] != 123)
+        elif kind == 0xB0 and message[1] in (64, 66, 67):
+            if not self.paused or message[2] < 64:
+                self._pedal(source, channel, message[1], message[2], output)
+        elif not self.paused:
+            output.append((message, 0))
 
     def midi(self, value):
         if len(self.immediate) >= self.max_events:
             raise ValueError("MIDI queue full")
         message = midi_bytes(value)
-        if midi_drop_reason(message) is None:
+        if midi_drop_reason(message) is None or (message[0] & 0xF0 == 0xB0 and message[1] == 121):
             self.immediate.append(message)
 
     def stop(self):
@@ -566,15 +657,23 @@ class Timeline:
     def block(self, frames):
         output, self.releases = self.releases, []
         immediate, self.immediate = self.immediate, []
+        # An invalidation cannot be evicted by musical data. Discard its pending
+        # messages and release its already emitted notes, even in a paused block.
+        for source in tuple(self.native_sources):
+            if not source.valid:
+                self._release_source(source, output)
+                self.native_sources.discard(source)
+        for event in immediate:
+            if isinstance(event[0], int):
+                self._live(event, None, output)
+            else:
+                source, message = event
+                if source.valid:
+                    self.native_sources.add(source)
+                    self._live(message, source, output)
         if self.paused:
-            for message in immediate:
-                kind = message[0] & 0xF0
-                if kind == 0x80 or (kind == 0x90 and message[2] == 0) or (kind == 0xB0 and message[1] in (64, 66, 67)):
-                    self._emit(message, self.live, 0, output)
             self.frame += frames
             return output
-        for message in immediate:
-            self._emit(message, self.live, 0, output)
         end = self.frame + frames
         while self.pending and self.pending[0][0] < end:
             frame, _, message = heapq.heappop(self.pending)
@@ -587,4 +686,7 @@ class Timeline:
         self.immediate.clear()
         self.releases.clear()
         self.live.clear()
+        self.keys_by_source.clear()
+        self.pedals.clear()
+        self.native_sources.clear()
         self.script.clear()

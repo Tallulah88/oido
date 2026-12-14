@@ -1,6 +1,6 @@
 // Pure logic for multi-bar pieces in the trainer: scripts, statuses, localized feedback and the next action.
 // No DOM. The scorer lives in performance.js and the notation in score.js.
-import { pieceScript, spelled, keyName, barNo, barLabel, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, expressionWindows, dynamicAt, performanceOrder, hasForm } from './score.js';
+import { pieceScript, spelled, keyName, barNo, barLabel, heldBeat, inHold, barLen, barTime, barPulse, tempoUnit, indexAttacks, markFreeEnding, tempoAt, tempoTrack, pacedBeat, writtenBeat, writtenHeldBeat, expressionWindows, dynamicAt, performanceOrder, hasForm } from './score.js';
 import { noteName } from './theory.js';
 import { TEMPO_RANGE } from './performance.js';
 
@@ -30,18 +30,7 @@ export function songTiming(c, guided) {
   const advisory = !guided && qualitative;
   const steady = !c.expression?.length && !c.holds?.length && !qualitative;
   const toPaced = guided && c.holds?.length ? (beat) => heldBeat(c, beat) : (beat) => pacedBeat(c, beat);
-  const toWritten = guided && c.holds?.length ? (target) => {
-    let extra = 0;
-    for (const h of c.holds) {
-      const start = pacedBeat(c, h.beat), end = pacedBeat(c, h.end);
-      const scale = h.extra / (h.end - h.beat);
-      const elapsed = target - extra;
-      if (elapsed <= start) break;
-      if (elapsed <= end + (end - start) * scale) return writtenBeat(c, start + (elapsed - start) / (1 + scale));
-      extra += (end - start) * scale;
-    }
-    return writtenBeat(c, target - extra);
-  } : (beat) => writtenBeat(c, beat);
+  const toWritten = guided ? (beat) => writtenHeldBeat(c, beat) : (beat) => writtenBeat(c, beat);
   const referenceEnd = heldBeat(c, c.totalBeats);
   const extra = guided ? 0 : expressionWindows(c).reduce((n, w) => n + (w.end - w.start) * w.slower, 0);
   // Don't close the input before a performance the evaluator can accept has reached the written end.
@@ -69,19 +58,27 @@ export function pieceClicks(c, bpm) {
   return out;
 }
 
-// The listening example interprets directions; its clock never grades or accompanies a take.
-function listeningClock(c, secondsPerBeat) {
+// Only bounded and otherwise unquantified directions colour the expressive demonstration.
+// All other routes (including literal listening) use the score clock without an additional curve.
+function listeningSpans(c, secondsPerBeat) {
   const changes = { pocoAdagio: 0.15, pocoAllegro: -0.12, accel: -0.16, rit: 0.16, moltoRit: 0.28 };
   const directions = c.tempoDirections ?? [];
-  const spans = directions.flatMap(({ bar, kind }, i) => {
+  const point = (m) => Math.max(0, c.barStarts[m.bar] + (m.beat ?? 1) - 1);
+  return directions.flatMap((m, i) => {
+    const { kind } = m;
     if (!Object.hasOwn(changes, kind)) return [];
-    const endBar = Math.min(directions[i + 1]?.bar ?? Infinity,
-      c.tempo?.changes.find((m) => m.bar > bar)?.bar ?? Infinity);
-    if (!Number.isFinite(endBar)) return [];
-    return [{ start: heldBeat(c, Math.max(0, c.barStarts[bar])) * secondsPerBeat,
-      end: heldBeat(c, c.barStarts[endBar]) * secondsPerBeat, change: changes[kind],
+    const start = point(m);
+    const end = Math.min(directions[i + 1] ? point(directions[i + 1]) : Infinity,
+      c.tempo?.changes.find((mark) => mark.beat > start + 1e-9)?.beat ?? Infinity);
+    if (!Number.isFinite(end) || end <= start + 1e-9 ||
+        c.tempo?.ramps?.some((r) => r.start < end - 1e-9 && r.end > start + 1e-9)) return [];
+    return [{ start: heldBeat(c, start) * secondsPerBeat, end: heldBeat(c, end) * secondsPerBeat, change: changes[kind],
       ramp: kind === 'accel' || kind === 'rit' || kind === 'moltoRit' }];
   });
+}
+export const hasListeningVariation = (c) => !!c && listeningSpans(c, 1).length > 0;
+function listeningClock(c, secondsPerBeat) {
+  const spans = listeningSpans(c, secondsPerBeat);
   return (t) => t + spans.reduce((extra, { start, end, change, ramp }) => {
     const len = end - start, elapsed = Math.max(0, Math.min(len, t - start));
     return extra + change * (ramp ? elapsed ** 2 / (2 * len) : elapsed);
@@ -95,7 +92,7 @@ function listeningClock(c, secondsPerBeat) {
  * Songs at tempo may keep a metronome (q.click) and an accompaniment (q.accomp: the other hand, compiled) sounding
  * during the take: those events run past responseAt, and `continues` tells the caller not to wait for them.
  */
-export function pieceQuestionScript(q, { model = false, subdivide = false } = {}) {
+export function pieceQuestionScript(q, { model = false, subdivide = false, literal = false, requiredOnly = false, followForm = false } = {}) {
   const c = q.compiled, beat = 60 / q.bpm;
   if (q.mode === 'study' && !model) return { events: [], endAt: 0, responseAt: 0 };
   const lb = leadBeats(c), offset = lb * beat;
@@ -104,8 +101,8 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
   const along = [];
   if (!model && q.click) along.push(...pieceClicks(c, q.bpm));
   // The model plays the accompaniment too, so «Escuchar» sounds like the whole song.
-  if (q.accomp) along.push(...pieceScript(q.accomp, q.bpm, { velocity: model ? 0.6 : 0.5 }));
-  const clock = model && q.song ? listeningClock(c, beat) : (t) => t;
+  if (q.accomp && !requiredOnly) along.push(...pieceScript(q.accomp, q.bpm, { velocity: model ? 0.6 : 0.5, playedPart: c }));
+  const clock = model && q.song && !literal && !requiredOnly ? listeningClock(c, beat) : (t) => t;
   const shift = ({ t, dur, tieProgress, ...event }) => {
     const start = clock(t);
     return { ...event, t: offset + start, dur: clock(t + dur) - start,
@@ -121,12 +118,12 @@ export function pieceQuestionScript(q, { model = false, subdivide = false } = {}
       entryAt: offset, scoreEndAt: end };
   }
   const trackScore = model && q.song;
-  let notes = pieceScript(c, q.bpm, { rollArpeggios: trackScore, trackScore }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
+  let notes = pieceScript(c, q.bpm, { rollArpeggios: trackScore, trackScore, requiredOnly }).map((e) => ({ ...shift(e), notes: q.wildcard ? [60] : e.notes }));
   let demonstration = null;
   if (trackScore) {
     const written = c.barStarts.map((beatAt) => offset + clock(heldBeat(c, Math.max(0, beatAt)) * beat));
     const barTimes = [], barOrder = [];
-    if (hasForm(c)) {
+    if (followForm && !requiredOnly && hasForm(c)) {
       const original = notes, writtenEnd = end;
       notes = [];
       end = offset;
@@ -192,6 +189,7 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
     const events = st.events.filter(inRange);
     return { ...st, events: events.map((e, index) => ({ ...e, index, bar: e.bar - from, beat: e.beat - base,
       notes: compiled.crossStaffTies?.length || index === 0 || index === events.length - 1 ? e.notes.map((n) => ({ ...n,
+        ...(n.tieIn && restartTies && (n.crossTieFrom === undefined ? index === 0 : !sources.has(n.crossTieFrom)) && { restarted:true }),
         tieIn: n.tieIn && (!restartTies || (n.crossTieFrom === undefined ? index > 0 : sources.has(n.crossTieFrom))),
         tieOut: n.tieOut && (n.crossTieTo === undefined ? index < events.length - 1 : targets.has(n.crossTieTo)),
       })) : e.notes })) };
@@ -205,7 +203,8 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   const perf = indexAttacks(staves, holds, compiled.optionalNotes);
   const chords = (compiled.chords ?? []).filter(inRange).map((ch) => ({ ...ch, bar: ch.bar - from, beat: ch.beat - base }));
   const expression = compiled.expression?.filter((x) => x.from <= to && x.to >= from)
-    .map((x) => ({ ...x, from: Math.max(x.from, from) - from, to: Math.min(x.to, to) - from }));
+    .map((x) => ({ ...x, from: Math.max(x.from, from) - from, to: Math.min(x.to, to) - from,
+      ...(x.from < from && { fromBeat: undefined }), ...(x.to > to && { toBeat: undefined }) }));
   const tempo = compiled.tempo && tempoTrack(tempoAt(compiled, base), compiled.tempo.changes
     .filter((m) => inRange(m) && m.beat > base + 1e-9)
     .map((m) => ({ ...m, bar: m.bar - from, beat: m.beat - base })));
@@ -229,8 +228,8 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
       ...(m.firstEnding != null && { firstEnding: m.firstEnding - from, secondEndingEnd: m.secondEndingEnd - from }),
       ...(m.endings && { endings: m.endings.map((x) => ({ ...x, from: x.from - from, to: x.to - from })) }) }));
   const pedal = compiled.pedal?.filter((m) => m.start.beat < base + totalBeats - 1e-9 && m.end.beat > base + 1e-9)
-    .map((m) => ({ start: { ...m.start, bar: Math.max(0, m.start.bar - from), beat: Math.max(0, m.start.beat - base), open: m.start.beat < base - 1e-9 },
-      end: { ...m.end, bar: Math.min(to - from, m.end.bar - from), beat: Math.min(totalBeats, m.end.beat - base), open: m.end.beat > base + totalBeats + 1e-9 } }));
+    .map((m) => ({ start: { ...m.start, bar: Math.max(0, m.start.bar - from), beat: Math.max(0, m.start.beat - base), open: !!m.start.open || m.start.beat < base - 1e-9 },
+      end: { ...m.end, bar: Math.min(to - from, m.end.bar - from), beat: Math.min(totalBeats, m.end.beat - base), open: !!m.end.open || m.end.beat > base + totalBeats + 1e-9 } }));
   if (tempo && compiled.tempo?.ramps) {
     // A ramp cut by the excerpt keeps the tempo it had reached at the cut.
     const ramps = compiled.tempo.ramps.filter((r) => r.end > base + 1e-9 && r.start < base + totalBeats - 1e-9).map((r) => {
@@ -244,12 +243,15 @@ export function barExtract(compiled, from, to = from, { restartTies = false } = 
   // An excerpt must not silently reinstate strict grading while a prior direction might still apply.
   const uncertainTempoAtStart = preceding ? preceding.kind !== 'aTempo'
     : !!compiled.uncertainTempoAtStart || (from > 0 && openingRubato(compiled));
-  const cut = { ...compiled, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, partialBars, repeats, pedal, markers: [], jumps: [], initialDynamics, uncertainTempoAtStart,
+  const restartedTies = staves.some((st) => st.events.some((e) => e.notes.some((n) => n.restarted)));
+  const cut = { ...compiled, restartedTies, pickup, bars: to - from + 1, totalBeats, perf, staves, holds, chords, tempo, expression, tempoDirections, dynamics, slurs, wedges, wedgePlayback, partialBars, repeats, pedal, markers: [], jumps: [], initialDynamics, uncertainTempoAtStart,
     ...(compiled.barNumbers ? { barNumbers: slice(compiled.barNumbers), barPasses: slice(compiled.barPasses) } : {}),
     openingTempoText: from === 0 ? compiled.openingTempoText : undefined, fromBar: (compiled.fromBar ?? 0) + from,
     firstBarNumber: (compiled.firstBarNumber ?? 1) + from, barBeats: lens[from], time: barTime(compiled, from), timeBars: slice(compiled.timeBars),
     ...(compiled.keyBars ? { key: compiled.keyBars[from], keyBars: slice(compiled.keyBars), fifths: compiled.fifthsBars[from], fifthsBars: slice(compiled.fifthsBars) } : {}),
     barLens: lens.slice(from, to + 1), barStarts: starts.slice(from, to + 1).map((s) => s - base) };
+  if (compiled.swingCells) cut.swingCells = compiled.swingCells.filter((cell) => cell.start < base + totalBeats && cell.end > base)
+    .map((cell) => ({ ...cell, start: cell.start - base, end: cell.end - base }));
   const ending = compiled.perf.at(-1)?.freeEnding;
   if (ending && to === compiled.bars - 1) {
     markFreeEnding(cut, ending.pitchClasses, {
@@ -284,10 +286,25 @@ export function beatLabel(inBar) {
   for (const third of [1, 2]) {
     if (Math.abs(part - third / 3) < 0.002) return `pulso ${beat + 1} (${third + 1}.ª parte del tresillo)`;
   }
-  const frac = Math.round(part * 4);
-  return `pulso ${beat + 1}${frac === 2 ? ' y' : frac === 1 ? ' (1.ª semicorchea)' : frac === 3 ? ' (última semicorchea)' : ''}`;
+  if (part < 0.002) return `pulso ${beat + 1}`;
+  if (Math.abs(part - 0.5) < 0.002) return `pulso ${beat + 1} y`;
+  if (Math.abs(part - 0.25) < 0.002) return `pulso ${beat + 1} (2.ª semicorchea)`;
+  if (Math.abs(part - 0.75) < 0.002) return `pulso ${beat + 1} (4.ª semicorchea)`;
+  for (const n of [8, 12, 16, 24]) {
+    const k = Math.round(part*n);
+    if (Math.abs(part-k/n) < 0.002) return `pulso ${beat + 1} + ${k}/${n}`;
+  }
+  return `pulso ${beat + 1} + ${part.toLocaleString('es',{maximumFractionDigits:3})}`;
 }
-const where = (c, bar, inBar) => {
+export const PRACTICE_TEMPOS = [40, 50, 60, 66, 72, 80, 90, 100, 110, 120, 140, 160];
+export const lowerTempo = (bpm) => PRACTICE_TEMPOS.filter((t) => t < bpm).at(-1) ?? null;
+export function tempoText(c, bpm) {
+  const pulse = barPulse(c, 0), [n,d] = barTime(c, 0);
+  const number = (x) => x.toLocaleString('es', { maximumFractionDigits: 2 });
+  const compound = pulse === 1.5 ? ` · ${n}/${d} en ${n/3} grupos de tres · ${number(bpm/pulse)} negras con puntillo/min` : '';
+  return `${number(bpm)} ${tempoUnit(c)}${compound}`;
+}
+export const attackLocation = (c, bar, inBar) => {
   const pulse = barPulse(c, bar);
   if (pulse === 1) return `compás ${barLabel(c, bar)}, ${beatLabel(inBar)}`;
   const beat = Math.floor((inBar + 1e-9) / pulse), offset = inBar - beat * pulse;
@@ -301,7 +318,9 @@ const where = (c, bar, inBar) => {
 export function expectedNames(compiled, perfEvent, sys = 'es') {
   if (perfEvent.freeEnding) return perfEvent.freeEnding.pitchClasses.map((pc) => noteName(60 + pc, sys));
   const notes = [];
-  for (const [s, e] of perfEvent.refs ?? []) for (const n of compiled.staves[s].events[e].notes) if (!n.tieIn) notes.push(n);
+  for (const [s, e] of perfEvent.refs ?? []) for (const n of compiled.staves[s].events[e].notes) {
+    if (!n.tieIn && perfEvent.notes.includes(n.midi) && !notes.some((x) => x.midi === n.midi)) notes.push(n);
+  }
   // Low to high, like the played notes, so «tocaste X-Y; está escrito Z-W» compares note by note.
   return notes.length ? notes.sort((a, b) => a.midi - b.midi).map((n) => `${spelled(n, sys)}${n.octave}`) : perfEvent.notes.map((m) => noteName(m, sys, true));
 }
@@ -338,24 +357,33 @@ export function pieceFeedback(result, q, sys = 'es') {
   for (const e of result.events) {
     const p = c.perf[e.i];
     if (e.status === 'missed') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'missed',
-      text: `${where(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : p.freeEnding
+      text: `${attackLocation(c, e.bar, e.inBar)}: falta ${q.wildcard ? 'un ataque' : p.freeEnding
         ? p.freeEnding.needed === 1 ? 'una nota del acorde de cierre' : 'el acorde de cierre'
         : expectedNames(c, p, sys).join('-')}` });
     else if (e.status === 'wrong' || e.status === 'partial') problems.push({ bar: e.bar, inBar: e.inBar, kind: 'pitch',
-      text: `${where(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; ${p.freeEnding
+      text: `${attackLocation(c, e.bar, e.inBar)}: tocaste ${e.played.map((m) => noteName(m, sys, true)).join('-')}; ${p.freeEnding
         ? p.freeEnding.needed === 1 ? 'elige una nota del acorde' : 'el cierre de esta práctica reconoce las notas obligatorias del acorde'
         : 'está escrito'} ${expectedNames(c, p, sys).join('-')}` });
-    else if (!advisory && (e.status === 'late' || e.status === 'early')) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
-      text: `${where(c, e.bar, e.inBar)}: ${e.status === 'late' ? 'tarde' : 'pronto'} (${Math.abs(e.dev).toFixed(2)} pulsos)` });
+    else if (!advisory && (e.status === 'late' || e.status === 'early')) {
+      const phase = Number.isFinite(e.phaseMs);
+      const next = result.events[e.i+1];
+      const recovered = next?.recovered || phase && Number.isFinite(next?.phaseMs) &&
+        Math.abs(next.phaseMs) < result.tolerance * 60000/q.bpm && Math.abs(next.phaseMs) < Math.abs(e.phaseMs)/2;
+      const interval = e.intervalDev ?? e.dev;
+      const detail = phase ? `${e.phaseMs > 0 ? 'después' : 'antes'} de la guía (${Math.round(Math.abs(e.phaseMs))} ms, orientativo)`
+        : `intervalo ${interval > 0 ? 'largo' : 'corto'} (${Math.abs(interval).toFixed(2)} negras)`;
+      problems.push({ bar:e.bar, inBar:e.inBar, kind:'timing',
+        text: `${attackLocation(c,e.bar,e.inBar)} · ${detail}${recovered ? ' · recuperaste el pulso en el siguiente ataque' : ''}` });
+    }
   }
   for (const e of subdivision?.problems ?? []) problems.push({ bar: e.bar, inBar: e.inBar, kind: 'timing',
-    text: `${where(c, e.bar, e.inBar)}: subdivisión ${e.early ? 'adelantada' : 'retrasada'} entre los ataques vecinos` });
+    text: `${attackLocation(c, e.bar, e.inBar)}: subdivisión ${e.early ? 'adelantada' : 'retrasada'} entre los ataques vecinos` });
   for (const x of result.extras) {
     const reattack = q.tieReattacks?.find((a) => a.bar === x.bar && Math.abs(a.inBar - ((x.beat ?? 1) - 1)) < 0.3 && x.notes.includes(a.midi));
     problems.push({ bar: x.bar ?? 0, inBar: ((x.beat ?? 1) - 1), kind: 'extra',
       text: x.bar === null ? 'ataques sin relación con la partitura' : reattack
-        ? `${where(c, x.bar, x.beat - 1)}: reatacaste ${noteName(reattack.midi, sys, true)}; debía seguir ligada`
-        : `${where(c, x.bar, x.beat - 1)}: ${q.wildcard ? 'ataque de más' : `tecla de más (${x.notes.map((m) => noteName(m, sys, true)).join('-')})`}` });
+        ? `${attackLocation(c, x.bar, x.beat - 1)}: reatacaste ${noteName(reattack.midi, sys, true)}; debía seguir ligada`
+        : `${attackLocation(c, x.bar, x.beat - 1)}: ${q.wildcard ? 'ataque de más' : `tecla de más (${x.notes.map((m) => noteName(m, sys, true)).join('-')})`}` });
   }
   problems.sort((a, b) => a.bar - b.bar || a.inBar - b.inBar);
   const counts = problems.reduce((m, p) => ({ ...m, [p.kind]: (m[p.kind] ?? 0) + 1 }), {});
@@ -364,14 +392,20 @@ export function pieceFeedback(result, q, sys = 'es') {
     ...(advisory ? [] : [{ id: 'rhythm', label: 'Ritmo', value: result.rhythmScore },
       { id: 'continuity', label: 'Continuidad', value: result.continuity }]),
   ];
-  const played = result.bpmPlayed ? Math.round(result.bpmPlayed) : null;
-  const tempo = advisory ? subdivision.checked
+  const played = result.bpmPlayed ?? null;
+  let tempo = advisory ? subdivision.checked
     ? `Subdivisión: ${subdivision.checked - subdivision.problems.length} de ${subdivision.checked} ataques comparables encajaron entre sus vecinos. Esta revisión no juzga el fraseo.`
     : 'No hubo suficientes ataques comparables dentro de un pulso para revisar la subdivisión. Esta revisión no juzga el fraseo.'
     : q.timing?.guided && qualitativeTempo(c)
       ? 'El ritmo se compara con la guía elegida, no con una única interpretación de las indicaciones.'
     : played === null ? (result.expressiveGaps ? 'Sin tempo medio medido: pasaje expresivo' : 'tempo sin medir (muy pocos ataques)')
-    : `${played} ${tempoUnit(c)}${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
+    : `${tempoText(c,played)}${c.tempo?.changes.length ? ' equivalentes al tempo inicial' : ''} (pedido ${q.bpm})${result.tempoOk ? '' : result.tempoRatio < 1 ? ' · más lento de lo pedido' : ' · más rápido de lo pedido'}`;
+  const entry = result.events[0]?.phaseMs;
+  if (!advisory && q.timing?.guided) {
+    tempo += Number.isFinite(entry)
+      ? ` · Entrada respecto a la guía ${Math.round(entry) > 0 ? '+' : ''}${Math.round(entry)} ms. Orientativa, incluye la latencia del equipo y no puntúa.${q.entryClock?.basis==='host' && Number.isFinite(q.entryClock.uncertaintyMs) ? ` Margen estimado al sincronizar los relojes ±${Math.ceil(q.entryClock.uncertaintyMs)} ms.` : ''}`
+      : ' · Desfase de entrada sin medir.';
+  }
   const focusBar = advisory ? (problems.find((p) => p.kind !== 'timing') ?? problems[0])?.bar ?? null
     : result.worstBar !== null && result.worstBar < bars ? result.worstBar : null;
   let action, kind;
@@ -386,21 +420,38 @@ export function pieceFeedback(result, q, sys = 'es') {
     problems.sort((a, b) => Number(a.kind === 'timing') - Number(b.kind === 'timing'));
   }
   else if (result.stops) {
-    kind = 'slower';
+    const lower = q.song ? q.slowerBpm : lowerTempo(q.bpm);
+    kind = lower && lower < q.bpm && !result.longFermatas ? 'slower' : 'bar';
     action = result.longFermatas
       ? `${result.longFermatas === 1 ? 'Un calderón superó' : `${result.longFermatas} calderones superaron`} el margen de esta práctica.${result.stops > result.longFermatas ? ' También hubo pausas largas fuera de los calderones.' : ''} No es un juicio sobre tu fraseo.`
-      : `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. Repite a ${Math.max(40, q.bpm - 12)} ${tempoUnit(c)} y sigue adelante aunque falles una nota: la continuidad se entrena así.`;
+      : `Te detuviste ${result.stops === 1 ? 'una vez' : `${result.stops} veces`}. ${kind === 'slower'
+        ? `Repite a ${tempoText(c,lower)} y sigue adelante aunque falles una nota.`
+        : 'Ensaya sin prisa la unión entre los dos ataques alrededor de la pausa. Después vuelve a tocar la frase.'}`;
   } else if (!result.tempoOk && played !== null) {
     kind = 'tempo';
     action = `Escucha otra vez la entrada y cuenta un compás entero antes de empezar; mantén ${q.bpm} ${tempoUnit(c)}.`;
   } else if (focusBar !== null && (counts.timing ?? 0) + (counts.extra ?? 0) + (q.wildcard ? counts.missed ?? 0 : 0) >= (counts.pitch ?? 0) + (q.wildcard ? 0 : counts.missed ?? 0)) {
     kind = 'bar';
-    action = `Repite el compás ${barLabel(c, focusBar)} contando la subdivisión en voz alta («1 y 2 y…») y después toda la frase.`;
+    const groups = barPulse(c,focusBar) === 1.5 ? 'en grupos de tres («1 y a, 2 y a…»)' : 'en voz alta («1 y 2 y…»)';
+    action = `Repite el compás ${barLabel(c, focusBar)} contando la subdivisión ${groups} y después toda la frase.`;
   } else if (focusBar !== null) {
     kind = 'bar';
-    action = `Practica el compás ${barLabel(c, focusBar)} a tempo libre${c.fifths ? ` (armadura de ${keyName(c.key)})` : ''} y vuelve a tocar la frase entera.`;
+    const key = c.keyBars?.[focusBar] ?? c.key;
+    action = `Practica el compás ${barLabel(c, focusBar)} a tempo libre${key && key !== 'C' ? ` (armadura de ${keyName(key)})` : ''} y vuelve a tocar la frase entera.`;
   } else { kind = 'next'; action = result.pass ? 'Sigue con una pieza nueva.' : 'Repite la frase entera una vez más.'; }
-  return { scores, tempo, problems, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action, kind, focusBar, counts, advisory };
+  const gestures = [];
+  for (const event of result.events) for (const g of event.gestures ?? []) {
+    const place = attackLocation(c,event.bar,event.inBar), spread = Math.round(g.spread);
+    if (g.kind === 'block' && g.extended) gestures.push(
+      `${place} · Acorde extendido (${spread} ms). Prueba a apoyar las teclas juntas.`);
+    else if (g.different) gestures.push(
+      `${place} · Arpegio en sentido diferente. Prueba de ${g.expected === 'up' ? 'grave a agudo' : 'agudo a grave'}.`);
+  }
+  if (gestures.length) gestures.push('El gesto se comenta por separado de las alturas.');
+  const ornaments = result.events.filter(e => e.ornament).length;
+  if (ornaments) gestures.push(`${ornaments === 1 ? 'Adorno reconocido' : `${ornaments} adornos reconocidos`}. El ritmo se mide desde el inicio de la figura.`);
+  const featureDetails = gestures.length > 3 ? [gestures[0],gestures[1],'Revisa los gestos por separado de las alturas.'] : gestures;
+  return { scores, tempo, problems, featureDetails, shown: problems.slice(0, 4), more: Math.max(0, problems.length - 4), action, kind, focusBar, counts, advisory };
 }
 
 /** Study (free tempo): first-try accuracy and the bars that needed more than one try. */
@@ -422,4 +473,4 @@ export const STUDY_PASS = 0.9;
  * fewer, varied pieces rather than 20 answers: the last 8 pieces of the level (≥3 per item shown), ≥75 % passed.
  */
 export const PIECE_RULE = { window: 8, accuracy: 0.75, minPerItem: 3, perItem: 0.6 };
-export const PHRASE_RULE = { window: 12, accuracy: 0.8, minPerItem: 3, perItem: 0.66 };
+export const PHRASE_RULE = { rhythmFeatures: true, window: 12, accuracy: 0.8, minPerItem: 3, perItem: 0.66 };

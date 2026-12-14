@@ -1,23 +1,42 @@
-import { EXERCISES, TONICS } from './exercises.js';
-import { noteName, pcName, pc, median } from './theory.js';
-import { recordAnswer, recordExposure, trialKind, evidenceSummary, pieceLearning, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
-import { pieceSVG, pieceScript, tieChains, keyName, barNo, barLabel, heldBeat, pacedBeat, writtenBeat, spelled, tempoUnit } from './score.js';
-import { scorePerformance, StudyFollower } from './performance.js';
-import { pieceQuestionScript, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, songTiming, tieProgressEvents, STUDY_PASS } from './piece-session.js';
+import { bindInstance, documentInstance, instanceFetch, verifyInstance } from './instance.js';
+import { materialKeys, prepareCheck, expose, closeCheck, HELP, recoverySummary } from './learning-evidence.js';
+import { TieObservation, tiedOnset } from './tie-observation.js';
+import { rhythmEvidence } from './rhythm-evidence.js';
+import { contrastPair, workshopView, runContrast } from './harmony-workshop.js';
+import { EXERCISES, TONICS, tonicName } from './exercises.js';
+import { noteName, pc, median } from './theory.js';
+import { itemResults, recordAnswer, recordExposure, evidenceSummary, pieceLearning, performanceLabel, performanceSummary, itemHistory, learningContext, pickItem, masteryStatus, setLevel, markMastered, recommendLevel, placementRecommendation, todayKey, streak } from './progress.js';
+import { hasForm, pieceSVG, pieceScript, tieChains, keyName, barNo, barLabel, heldBeat, spelled, tempoUnit } from './score.js';
+import { StudyFollower, CAPTURE_LIMIT, ALIGNMENT_LIMIT } from './performance.js';
+import { workshopCard, attachWorkshopCards, workshopHistory, workshopView as shortWorkshopView, runWorkshop } from './workshop.js';
+import { makeWorkshop } from './workshop-task.js';
+import { taskFor, openWorkshop } from './workshop-catalog.js';
+import { attachStudyGuide } from './study-guide.js';
+import { LineInput } from './line-input.js';
+import { assessmentSnapshot, assessAsync, observationLimit } from './assessment.js';
+import { bookmark, resolveContinuation } from './continuation.js';
+import { observePassage, passageExercise } from './passages.js';
+import { songActions, freeSongBar } from './song-actions.js';
+import { attackLocation, PRACTICE_TEMPOS, lowerTempo, tempoText, pieceQuestionScript, hasListeningVariation, barExtract, statusMap, pieceFeedback, studyFeedback, expectedNames, silenceWait, songTiming, tieProgressEvents, STUDY_PASS } from './piece-session.js';
+import { interpretationControls, interpretationPrompt } from './interpretation.js';
 import { APPLY_STEPS } from './apply.js';
-import { registerLibrary, songById, songMaterial, songHands, SONG_LEVELS, SONG_TEMPOS, allSongs, currentSong } from './songs.js';
+import { songPracticeLabel, registerLibrary, songById, songMaterial, songHistory, SONG_LEVELS, SONG_TEMPOS, allSongs, currentSong } from './songs.js';
 import { songTransport, sameModeKeys, keyInterval, keyBySemitones } from './transpose.js';
 import { remainingEvents, validateEvents } from './midi-events.js';
-import { dueItems, practiceScope, masteryScope, practiceItems, practicePlan, practiceAdvice } from './practice.js';
+import { effectiveStart,entryReference } from './playback-clock.js';
+import { planView } from './plan-view.js';
+import { comparablePath, placementBasis, dueItems, practiceScope, masteryScope, practiceItems, remainingPlan, practiceAdvice, activity, activeSeconds } from './practice.js';
 import { scoreSVG } from './notation.js';
+import { AudioClient } from './audio-client.js';
 import { SampleEngine, PianoteqEngine, LiveEngine, MidiOutEngine } from './audio.js';
 import { Midi } from './midi.js';
 import { Keyboard, computerKeyToMidi } from './keyboard.js';
 import { DEFAULTS } from './model.js';
-import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, RATES, normalizeProfile, matchPort, browserOutput, describe, formatDb, preferredRate } from './audio-profile.js';
+import { BLOCKS, ENGINES, GAIN_DB, MAX_PROFILES, RATES, normalizeProfile, candidates, matchingOutputs, matchPort, browserOutput, describe, formatDb, preferredRate } from './audio-profile.js';
+import { irLatency } from './ir-resample.js';
 import { parseWav, analyzeIr, irWarnings } from './ir-analysis.js';
 import { ProgressStore } from './store.js';
-import { bindProgressRestore } from './progress-restore.js';
+import { bindProgressRestore, bindDraftReview } from './progress-restore.js';
 import { bindSongImport } from './song-import.js';
 
 const $ = (s) => document.querySelector(s);
@@ -44,7 +63,10 @@ const setProfile = (p) => { const list = S().profiles, i = list.findIndex((x) =>
 
 // ───────────────────────── sound ─────────────────────────
 const RETRY_MS = [2000, 5000, 10000, 30000];
+const audioClient = new AudioClient(() => relinquish('La ventana perdió el control de la salida. Pulsa Activar sonido para volver.'));
+const manualAudioHold = () => { try { return sessionStorage.getItem('oido-audio-paused') === '1'; } catch { return false; } };
 const sound = {
+  held:manualAudioHold(), releasing:false,
   pianoteq: new PianoteqEngine((e) => {
     if (sound.busy) return;
     notice('#sound-notice', `Se interrumpió Pianoteq (${e.message}). Recuperando el sonido…`);
@@ -69,7 +91,7 @@ const sound = {
   irs: [], // available speaker corrections [{url, name, builtin}]
   async loadIrs() {
     try {
-      const r = await fetch('/api/ir', { signal: AbortSignal.timeout(4000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const r = await instanceFetch('/api/ir', { signal: AbortSignal.timeout(4000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`);
       this.irs = await r.json();
     } catch (e) { notice('#sound-notice', `No se pudieron consultar las correcciones (${e.message}).`); }
     return this.irs;
@@ -82,7 +104,9 @@ const sound = {
       });
       this.samples.gainDb = active().gainDb;
       this.samples.loaded = this.samples.buffers.size;
-      this.samplesLoading = this.samples.load([...Array(49)].map((_, i) => 36 + i), () => updatePills()).catch((e) => {
+      const engine = this.samples;
+      this.samplesLoading = engine.load([...Array(49)].map((_, i) => 36 + i), () => updatePills()).catch((e) => {
+        if (engine !== this.samples) throw e;
         this.samplesLoading = null; notice('#sound-notice', `No se pudo cargar el sonido: ${e.message}`); throw e;
       });
     }
@@ -101,6 +125,7 @@ const sound = {
   },
   browserDevice(p = active()) { return browserOutput(this.outputs, p); },
   choose(options = {}) {
+    if (this.held || this.detecting) return Promise.resolve();
     clearTimeout(gainTimer);
     const revision = this.choiceRevision = (this.choiceRevision ?? 0) + 1;
     const valid = () => revision === this.choiceRevision;
@@ -109,8 +134,21 @@ const sound = {
       if (!valid()) return;
       this.busy = true;
       try { await this._choose(options, valid); }
-      catch (e) { if (valid()) this.problem = e.message; throw e; }
-      finally { this.busy = false; }
+      catch (e) {
+        if (valid()) {
+          this.problem = e.message;
+          if (e.code === 'audio_busy' || e.code === 'audio_expired') {
+            this.held = true; clearTimeout(this.retryTimer);
+          }
+        }
+        throw e;
+      } finally {
+        try {
+          if (valid() && audioClient.key && this.current !== this.direct && this.current !== this.pianoteq) {
+            await audioClient.release();
+          }
+        } finally { this.busy = false; }
+      }
     });
     this.choosing = next;
     return next;
@@ -118,7 +156,10 @@ const sound = {
   async select(engine, name, profileId = active().id) {
     if (this.current !== engine || this.name !== name || this.profileId !== profileId) {
       this.playGeneration = (this.playGeneration ?? 0) + 1;
-      if (this.samples && this.current === this.samples) this.samples.pre.gain.value = 0;
+      if (this.samples && this.current === this.samples) {
+        this.samples.pre.gain.value = 0;
+        await this.samples.suspend();
+      }
       await this.current?.stopAll(true);
     }
     this.current = engine; this.name = name; this.profileId = profileId;
@@ -151,29 +192,26 @@ const sound = {
   /** Host-side MIDI input for a profile: the host reads the instrument directly, without the browser relay. */
   routing(p = active()) {
     const web = midi.inputs[0]?.name;
-    if (web) {
-      const port = matchPort(web, this.direct.info.midiPorts);
-      this.nativePorts = port ? [port] : [];
-    }
-    return { inputs: p.monitor ? this.nativePorts : [], ignoreCC: S().pedalControls ? [66, 67] : [] };
+    const port = web && matchPort(web, this.direct.info.midiPorts);
+    this.nativePorts = port ? [web] : [];
+    return { inputs: p.monitor ? this.nativePorts : [], ignoreCC: S().pedalControls ? [66, 67] : [],
+      ...(S().midiChannel ? {channel:S().midiChannel} : {}) };
   },
   routingKey(p) { return JSON.stringify(this.routing(p)); },
-  async startLive(p, detect, valid) {
+  async startLive(p, valid) {
     if (Date.now() < this.retryAt) return false;
     await this.direct.refresh();
-    if (this.direct.info.available === false) return false;
+    if (this.direct.info.available === false || !valid()) return false;
+    await audioClient.acquire();
+    if (!valid()) return false;
     try {
       if (p.correction && !p.device) throw new Error('Elige un dispositivo explícito antes de aplicar una corrección');
-      if (detect || !p.device) {
-        const found = await this.direct.detect(midi.hints, p);
-        if (!valid()) return false;
-        this.detection = { ...found, profileId: p.id };
-        if (!found.best) throw new Error(found.results.length ? 'ninguna salida funcionó sin cortes; elige otra en Ajustes' : 'no encuentro una salida adecuada; elígela en Ajustes');
-        const { api, device, block, exclusive, rate } = found.best;
-        p = normalizeProfile({ ...active(), api, device, block, exclusive, rate: rate ?? p.rate }, p.id);
-        if (!setProfile(p)) return false;
-        store.save();
-        await this.direct.refresh();
+      if (!p.device) {
+        // A new profile can play on the unique Windows shared default without silently pinning it.
+        const devices = this.direct.info.devices ?? (await this.direct.devices()).devices ?? [];
+        const [route] = candidates(devices,p);
+        if (!route) throw new Error('No hay una salida WASAPI predeterminada inequívoca y compatible. Elige una salida en Ajustes.');
+        p = normalizeProfile({...p,...route},p.id);
       }
       if (!valid()) return false;
       await this.direct.configure({ profile: p, midi: this.routing(p) });
@@ -186,9 +224,21 @@ const sound = {
       }
       if (!valid()) { await this.direct.deactivate(); return false; }
       this.succeeded();
+      this.workingProfile = {...active()};
       await this.select(this.direct, p.name, p.id);
       return true;
     } catch (error) {
+      if (!valid() || ['audio_busy','audio_expired'].includes(error.code)) throw error;
+      if (error.facts?.previousPreserved && this.workingProfile && this.direct.info.info?.active) {
+        const previous = S().profiles.find((item) => item.id === this.workingProfile.id);
+        if (previous) {
+          if (previous.id === p.id) setProfile({...this.workingProfile,name:p.name});
+          S().profile = previous.id; store.save(); this.succeeded();
+          this.problem = error.message + '. Sigue activa la salida anterior. Libérala para actualizar la lista.';
+          await this.select(this.direct, previous.name, previous.id);
+          return true;
+        }
+      }
       this.fail(error.message);
       return false;
     }
@@ -200,7 +250,7 @@ const sound = {
       ? 'Modo de baja latencia: lo que tocas no se monitoriza con un motor más lento; los ejercicios suenan con muestras.'
       : 'Suena con muestras, con más latencia.'} Reintento automático en ${seconds} s; pulsa el indicador de sonido para reintentar ya.`;
   },
-  async _choose({ detect = false } = {}, valid = () => true) {
+  async _choose(_options = {}, valid = () => true) {
     let p = { ...active() };
     irUi.bypass = false; // a (re)applied output always starts with its stored correction (host and samples reset too)
     this.problem = this.routeNotice || ''; this.routeNotice = ''; this.degraded = false;
@@ -217,7 +267,7 @@ const sound = {
       throw new Error('El instrumento MIDI no está conectado; no se cambiará a otra salida automáticamente.');
     }
     if (p.engine === 'live') {
-      if (await this.startLive(p, detect, valid)) return;
+      if (await this.startLive(p, valid)) return;
       if (!valid()) return;
       p = { ...active() };
       if (this.direct.info.available !== false) { this.degraded = true; this.problem = this.liveProblem(); }
@@ -229,8 +279,13 @@ const sound = {
       throw new Error(`El controlador ASIO de «${p.device}» no pudo abrir la salida (${reason}). Pulsa «Detectar» en Ajustes para probar las frecuencias del dispositivo.`);
     }
     if (p.engine === 'standalone') {
+      await audioClient.acquire();
+      if (!valid()) return;
       await this.pianoteq.refresh();
-      await this.pianoteq.activate(S().pianoteqPreset).catch(() => {});
+      if (!valid()) return;
+      await this.pianoteq.activate(S().pianoteqPreset).catch((e) => {
+        if (['audio_busy','audio_expired'].includes(e.code)) throw e;
+      });
       if (!valid()) return;
       if (this.pianoteq.ready) { await this.select(this.pianoteq, 'Pianoteq', p.id); return; }
       const reason = this.pianoteq.info.reason || 'Pianoteq como aplicación no está disponible';
@@ -263,14 +318,14 @@ const sound = {
     if (generation !== this.playGeneration || engine !== this.current) return { endsIn: 0, cancelled: true };
     return engine.play(events);
   },
-  async stop() {
+  async stop(all = true) {
     this.playGeneration = (this.playGeneration ?? 0) + 1;
-    try { await this.current?.stopAll(); }
+    try { await this.current?.stopAll(all); }
     catch (e) { notice('#sound-notice', `No se pudo detener el motor: ${e.message}`); }
   },
   async pausePlayback() {
     const engine = this.current;
-    if (engine === this.samples) {
+    if (engine && engine === this.samples) {
       try { await engine.suspend(); return { mode: 'suspended', engine }; }
       catch (e) { notice('#sound-notice', `No se pudo suspender el audio: ${e.message}`); }
     }
@@ -293,29 +348,66 @@ const sound = {
   screen(n, down) {
     if (this.busy || this.switching) return;
     if (trainer.phase === 'paused' && down) return;
-    try { this.current?.live([down ? 0x9f : 0x8f, n, down ? 97 : 0]); }
+    try { this.current?.live([down ? 0x9f : 0x8f, n, down ? 97 : 0], 'screen'); }
     catch (e) { notice('#sound-notice', `No se pudo tocar por la salida seleccionada: ${e.message}`); }
   },
   /** Monitoring: what is played on the piano also sounds through the app's engine. */
   live(bytes) {
-    if (this.busy || this.switching) return;
+    if (this.busy || this.switching || !active().monitor || this.current === this.instrument || !this.current?.live) return;
+    if (this.current === this.direct && this.direct.nativeMidi) return;
+    const type = bytes[0] & 0xf0;
+    if (S().pedalControls && type === 0xb0 && [66, 67].includes(bytes[1])) return;
     if (trainer.phase === 'paused') {
-      const type = bytes[0] & 0xf0;
       const release = type === 0x80 || (type === 0x90 && bytes[2] === 0);
-      const pedal = type === 0xb0 && [64, 66, 67].includes(bytes[1]);
-      if (active().monitor && this.current?.live && this.current !== this.instrument &&
-          !(this.current === this.direct && this.direct.nativeMidi) && (release || pedal)) {
-        this.current.live(bytes);
-      }
-      return;
+      const controller = type === 0xb0 && ([120,121,123].includes(bytes[1]) || [64,66,67].includes(bytes[1]) && bytes[2]<64);
+      if (!release && !controller) return;
     }
-    if (!active().monitor || this.current === this.instrument || !this.current?.live) return;
-    if (S().pedalControls && (bytes[0] & 0xf0) === 0xb0 && [66, 67].includes(bytes[1])) return;
-    if (this.current === this.direct && this.direct.nativeMidi) return; // the host already reads the instrument
     if (this.degraded && S().strictLatency) return;
     try { this.current.live(bytes); } catch (e) { notice('#sound-notice', `Monitorización interrumpida: ${e.message}`); }
   },
 };
+
+sound.pianoteq.client = sound.direct.client = audioClient;
+
+/** Stop our generators and release only this document's native route. Page teardown cannot depend on await. */
+async function relinquish(message = '', leaving = false) {
+  sound.held = true; sound.releasing = true;
+  sound.choiceRevision = (sound.choiceRevision ?? 0) + 1;
+  sound.switchRevision = (sound.switchRevision ?? 0) + 1;
+  sound.switching = false;
+  clearTimeout(gainTimer); clearTimeout(sound.retryTimer);
+  if (!leaving && trainer.active && !['paused','overlay'].includes(trainer.phase)) trainer.pause();
+  const old = sound.current, samples = sound.samples;
+  sound.current = sound.samples = sound.instrument = sound.samplesLoading = null;
+  sound.name = ''; sound.profileId = ''; sound.routeDirty = false;
+  sound.playGeneration = (sound.playGeneration ?? 0) + 1;
+  const jobs = [audioClient.release(leaving)];
+  if (samples) {
+    samples.pre.gain.value = 0;
+    samples.stopAll(true);
+    jobs.push(samples.ctx.close());
+  }
+  if (old instanceof MidiOutEngine) {
+    try { old.stopAll(true); } catch { message = 'No se pudo confirmar la parada MIDI.'; }
+    jobs.push(old.output.close?.());
+  }
+  for (const engine of [sound.direct, sound.pianoteq]) {
+    engine._pending = []; engine._pianoKeys?.clear(); engine._pianoPedals?.clear();
+    engine.state = 'off'; engine.info = {...engine.info, state:'off', configurationId:null, info:null};
+  }
+  const results = await Promise.allSettled(jobs);
+  sound.releasing = false;
+  if (leaving || !sound.held) return;
+  sound.problem = results.some((x) => x.status === 'rejected')
+    ? 'Cierre de la salida sin confirmar. Comprueba el estado en Diagnóstico.' : message;
+  updatePills(); renderSoundSettings();
+}
+async function activateSound() {
+  if (sound.releasing) return;
+  try { sessionStorage.removeItem('oido-audio-paused'); } catch {}
+  sound.held = false; sound.retryNow();
+  await applySound();
+}
 
 // ───────────────────────── MIDI ─────────────────────────
 const midi = new Midi();
@@ -331,7 +423,11 @@ function updatePills() {
   if (m === 'connected') help.classList.add('hidden');
   else {
     help.classList.remove('hidden');
-    help.innerHTML = m === 'nodevice'
+    help.innerHTML = m === 'nodevice' && midi.issue === 'missing'
+      ? '<b>El piano seleccionado está desconectado.</b> Reconéctalo o elige otro instrumento en Ajustes.'
+      : m === 'nodevice' && midi.issue === 'ambiguous'
+      ? '<b>Hay varias entradas posibles.</b> Elige tu instrumento en Ajustes. Si sus nombres coinciden, desconecta las demás entradas.'
+      : m === 'nodevice'
       ? '<b>No encuentro el piano.</b> Enciéndelo (muchos pianos digitales se apagan solos tras un rato sin uso) y comprueba el cable USB; se detecta automáticamente. Mientras tanto puedes responder con el ratón sobre el teclado de la pantalla o con el teclado del ordenador (filas <kbd>Z</kbd>…<kbd>M</kbd> y <kbd>Q</kbd>…<kbd>U</kbd>).'
       : m === 'denied' ? '<b>El navegador no tiene permiso para usar MIDI.</b> Pulsa el icono del candado junto a la dirección y permite "Dispositivos MIDI"; después recarga.'
       : m === 'init' ? '<b>MIDI pendiente de autorización.</b> Si el navegador lo solicita, permite el piano. Mientras tanto puedes usar el teclado de la pantalla.'
@@ -359,6 +455,10 @@ function updatePills() {
     cls = !sound.current || (sound.degraded && S().strictLatency) ? 'bad' : 'warn';
     title = sound.problem;
   }
+  if (sound.held) {
+    txt = sound.releasing ? 'Liberando salida…' : 'Activar sonido';
+    cls = 'warn'; title = sound.problem || 'Salida liberada. Pulsa para activar el sonido.';
+  }
   notice('#sound-notice', sound.problem);
   ps.className = `pill ${cls}`;
   ps.querySelector('span').textContent = txt;
@@ -376,26 +476,32 @@ function renderProfileSwitch() {
 const irLabel = (url) => (sound.irs.find((i) => i.url === url)?.name ?? decodeURIComponent(url.split('/').pop()).replace(/\.wav$/i, '')).replace(/ \(.*\)$/, '');
 
 // ───────────────────────── navigation ─────────────────────────
+function releaseVirtualKeys() {
+  kb?.releaseAll();
+  trainer.lessonKb?.releaseAll();
+}
+
 function show(id) {
+  releaseVirtualKeys();
   if (id !== 'settings') { endPianoCheck(); if (irUi.bypass) setCorrectionBypass(false); }
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
   $(`#${id}`).scrollTop = 0;
   if (id === 'home') renderHome();
+  else visiblePreview=null;
   if (id === 'stats') renderStats();
   if (id === 'settings') renderSettings();
 }
 document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => { if (trainer.active) trainer.finish(); show(b.dataset.go); }));
 
 // ───────────────────────── home ─────────────────────────
-const TEMPOS = [40, 50, 60, 66, 72, 80, 90, 100, 110, 120, 140, 160];
-const tempoOptions = (value, min, max) => [...new Set([...TEMPOS.filter((t) => t >= min && t <= max), value])].sort((a, b) => a - b)
+const tempoOptions = (value, min, max) => [...new Set([...PRACTICE_TEMPOS.filter((t) => t >= min && t <= max), value])].sort((a, b) => a - b)
   .map((t) => `<option value="${t}" ${t === value ? 'selected' : ''}>${t} pulsos/min</option>`).join('');
 
 // ───────────────────────── songs (card controls + local library) ─────────────────────────
 const songLibrary = { errors: [], dir: '' };
 async function loadSongLibrary() {
   try {
-    const r = await fetch('/api/songs', { signal: AbortSignal.timeout(6000) });
+    const r = await instanceFetch('/api/songs', { signal: AbortSignal.timeout(6000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const lib = await r.json();
     const res = registerLibrary(lib.songs ?? []);
@@ -409,26 +515,42 @@ function syncSongLevel() {
   if (S().song !== song.id) S().song = song.id;
   if (es.level !== song.level) setLevel(es, song.level);
 }
-function songRecord(es, song, transport) {
-  const takes = (es.trials ?? []).filter((t) => t.item === song.id && t.score &&
-    (transport.active ? t.variant?.endsWith(transport.scope) : !t.variant?.includes('|transpose:')));
-  const whole = takes.filter((t) => t.ok && t.score.mode === 'tempo' && t.variant.startsWith(`${songHands(song).length === 2 ? 'both' : songHands(song)[0]}|all|`));
-  const best = whole.length ? Math.max(...whole.map((t) => t.score.bpm)) : 0;
-  return !takes.length ? 'Todavía sin tocar'
-    : `${takes.length} ${takes.length === 1 ? 'intento' : 'intentos'}${best ? ` · entera con ritmo a ${best} ${tempoUnit(song)}${best >= song.bpm ? ' ✓' : ` (recomendado ${song.bpm})`}` : ''}`;
+function songRecord(es, material) {
+  const h = songHistory(es.trials ?? [], material);
+  if (!h.total) return 'Todavía sin tocar';
+  return [h.attempts ? `Esta selección · ${h.attempts} ${h.attempts === 1 ? 'intento' : 'intentos'} · ${h.independent} sin ayuda · ${h.passed} ${h.passed === 1 ? 'superado' : 'superados'} sin ayuda`
+    : 'Sin intentos comparables en esta selección',
+    h.best ? `Obra completa · mejor tempo objetivo superado sin ayuda: ${h.best} ${tempoUnit(material.compiled)}` : '',
+    h.historical ? `${h.historical} con criterios anteriores` : ''].filter(Boolean).join(' · ');
 }
-let songPreviewOpen = false;
+let songPreviewOpen = false, previewWork=Promise.resolve(), visiblePreview=null;
+// Seeing the score on Home also breaks the exposure-free gap, including an immediate
+// start while Web Crypto is still digesting the preview. Never create an answer for this.
+function noteSongPreview(material) {
+  const data=store.data;
+  if (!data || material.song.unverified) return;
+  const at=Date.now(), session=crypto.randomUUID();
+  previewWork=previewWork.then(async()=>{
+    const keys=await materialKeys('songs',{song:true,material},'songs|preview');
+    if (data!==store.data) return;
+    expose(data.ledger,{...keys,session},material.song.id,'songs|preview',at,{lesson:true});
+    store.save();
+  }).catch(()=>{
+    notice('#home-plan-note','No se pudo registrar la consulta de la partitura.');
+  });
+}
 function songSetup(es) {
   syncSongLevel();
   const s = S(), song = currentSong(s);
-  const { hands, sections, section, compiled, model, click, accomp, playback, transport, outside } = songMaterial(song, s);
+  const material = songMaterial(song, s);
+  const { hands, sections, section, compiled, model, click, accomp, playback, transport, outside } = material;
   const chains = tieChains(model);
   const hasTies = chains.length > 0;
   const hasOptionalTie = chains.some((chain) => chain.segments.some((segment) => segment.optional));
   const hasEditorialParentheses = model.staves.some((staff) => staff.events.some((event) =>
     event.notes.some((note) => note.parenthetical)));
   const tieHelp = hasTies
-    ? ` · Si tocas una ligadura, ataca una vez al inicio y mantén la tecla; las continuaciones no se reatacan. El pedal no sustituye la tecla y la duración no se puntúa.${hasOptionalTie ? ' ( ) marca un ataque opcional; en una cadena solo puede omitirse el inicio.' : ''}${hasEditorialParentheses ? ' (( )) es editorial: la nota sigue siendo obligatoria.' : ''}`
+    ? ` · Si tocas una ligadura, ataca una vez al inicio y mantén la tecla sin repetirla. El contorno marca el recorrido escrito. El color informa de la tecla y del pedal cuando se pudo asociar la pulsación. El pedal no sustituye la tecla y la duración no se puntúa.${hasOptionalTie ? ' ( ) marca un ataque opcional; en una cadena solo puede omitirse el inicio.' : ''}${hasEditorialParentheses ? ' (( )) es editorial: la nota sigue siendo obligatoria.' : ''}`
     : '';
   const opt = (v, text, sel) => `<option value="${escapeHtml(String(v))}" ${sel ? 'selected' : ''}>${escapeHtml(text)}</option>`;
   const select = (key, label, options, attrs = '', value = s[key]) => `<label class="card-option">${label} <select data-practice-setting="${key}"${attrs}>${options.map(([v, text]) => opt(v, text, String(value) === String(v))).join('')}</select></label>`;
@@ -438,12 +560,16 @@ function songSetup(es) {
   }).join('');
   const controls = [`<label class="card-option song-pick">Canción <select data-song aria-label="Canción">${groups}</select></label>`,
     select('songMode', 'Modalidad', [['study', 'A mi ritmo (espera cada nota)'], ['tempo', 'Con ritmo']])];
-  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${Math.round((compiled.tempo.bpm * p) / 100)} ${tempoUnit(compiled)}${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
+  if (s.songMode === 'tempo') controls.push(select('songTempo', 'Tempo', SONG_TEMPOS.map((p) => [p, `${p} % · ${tempoText(compiled, compiled.tempo.bpm * p / 100)}${p === 100 ? ' (recomendado)' : ''}`]), ' data-number'));
   const byStaff = song.practiceGrouping === 'staff';
   if (hands.length === 2) controls.push(byStaff
     ? select('songHand', 'Pentagramas', [['both', 'Ambos'], ['right', 'Superior'], ['left', 'Inferior']])
     : select('songHand', 'Manos', [['both', 'Las dos'], ['right', 'Derecha'], ['left', 'Izquierda']]));
-  if (sections.length > 1) controls.push(select('songSection', 'Sección', sections.map((x) => [x.id, x.name]), '', section.id));
+  if (sections.length > 1 || material.selectionUnavailable) {
+    const options = sections.map((x) => [x.id, x.name]);
+    if (material.selectionUnavailable) options.unshift(['', 'Vuelve a elegir una sección']);
+    controls.push(select('songSection', 'Sección', options, '', material.selectionUnavailable ? '' : section.id));
+  }
   if (playback.form) controls.push(select('songRepeats', 'Repeticiones', [['expand', 'Tocarlas como en la partitura'], ['written', 'Una pasada por compás']], '', playback.unfold ? 'expand' : 'written'));
   if (playback.hasOptional) controls.push(select('songOptional', 'Notas entre paréntesis', [['free', 'Opcionales (tocar u omitir)'], ['required', 'Tocarlas siempre']], '', playback.optional));
   const check = (key, label) => `<label class="card-option check"><input type="checkbox" data-practice-setting="${key}" data-bool ${s[key] ? 'checked' : ''}> ${label}</label>`;
@@ -470,10 +596,12 @@ function songSetup(es) {
       ? 'Con una guía sonora, la corrección y el cursor siguen su pulso, también en los calderones. Desactiva las guías para frasear sin seguir ese reloj.'
       : 'Sin guías: la corrección admite flexibilidad en los pasajes marcados y los calderones. Desplaza la partitura a mano; sigue tocando aunque falles.')
       : `La cuenta marca la entrada. Sigue tocando aunque falles; la corrección llega al final.${compiled.tempo.changes.length ? ' El porcentaje se aplica a todos los cambios de tempo.' : ''}`;
-  return `<div class="card-setup">${controls.join('')}</div>${transportControls}
-    <p class="small muted">${modeHelp}${tieHelp}</p>
+  return `<div class="card-setup">${controls.join('')}</div>
+    ${material.selectionUnavailable ? '<p class="song-range-warning small" role="alert">La sección anterior no está disponible para esta parte y recorrido. Elige otra para empezar.</p>' : ''}
+    ${transportControls}
+    <p class="small muted">${modeHelp}${compiled.restartedTies ? ' Vuelve a pulsar la entrada que venía ligada desde el compás anterior.' : ''}${tieHelp}</p>
     <p class="small muted level-detail">${escapeHtml(`${keyName(transport.key)} · ${song.time[0]}/${song.time[1]} · ${song.bars - (song.pickup ? 1 : 0)} compases${song.pickup ? ' y anacrusa' : ''}${credit ? ` · ${credit}` : ''}`)}<br>
-    <b>${escapeHtml(songRecord(es, song, transport))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${originals(song, transport)}${errors}
+    <b>${escapeHtml(songRecord(es, material))}</b>${song.notes ? `<br>${escapeHtml(song.notes)}` : ''}</p>${errors}
     <details class="song-preview" ${songPreviewOpen ? 'open' : ''}><summary>Ver partitura${transport.active ? ' transportada' : ''}</summary>
       <div class="notation">${songPreviewOpen ? pieceSVG(model, { width: 920, maxBars: 4, sys: s.notation }) : ''}</div></details>
     <div class="song-library-actions">
@@ -481,15 +609,10 @@ function songSetup(es) {
       <a class="button" href="/api/ai-kit" download title="Especificación, validador, prompt y ejemplos para pedir a una IA la transcripción de un PDF">Kit de transcripción para IA</a>
     </div>`;
 }
-/** Links to the original PDF (at its first page) and the AI report saved with a library song. */
-function originals(song, transport) {
-  const a = song.assets;
-  if (!a?.pdf && !a?.report) return '';
-  const file = encodeURIComponent(song.file), first = /^\d+/.exec(a.pages ?? '')?.[0];
-  return `<p class="small song-originals">${a.pdf ? `<a href="/api/song-library/asset?file=${file}&amp;kind=pdf${first ? `#page=${first}` : ''}" target="_blank" rel="noopener">Partitura original${transport?.active ? ` · ${keyName(song.key)}, no transportada` : ''}${a.pages ? ` (págs. ${escapeHtml(a.pages)})` : ''}</a>` : ''}${a.pdf && a.report ? ' · ' : ''}${a.report ? `<a href="/api/song-library/asset?file=${file}&amp;kind=report" target="_blank" rel="noopener">Informe de transcripción</a>` : ''}</p>`;
-}
-
 bindSongImport({ sound,
+  onPreview:revision=>{
+    if (revision) for(const song of allSongs()) if(song.revision===revision) noteSongPreview(songMaterial(song,{}));
+  },
   installed: async () => { await loadSongLibrary(); renderHome(); return allSongs(); },
   practice: (id) => {
     if (!songById(id)) return;
@@ -501,12 +624,13 @@ bindSongImport({ sound,
 /** Setup controls that belong to one exercise: level (with evidence marks), mode and tempo, right where you choose. */
 function cardSetup(ex, es, sys) {
   if (ex.id === 'songs') return songSetup(es);
-  const mastered = new Set(es.masteredLevels ?? []);
-  const reco = recommendLevel(es, ex.levels.length);
+  const prepared = new Set(es.prepared ?? []);
+  const path = comparablePath(es,ex.id,S());
+  const reco = path.masteredLevels.length || path.placement ? recommendLevel(path, ex.levels.length) : null;
   const piece = !!ex.levels[es.level].piece;
   const s = S();
   const level = `<label class="card-option">Nivel <select data-level="${ex.id}" aria-label="Nivel de ${escapeHtml(ex.title)}">${ex.levels.map((l, i) =>
-    `<option value="${i}" ${i === es.level ? 'selected' : ''}>${i + 1}. ${escapeHtml(ex.levelLabel(i, sys))}${mastered.has(i) ? ' ✓' : i === reco && i !== es.level ? ' · recomendado' : ''}</option>`).join('')}</select></label>`;
+    `<option value="${i}" ${i === es.level ? 'selected' : ''}>${i + 1}. ${escapeHtml(ex.levelLabel(i, sys))}${prepared.has(masteryScope(ex.id, s, i)) ? ' · preparado' : i === reco && i !== es.level ? ' · recomendado' : ''}</option>`).join('')}</select></label>`;
   const select = (key, label, options) => `<label class="card-option">${label} <select data-practice-setting="${key}">${options.map(([v, text]) =>
     `<option value="${v}" ${String(s[key]) === String(v) ? 'selected' : ''}>${text}</option>`).join('')}</select></label>`;
   const extra = [];
@@ -521,55 +645,78 @@ function cardSetup(ex, es, sys) {
     extra.push(select('rhythmMode', 'Modelo', [['ear', 'Escuchar e imitar'], ['read', 'Leer sin oír el modelo']]));
     extra.push(`<label class="card-option">Tempo <select data-practice-setting="rhythmBpm" data-number>${tempoOptions(s.rhythmBpm, 40, 160)}</select></label>`);
   }
-  const why = mastered.has(es.level) ? 'Nivel ya dominado: practicarlo es repaso y no te hace avanzar solo.'
-    : reco > es.level ? `Las pruebas indican que puedes ir al nivel ${reco + 1}.`
+  const why = prepared.has(masteryScope(ex.id,s,es.level)) ? 'Ya cumpliste el criterio en estas condiciones. Puedes repasar sin avanzar automáticamente.'
+    : reco > es.level ? `Puedes probar el nivel ${reco + 1}${path.placement?.level===reco?' según tu prueba de nivel':''}.`
     : ex.id === 'reading' && piece && s.readingMode === 'study' ? 'El estudio prepara la pieza; el nivel se supera leyendo a tempo.' : '';
   return `<div class="card-setup">${level}${extra.join('')}</div>
     <p class="small muted level-detail">${escapeHtml(ex.levelDetail?.(es.level, sys) ?? '')}${why ? ` ${why}` : ''}</p>`;
 }
 
+function renderPedalTips() {
+  document.querySelectorAll('[data-pedal-tip]').forEach(el => { el.hidden = !S().pedalControls; });
+}
+
+const planPanel=planView($('#practice-plan'),()=>store.data,()=>midi.status==='connected',
+  scope=>trainer.start('songs',{expectedScope:scope}),escapeHtml);
+
 function renderHome() {
-  const d = store.data; const today = d.daily[todayKey()];
-  const st = streak(d.daily);
-  $('#today-line').textContent = today
-    ? `Hoy: ${today.n} respuestas · ${pct(today.ok / today.n)} correctas${st > 1 ? ` · racha de ${st} días 🔥` : ''}`
-    : st ? `Racha de ${st} días. ¡Unos minutos hoy para mantenerla!` : 'Unos minutos al día dan más resultado que una sesión larga a la semana.';
+  renderPedalTips();
+  const d=store.data, date=todayKey(), today=d.daily[date];
+  const workshops=(d.workshops?.rows??[]).filter(r=>r.trace.day===date).length;
+  const activity=[];
+  if (today?.n) {
+    activity.push(today.n+(today.n===1?' respuesta en ejercicios':' respuestas en ejercicios'));
+    if (today.independentN) activity.push(`${today.independentOk}/${today.independentN} correctas sin ayuda`);
+    else if (today.independentN===0) activity.push('práctica con ayuda');
+  }
+  if (workshops) activity.push(workshops+(workshops===1?' respuesta en talleres':' respuestas en talleres'));
+  $('#today-line').textContent=activity.length ? 'Hoy · '+activity.join(' · ') :
+    'Elige cuánto tiempo tienes y qué quieres practicar. Puedes cambiar la propuesta antes de empezar.';
   const sys = S().notation;
-  const blocks = practicePlan(d);
-  const last = [...d.sessions].reverse().find((s) => EXERCISES[s.ex]);
-  const resume = last ? EXERCISES[last.ex] : null;
+  const resume = resolveContinuation(d.continuation, EXERCISES);
   $('#hero-actions').innerHTML = `<button class="primary big-action" id="btn-plan">▶ Empezar la práctica de hoy</button>
-    ${resume ? `<button class="big-action" id="btn-resume">↺ Retomar ${escapeHtml(resume.title)} · nivel ${d.exercises[resume.id].level + 1}</button>` : ''}`;
-  $('#practice-plan').innerHTML = `<p>${blocks.map((b) => `${b.review ? 'Repaso de ' : ''}${EXERCISES[b.id].title}${b.review ? `, nivel ${b.level + 1}` : ''} · ${b.count}`).join(' → ')}</p>
-    <p class="small muted">${blocks.map((b) => b.reason).join(' · ')}. El pedal central también la inicia. O elige un ejercicio abajo.</p>`;
+    <button class="big-action" id="btn-open-songs">Ir a Canciones</button>
+    ${resume?.label ? `<button class="big-action" id="btn-resume">↺ Retomar ${escapeHtml(resume.label)}</button>` : ''}`;
+  planPanel.draw();
+  notice('#home-plan-note',resume?.error ?? '');
   $('#btn-plan').onclick = () => trainer.startPlan();
-  if (resume) $('#btn-resume').onclick = () => trainer.start(resume.id);
+  $('#btn-open-songs').onclick = () => {
+    $('#card-songs').scrollIntoView({block:'start'});
+    $('[data-song]')?.focus({preventScroll:true});
+  };
+  if (resume?.label) $('#btn-resume').onclick = () => trainer.start(resume.ex,{continuation:d.continuation});
   $('#cards').innerHTML = Object.values(EXERCISES).map((ex, i) => {
     const es = d.exercises[ex.id]; const items = practiceItems(ex, S(), es.level);
     const scope = practiceScope(ex.id, S(), es.level);
     const piece = !!ex.levels[es.level].piece;
     const ms = masteryStatus(es, items, masteryScope(ex.id, S(), es.level), ex.masteryRule?.(es.level));
+    const gap = ms.features.find((g) => !g.ready);
     const all = ex.allItems;
     const chips = all.length > 15 ? items : all;
     const due = piece ? 0 : dueItems(es, items, scope).length;
     const hasPieces = ex.levels.some((l) => l.piece) && ex.id !== 'apply' && ex.id !== 'songs';
-    const meta = ex.id === 'songs' ? `${allSongs().length} canciones · ${ms.answered}/${ms.needed} interpretaciones limpias de esta`
+    const meta = ex.id === 'songs' ? `${allSongs().length} canciones en la biblioteca`
       : ms.answered ? `${ms.answered}/${ms.needed} ${piece ? 'piezas' : 'respuestas'} sin ayuda en este nivel` : 'Nivel sin practicar';
     return `<div class="card" id="card-${ex.id}">
-      <span class="tag">${i === 0 ? 'Recomendado para empezar' : ex.id === 'absolute' ? 'Memoria de notas · opcional' : ex.id === 'reading' ? 'Lectura a primera vista' : ex.id === 'rhythm' ? 'Pulso y ritmo' : ex.id === 'apply' ? 'Piezas · une las habilidades' : ex.id === 'songs' ? 'Repertorio · canciones populares' : ex.id === 'progressions' ? 'Armonía · funciones y cadencias' : 'Oído y teclado'}</span>
+      <span class="tag">${i === 0 ? 'Recomendado para empezar' : ex.id === 'absolute' ? 'Memoria de notas · opcional' : ex.id === 'reading' ? 'Lectura a primera vista' : ex.id === 'rhythm' ? 'Pulso y ritmo' : ex.id === 'apply' ? 'Piezas · une las habilidades' : ex.id === 'songs' ? 'Repertorio · canciones populares' : ex.id === 'progressions' ? 'Armonía · bajo y voces' : 'Oído y teclado'}</span>
       <h2>${ex.title}</h2>
       <p>${ex.subtitle}</p>
       ${cardSetup(ex, es, sys)}
       ${piece ? '' : `<div class="chips">${[...chips].sort((a, b) => a - b).map((it) => `<span class="chip ${items.includes(it) ? '' : 'locked'}">${ex.itemLabel(it, sys)}</span>`).join('')}</div>`}
       <div class="meta"><span>${meta}</span><span>${es.total ? `${pct(es.correct / es.total)} global` : 'Sin empezar'}</span></div>
-      <div class="bar" title="Preparación del nivel actual" role="progressbar" aria-label="Preparación del nivel de ${escapeHtml(ex.title)}" aria-valuenow="${Math.round(ms.progress * 100)}" aria-valuemin="0" aria-valuemax="100"><div style="width:${Math.round(ms.progress * 100)}%"></div></div>
+      ${ex.id === 'songs' ? '' : `<div class="bar" title="Preparación del nivel actual" role="progressbar" aria-label="Preparación del nivel de ${escapeHtml(ex.title)}" aria-valuenow="${Math.round(ms.progress * 100)}" aria-valuemin="0" aria-valuemax="100"><div style="width:${Math.round(ms.progress * 100)}%"></div></div>`}
+      ${gap && ms.answered ? `<p class="small">${gap.label} · ${gap.successes} de 3 frases logradas en las últimas cuatro evaluables · ${Math.min(2,gap.patterns)} de 2 patrones distintos</p>` : ''}
       ${due ? `<p class="small">${due} elementos para repasar en este contexto</p>` : ''}
       <div class="actions"><button class="primary" data-start="${ex.id}">${es.total ? 'Continuar' : 'Empezar'}</button>
       <button data-learn="${ex.id}">${ex.id === 'songs' ? 'Cómo funciona' : piece ? 'Ver la introducción' : 'Aprender / recordar'}</button>
-      ${hasPieces ? `<button data-placement="${ex.id}" title="Una pieza por nivel avanzado a tempo libre; se detiene en la primera que no salga limpia">Prueba de nivel</button>` : ''}
+      ${hasPieces ? `<button data-placement="${ex.id}" title="${ex.id==='rhythm'?'Una frase por nivel avanzado al tempo elegido':'Una pieza por nivel avanzado a tempo libre'}. Se detiene en el primer intento que no alcance el criterio.">Prueba de nivel</button>` : ''}
+      ${ex.id === 'progressions' ? '<button id="btn-contrast">Mismo bajo, otro acorde</button>' : ''}
       ${ex.id === 'functional' && es.total ? '<button id="btn-transfer">Probar otra tonalidad</button>' : ''}</div>
+      ${workshopCard(ex.id)}
     </div>`;
   }).join('');
+  attachWorkshopCards($('#cards'),d,(id,workshop) => trainer.start(id,{workshop}));
+  $('#btn-contrast')?.addEventListener('click', () => trainer.start('progressions', { contrast:true }));
   document.querySelectorAll('[data-start]').forEach((b) => b.addEventListener('click', () => trainer.start(b.dataset.start)));
   document.querySelectorAll('[data-learn]').forEach((b) => b.addEventListener('click', () => trainer.start(b.dataset.learn, { teach: true })));
   document.querySelectorAll('[data-placement]').forEach((b) => b.addEventListener('click', () => trainer.start(b.dataset.placement, { placement: true })));
@@ -601,13 +748,24 @@ function renderHome() {
   };
   $('[data-song-restore]').onclick = () => transport(0, '', '[data-song-key]');
   const songModel = songMaterial(currentSong(S()), S());
-  $('[data-start="songs"]').disabled = songModel.outside.length > 0;
-  $('[data-learn="songs"]').disabled = songModel.outside.length > 0;
+  $('[data-start="songs"]').disabled = songModel.selectionUnavailable || songModel.outside.length > 0;
+  $('[data-learn="songs"]').disabled = songModel.selectionUnavailable || songModel.outside.length > 0;
+  const previewKey=practiceScope('songs',S(),store.data.exercises.songs.level);
+  const observePreview=()=>{
+    if (songPreviewOpen && visiblePreview!==previewKey) {
+      visiblePreview=previewKey;
+      noteSongPreview(songModel);
+    }
+    if (!songPreviewOpen) visiblePreview=null;
+  };
+  if (songPreviewOpen) observePreview();
   $('.song-preview').ontoggle = (event) => {
+    if (!event.target.isConnected || !$('#home').classList.contains('active')) return;
     songPreviewOpen = event.target.open;
     if (songPreviewOpen && !event.target.querySelector('svg')) {
       event.target.querySelector('.notation').innerHTML = pieceSVG(songModel.model, { width: 920, maxBars: 4, sys: S().notation });
     }
+    observePreview();
   };
   const transfer = $('#btn-transfer');
   if (transfer) transfer.onclick = () => trainer.start('functional', { transfer: true, limit: 6 });
@@ -622,9 +780,9 @@ const trainer = {
   playback: null,
   audioPause: null,
   damperDown: false,
-  heldNotes: new Set(),
+  heldNotes: new Set(), line: new LineInput(),
 
-  get level() { return this.session?.placement?.level ?? this.session?.reviewLevel ?? this.es.level; },
+  get level() { return this.session?.placement?.level ?? this.session?.reviewLevel ?? this.session?.resumeLevel ?? this.es.level; },
   get pieceLevel() { return !!this.ex?.levels[this.level]?.piece; },
   get items() { return this.session?.reviewItems ?? practiceItems(this.ex, this.settings, this.level); },
   get settings() { return this.session?.settings ?? S(); },
@@ -636,6 +794,8 @@ const trainer = {
   },
 
   clearTake({ preserveScore = false } = {}) {
+    this.line.cancel();
+    if (this.q) this.q.firstResponseAt = undefined;
     this.stopDemonstration({ render: !preserveScore });
     clearTimeout(this.rhythmTimer); this.rhythmTimer = null;
     clearTimeout(this.silenceTimer); this.silenceTimer = null;
@@ -657,10 +817,14 @@ const trainer = {
   },
   playbackElapsed(playback) {
     if (playback.paused) return playback.offset;
-    const elapsed = playback.engine === sound.samples && Number.isFinite(playback.startAt)
-      ? playback.engine.ctx.currentTime - playback.startAt - playback.latency
-      : (performance.now() - playback.startPerf) / 1000;
-    return playback.segmentOffset + Math.max(0, elapsed);
+    const now=performance.now();
+    const start=playback.presentation=effectiveStart(playback,now);
+    const elapsed=start ? (now-start.at)/1000 :
+      playback.engine===sound.samples && Number.isFinite(playback.startAt)
+        ? playback.engine.ctx.currentTime-playback.startAt-playback.latency
+        : (now-playback.startPerf)/1000;
+    // A clock estimate changing quality must not make the cursor jump backwards.
+    return playback.lastElapsed=Math.max(playback.lastElapsed??0,playback.segmentOffset+Math.max(0,elapsed));
   },
   async schedulePlayback(playback, events) {
     playback.engine = sound.current;
@@ -674,13 +838,16 @@ const trainer = {
     if (result.cancelled) { playback.transport = 'stopped'; return false; }
     playback.startAt = result.startAt;
     playback.startFrame = result.startFrame;
+    playback.reference=result.reference;
+    playback.stamp=playback.presentation=null;
+    playback.lastElapsed=playback.segmentOffset;
     playback.sampleRate = result.sampleRate;
     playback.latency = playback.engine?.outputLatency ?? 0;
     playback.startPerf = performance.now() + ((result.targetLead ?? 0) + playback.latency) * 1000;
     playback.segmentReady = true;
     playback.transport = 'scheduled';
     if (!playback.paused) {
-      playback.onScheduled?.(() => this.playbackElapsed(playback), this.token);
+      playback.onScheduled?.(() => this.playbackElapsed(playback), this.token, playback);
       this.armPlayback(playback);
     }
     return true;
@@ -708,16 +875,21 @@ const trainer = {
     tick();
   },
   closeLesson() {
-    for (const n of this.lessonHeld ?? []) midi.simulate('noteoff', { note: n });
-    this.lessonHeld?.clear(); this.lessonKb = null; this.lesson = null;
+    this.lesson?.close?.();
+    this.line.cancel();
+    this.lessonKb?.releaseAll();
+    this.lessonKb = null; this.lesson = null;
     this.lessonNotes = new Set();
   },
   interruptLesson() {
     if (!this.lesson) return;
+    this.line.cancel();
     clearTimeout(this.rhythmTimer); this.rhythmTimer = null;
-    this.lessonPlay++;
+    this.lessonPlay = (this.lessonPlay ?? 0) + 1;
+    this.lesson.interrupt?.();
     this.lessonNotes.clear();
     Object.assign(this.lesson, { readyAt: Infinity, responseNotes: [], responseTimes: [], takeDeadline: null });
+    if (this.lesson.input) return;
     $('#ov-check').textContent = 'Se interrumpió el modelo. Pulsa «Otra vez» antes de probar.';
   },
 
@@ -751,18 +923,38 @@ const trainer = {
 
   startPlan() {
     notice('#home-plan-note', '');
-    const plan = { blocks: practicePlan(store.data), index: 0, n: 0, ok: 0 };
-    return this.startPlanBlock(plan);
+    const {blocks,total}=planPanel.prepare();
+    if (!blocks.length) return notice('#home-plan-note','Elige otra duración o actividad.');
+    return this.startPlanBlock({blocks,total,index:0,n:0,ok:0,spent:0});
   },
 
   startPlanBlock(plan) {
-    const block = plan.blocks[plan.index];
-    return this.start(block.id, { plan, review: block.review, reviewLevel: block.level, reviewScope: block.scope, limit: block.count });
+    const b = plan.blocks[plan.index];
+    return this.start(b.id, {plan,review:b.review,reviewLevel:b.level,reviewItem:b.item,focus:b.focus,
+      expectedScope:b.scope,workshop:b.workshop,example:b.example,limit:b.count});
+  },
+  planElapsed() {
+    return activeSeconds(this.session.timer,performance.now());
+  },
+  advancePlan() {
+    const plan=this.plan;
+    if (!this.active || !plan) return;
+    const elapsed=this.planElapsed(), remaining=remainingPlan(plan,elapsed);
+    if (!remaining.length) { this.finish(); show('home'); return; }
+    plan.spent+=elapsed;
+    plan.blocks.splice(plan.index+1,Infinity,...remaining);
+    plan.index++;
+    this.startPlanBlock(plan);
   },
 
   async start(id, options = {}) {
     if (this.active) this.finish();
     else { this.cancelPlayback(); this.audioPause = null; }
+    const resume = resolveContinuation(options.continuation,EXERCISES);
+    if (options.continuation && resume?.ex !== id) {
+      notice('#home-plan-note',resume?.error ?? 'El ejercicio anterior ya no está disponible.');
+      return;
+    }
     const tok = ++this.token;
     this.clearTake(); this.closeLesson();
     this.resumePhase = 'answering';
@@ -770,8 +962,11 @@ const trainer = {
     this.q = null; this.session = null;
     this.active = true; this.phase = 'playing';
     try {
-      if (id === 'songs' && songMaterial(currentSong(S()), S()).outside.length) {
-        throw new Error('El transporte deja notas fuera del piano. Reduce los semitonos, elige otra sección o restaura la tonalidad original.');
+      if (id === 'songs') {
+        const selection = resume?.settings ?? S();
+        const selected = songMaterial(resume ? songById(selection.song) : currentSong(selection), selection);
+        if (selected.selectionUnavailable) throw new Error('Elige otra sección antes de empezar.');
+        if (selected.outside.length) throw new Error('El transporte deja notas fuera del piano. Reduce los semitonos, elige otra sección o restaura la tonalidad original.');
       }
       if (['reading', 'rhythm', 'apply', 'songs'].includes(id)) {
         const fonts = await document.fonts.load('64px OidoMusic');
@@ -781,17 +976,27 @@ const trainer = {
     } catch (e) { if (tok === this.token) { this.active = false; notice('#sound-notice', e.message); } return; }
     if (tok !== this.token) return;
     updatePills();
-    if (id === 'songs') syncSongLevel();
+    if (id === 'songs' && !resume) syncSongLevel();
+    if (resume && resolveContinuation(options.continuation, EXERCISES)?.ex !== id) {
+      this.active = false;
+      notice('#home-plan-note','Ha cambiado el catálogo. Vuelve a elegir el arreglo.');
+      return;
+    }
     this.ex = EXERCISES[id]; this.es = store.data.exercises[id];
     $('#practice').classList.toggle('musical-practice', ['reading', 'rhythm', 'apply', 'songs'].includes(id));
     this.es.introduced ??= [];
     this.plan = options.plan ?? null;
-    const settings = { ...S(), ...(options.transfer ? { keyMode: 'random', keyChangeEvery: 1 } : {}),
+    const settings = { ...S(), ...resume?.settings, ...(options.transfer ? { keyMode: 'random', keyChangeEvery: 1 } : {}),
       ...(options.placement ? { readingMode: 'study' } : {}) };
-    const level = options.review ? options.reviewLevel ?? this.es.level : this.es.level;
+    const level = resume?.level ?? (options.review ? options.reviewLevel ?? this.es.level : this.es.level);
     const scope = practiceScope(id, settings, level);
+    if (options.expectedScope && options.expectedScope!==scope) {
+      this.finish(); show('home');
+      notice('#home-plan-note','Han cambiado las condiciones. Revisa la propuesta antes de empezar.');
+      return;
+    }
     const known = options.review && this.ex.levels[level] && level <= this.es.level && (!options.reviewScope || scope === options.reviewScope)
-      ? dueItems(this.es, practiceItems(this.ex, settings, level), scope) : [];
+      ? dueItems(this.es, practiceItems(this.ex, settings, level), scope).filter(item=>options.reviewItem===undefined || item===options.reviewItem) : [];
     if (options.review && !known.length) {
       this.finish(); show('home');
       notice('#home-plan-note', 'El repaso pendiente cambió. Vuelve a iniciar tu práctica para actualizar los bloques.');
@@ -799,10 +1004,12 @@ const trainer = {
     }
     const pieceLimit = this.ex.levels[level].piece && id !== 'songs' ? Math.min(6, S().sessionLength) : S().sessionLength;
     const limit = options.limit ?? pieceLimit;
-    this.session = { started: Date.now(), n: 0, ok: 0, independentN: 0, independentOk: 0, answers: [], lastItems: [],
+    this.session = { id: crypto.randomUUID(), timer:{since:performance.now(),elapsed:0}, started: Date.now(),
+      ...(options.focus!==undefined && practiceItems(this.ex,settings,level).includes(options.focus) && {focus:options.focus}), skipped: 0, n: 0, ok: 0, independentN: 0, independentOk: 0, answers: [], lastItems: [],
       rts: [], levelStart: level, settings, limit: options.review ? Math.min(limit, known.length) : limit,
       mode: options.placement ? 'placement' : options.transfer ? 'transfer' : options.review ? 'review' : 'practice',
       ...(options.placement ? { placement: { level: Math.max(0, this.ex.levels.findIndex((l) => l.piece)), results: [] } } : {}),
+      ...(resume ? {resumeLevel:level} : {}),
       ...(options.review ? { reviewLevel: level, reviewItems: known } : {}) };
     this.session.scopeStart = this.scope;
     const session = this.session;
@@ -816,6 +1023,9 @@ const trainer = {
     this.setControlLabels();
     kb.clearMarks();
     this.renderHead();
+    const workshop = options.workshop ?? resume?.workshop;
+    if (taskFor(workshop,id)) return this.shortWorkshop(workshop,!!options.example);
+    if (id === 'progressions' && options.contrast) return this.harmonyWorkshop(0);
     if (options.placement) { if (this.active && this.session === session) this.next(); return; }
     if (this.pieceLevel) {
       const seen = this.ex.introOnce ? (this.es.trials ?? []).length > 0
@@ -831,7 +1041,12 @@ const trainer = {
 
   setControlLabels() {
     const id = this.ex.id;
-    $('#btn-repeat').firstChild.textContent = this.pieceLevel ? (this.q?.apply && this.q.step < 2 ? '↻ Oír el motivo ' : '♫ Escuchar modelo ')
+    const phrasing = this.q?.song && hasListeningVariation(this.take?.model ?? this.q.material?.model);
+    $('#btn-literal').classList.toggle('hidden', !phrasing);
+    const m = this.q?.song && this.q.material;
+    $('#btn-required').classList.toggle('hidden', !m);
+    $('#btn-form').classList.toggle('hidden', !m || m.playback.unfold || !hasForm(this.take?.model ?? m.model));
+    $('#btn-repeat').firstChild.textContent = phrasing ? '♫ Oír con fraseo ' : m ? '♫ Oír modelo completo ' : this.pieceLevel ? (this.q?.apply && this.q.step < 2 ? '↻ Oír el motivo ' : '♫ Escuchar modelo ')
       : id === 'reading' ? '♫ Pista sonora '
       : this.ex.inputMode === 'rhythm' ? this.settings.rhythmMode === 'read' ? '↻ Repetir entrada ' : '↻ Repetir modelo '
         : id === 'progressions' ? '↻ Repetir acordes ' : this.ex.inputMode === 'sequence' ? '↻ Repetir frase '
@@ -842,7 +1057,7 @@ const trainer = {
   logSession() {
     const s = this.session;
     if (s?.n && !s.logged) {
-      store.data.sessions.push({ ex: this.ex.id, date: new Date().toISOString(), n: s.n, ok: s.ok, sec: Math.round((Date.now() - s.started) / 1000),
+      store.data.sessions.push({ ex: this.ex.id, date: new Date().toISOString(), n: s.n, ok: s.ok, sec: Math.round((Date.now() - s.started) / 1000), activeSec:this.planElapsed(),
         level: s.levelStart, endLevel: this.level, independentN: s.independentN, independentOk: s.independentOk, scope: s.scopeStart, mode: s.mode });
       if (this.plan) { this.plan.n += s.n; this.plan.ok += s.ok; }
       if (store.data.sessions.length > 500) store.data.sessions.shift();
@@ -851,6 +1066,9 @@ const trainer = {
   },
   finish() {
     if (!this.active) return;
+    if (this.q?.song && !this.q.recorded && this.take?.scored && this.take.startedPlaying) {
+      this.rememberTask(true);
+    }
     this.active = false; this.token++; this.phase = 'idle';
     this.cancelPlayback();
     this.audioPause = null;
@@ -868,7 +1086,7 @@ const trainer = {
     $('#p-level').textContent = s.placement ? `· Prueba de nivel · nivel ${this.level + 1}: ${this.ex.levelLabel(this.level, sys)}`
       : `· ${s.mode === 'review' ? 'Repaso · ' : ''}Nivel ${this.level + 1}: ${this.ex.levelLabel(this.level, sys)}`;
     $('#p-count').textContent = s.placement ? '' : `${this.plan ? `Bloque ${this.plan.index + 1}/${this.plan.blocks.length} · ` : ''}${s.n} / ${this.limit}`;
-    $('#p-acc').textContent = s.n ? `${pct(s.ok / s.n)} ${this.pieceLevel ? 'superadas' : 'acierto'}` : '';
+    $('#p-acc').textContent = s.n ? `${s.n ? pct(s.ok / s.n) : '—'} ${this.pieceLevel ? 'superadas' : 'acierto'}` : '';
     $('#p-session-bar').style.width = `${Math.min(100, (100 * s.n) / this.limit)}%`;
     const levelItems = practiceItems(this.ex, this.settings, this.level);
     const ms = masteryStatus(this.es, levelItems, masteryScope(this.ex.id, this.settings, this.level), this.ex.masteryRule?.(this.level));
@@ -925,7 +1143,7 @@ const trainer = {
     this.resumePhase = phase;
     this.phase = 'paused';
     $('#btn-pause').textContent = 'Continuar · P';
-    this.setPrompt('Sonido interrumpido · pedal central o P para reintentar');
+    this.setPrompt(`Sonido interrumpido · ${S().pedalControls ? 'pedal central o ' : ''}P para reintentar`);
     notice('#sound-notice', `No se pudo reproducir: ${error.message}`);
   },
   ready(q, phase = 'answering') {
@@ -936,7 +1154,7 @@ const trainer = {
     if (S().pauseOnFocusLoss && document.hidden) this.focusLost();
   },
   focusLost() {
-    if (!S().pauseOnFocusLoss || !this.active) return;
+    if (!this.active || !S().pauseOnFocusLoss) return;
     if (this.lesson) { this.interruptLesson(); this.cancelPlayback(); sound.stop(); return; }
     this.pause('La ventana perdió el foco.');
   },
@@ -960,48 +1178,75 @@ const trainer = {
       catch (e) { this.playbackFailed(tok, e, 'next'); return; }
       if (tok !== this.token || !this.active) return;
     }
-    if (this.session.n >= this.limit && !this.session.extended) return this.summary();
+    if (this.session.n + this.session.skipped >= this.limit && !this.session.extended) return this.summary();
     this.resumePhase = 'answering';
     this.endPiece();
     kb.clearMarks(); this.setFeedback('');
     const ex = this.ex; const s = this.session;
-    const items = s.mode === 'review' ? this.items.filter((item) => !s.answers.some((answer) => answer.item === item)) : this.items;
+    const items = s.mode === 'review' ? this.items.filter((item) => !s.answers.some((answer) => answer.item === item))
+      : s.focus!==undefined && !((s.n+s.skipped)%3) ? [s.focus] : this.items;
     if (!items.length) return this.summary();
-    const ctx = { state: this.level !== this.es.level ? { ...this.es, level: this.level } : this.es, settings: this.settings, session: s, rand: Math.random, items,
+    const ctx = { ledger:store.data.ledger, state: this.level !== this.es.level ? { ...this.es, level: this.level } : this.es, settings: this.settings, session: s, rand: Math.random, items,
       scope: this.scope, now: Date.now(),
       pick: (items) => pickItem(this.es, items, Math.random, s.lastItems, Date.now(), this.scope) };
     const q = ex.newQuestion(ctx);
     const variant = String(q.variant ?? q.tonic ?? q.anchor ?? q.root ?? q.target);
-    this.q = { ...q, attempts: 0, recorded: false, responseNotes: [], variant,
-      kind: trialKind(this.es, q.item, this.scope, variant), source: null };
+    const withContext = ex.hasContext && (this.settings.contextMode === 'always' || q.keyChanged || s.n === 0);
+    const scope = this.scope;
+    const keys = await materialKeys(ex.id, { ...q, variant }, scope, withContext);
+    if (q.song) await previewWork;
+    if (tok !== this.token || !this.active || s !== this.session) return;
+    const trace = prepareCheck({ ledger:store.data.ledger, state:this.es, keys, item:q.item, scope, session:s.id,
+      id:crypto.randomUUID(), mode:q.apply ? 'prepared' : s.mode,
+      lessonAt:itemHistory(this.es,q.item,scope)?.lessonAt, reviewDue:itemHistory(this.es,q.item,scope)?.reviewDue,
+      canVary:!!q.piece && ['reading','rhythm'].includes(ex.id) && q.mode === 'tempo' });
+    this.q = { ...q, attempts:0, recorded:false, responseNotes:[], variant, trace,
+      kind:trace.kind, delayed:trace.kind === 'delayed', source:null };
     if (q.piece) { s.lastItems.push(q.item); if (s.lastItems.length > 5) s.lastItems.shift(); return this.beginPiece(tok); }
     $('#p-sequence').classList.toggle('hidden', !['sequence', 'rhythm'].includes(ex.inputMode));
     this.renderSequence();
     this.renderScore();
     s.lastItems.push(q.item); if (s.lastItems.length > 5) s.lastItems.shift();
     $('#p-context').textContent = ex.contextText(q, S().notation);
-    const withContext = ex.hasContext && (this.settings.contextMode === 'always' || q.keyChanged || s.n === 0);
     let { events, targetAt, endAt = 0, responseAt = endAt } = ex.questionScript(q, { withContext });
-    if (ex.washScript && S().wash && s.n > 0) {
+    if (ex.washScript && this.settings.wash && s.n > 0) {
       const w = ex.washScript(Math.random);
       events = [...w, ...events.map((e) => ({ ...e, t: e.t + 1.0 }))]; targetAt += 1.0;
     }
     this.phase = 'playing';
     this.setPrompt(q.visualOnly && ex.id === 'rhythm' ? 'Escucha los cuatro pulsos de entrada…' : ex.visualOnly ? ex.prompt : withContext ? 'Escucha la cadencia…' : 'Escucha…');
-    recordExposure(this.es, q.item, this.scope); store.save();
+    this.present();
     try { if (!(await this.play(events, tok, responseAt, ex.listenWhole ? null : targetAt))) return; }
     catch (e) { this.playbackFailed(tok, e); return; }
     this.ready(this.q);
     this.q.t0 = this.q.readyAt;
   },
 
+  // A later demonstration cannot change what was observed on the first attempt.
+  markHelp(reason = 'replay') {
+    if (!this.q || this.q.recorded || this.session?.placement) return;
+    this.q.assisted = true;
+    if (this.q.trace) this.q.trace.help |= HELP[reason];
+  },
+  present() {
+    const q = this.q;
+    if (!q || q.material?.song?.unverified) return;
+    expose(store.data.ledger, q.trace, q.item, this.scope);
+    if (!this.session.placement) {
+      const items = this.ex.id === 'progressions' ? q.degrees.map((d) => d + (q.minor ? 100 : 0)) : [q.item];
+      for (const item of new Set(items)) recordExposure(this.es, item, this.scope);
+    }
+    store.save();
+  },
+
   /** Replay just the target (or with the cadence). */
   repeat(withContext = false) {
+    if (this.phase==='overlay' && this.lesson?.replay) return this.lesson.replay();
     if (this.q?.piece && this.active) return this.q.apply && this.q.step < 2 ? this.replayPattern() : this.listenModel();
     if (!this.active || !this.q || !['answering', 'confirm'].includes(this.phase)) return;
     const q = this.q, ex = this.ex, phase = this.phase, tok = ++this.token;
-    q.assisted = true;
-    recordExposure(this.es, q.item, this.scope); store.save();
+    this.markHelp();
+    this.present();
     const context = withContext && ex.hasContext;
     const whole = ex.listenWhole || ex.visualOnly || (phase === 'confirm' && !!ex.correctionScript);
     const script = (phase === 'confirm' || ex.visualOnly) && ex.correctionScript ? ex.correctionScript(q)
@@ -1016,17 +1261,32 @@ const trainer = {
       .catch((e) => this.playbackFailed(tok, e, phase));
   },
 
-  record(ok, answer, errorPosition = null, timing = null, score = null) {
+  rememberTask(interrupted = false) {
+    if (!this.session || this.session.placement) return;
+    const entry = bookmark(this.ex.id,this.level,this.settings,this.q.material,interrupted);
+    if (entry) store.data.continuation = entry;
+  },
+
+  record(ok, answer, errorPosition = null, timing = null, score = null, bass = null) {
     if (this.q.recorded) return;
+    if (this.take?.scored && !$('#p-reader').hidden && $('#p-reader').open) this.markHelp('guide');
     this.q.recorded = true;
-    const rt = performance.now() - this.q.t0;
-    recordAnswer(this.es, { item: this.q.item, answer, ok, rtMs: ok && !this.q.piece ? rt : NaN, assisted: !!this.q.assisted,
-      scope: this.scope, variant: this.q.variant, kind: this.q.kind, source: this.q.source ?? 'unknown', level: this.level, errorPosition, timing, score });
-    const s = this.session; s.n++; if (ok) { s.ok++; if (!this.q.assisted && !this.q.piece) s.rts.push(rt); }
-    if (!this.q.assisted) { s.independentN++; if (ok) s.independentOk++; }
-    s.answers.push({ item: this.q.item, ok, answer, rt, ...(score ? { score } : {}) });
+    this.rememberTask();
+    const rt = Math.max(0, (this.q.firstResponseAt ?? performance.now()) - this.q.t0);
+    const assisted = !!this.q.assisted;
+    const trace = this.q.trace;
+    closeCheck(store.data.ledger,trace,assisted ? 'help' : ok ? 'ok' : 'error');
+    recordAnswer(this.es, { item: this.q.item, answer, ok, rtMs: ok && !this.q.piece ? rt : NaN, assisted,
+      scope: this.scope, variant: this.q.variant, kind: this.q.kind, trace, source: this.q.source ?? 'unknown', level: this.level, errorPosition, timing, score, bass });
+    const s = this.session; s.n++; if (ok) { s.ok++; if (!assisted && !this.q.piece) s.rts.push(rt); }
+    if (!assisted) { s.independentN++; if (ok) s.independentOk++; }
+    s.answers.push({ item: this.q.item, ok, answer, rt, assisted, ...(bass && {bass}), ...(score ? { score } : {}) });
     const day = (store.data.daily[todayKey()] ??= { n: 0, ok: 0 });
     day.n++; if (ok) day.ok++;
+    if (day.n === 1 || day.independentN !== undefined) {
+      day.independentN = (day.independentN ?? 0) + Number(!assisted);
+      day.independentOk = (day.independentOk ?? 0) + Number(ok && !assisted);
+    }
     store.save();
     this.renderHead();
   },
@@ -1057,13 +1317,6 @@ const trainer = {
       if (!['answering', 'confirm'].includes(this.phase)) return;
       this.feedRhythm(this.q, time, (times) => this.answer(times)); return;
     }
-    if (this.ex?.inputMode === 'sequence') {
-      if (!['answering', 'confirm'].includes(this.phase)) return;
-      this.q.responseNotes.push(n); this.renderSequence();
-      if (this.q.responseNotes.length < this.q.targets.length) return;
-      const notes = this.q.responseNotes; this.q.responseNotes = [];
-      return this.answer(notes);
-    }
     if (this.ex?.inputMode === 'chord') {
       if (!['answering', 'confirm'].includes(this.phase)) return;
       this.chordNotes ??= new Set();
@@ -1080,9 +1333,32 @@ const trainer = {
       }
       return;
     }
-    return this.answer(n);
+    if (!['answering','confirm'].includes(this.phase)) return;
+    this.lineAttack(this.q, n, time);
+  },
+  lineAttack(q, n, time, lessonCheck = null) {
+    const token = this.token, phase = this.phase;
+    this.line.press(n, time, (group) => {
+      if (this.token !== token || !this.active || this.phase !== phase || (lessonCheck ? this.lesson : this.q) !== q) return;
+      if (group.ambiguous) {
+        q.responseNotes = []; q.firstResponseAt = undefined;
+        const message = 'No pude distinguir el orden. Toca una nota cada vez y empieza de nuevo. No se ha puntuado.';
+        if (lessonCheck) $('#ov-check').textContent = message;
+        else { this.setFeedback(message); this.renderSequence(); }
+        return;
+      }
+      q.firstResponseAt ??= group.time;
+      if (!lessonCheck && this.ex.inputMode !== 'sequence') { this.answer(group.note); return; }
+      q.responseNotes.push(group.note);
+      if (!lessonCheck) this.renderSequence();
+      if (q.responseNotes.length < q.targets.length) return;
+      const notes = q.responseNotes;
+      q.responseNotes = [];
+      if (lessonCheck) lessonCheck(notes); else this.answer(notes);
+    });
   },
   onRelease(n) {
+    this.line.release(n);
     this.heldNotes.delete(n);
     this.lessonNotes?.delete(n);
     this.chordNotes?.delete(n);
@@ -1103,19 +1379,21 @@ const trainer = {
     const r = ex.evaluate(q, n);
     kb.clearMarks();
     if (r.ok) {
-      this.record(true, r.answer, null, r.timing);
+      this.record(true, r.answer, null, r.timing, null, r.bass);
       this.phase = 'resolving';
-      notes.forEach((note) => kb.mark(note, 'ok', Array.isArray(n) ? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
+      notes.forEach((note) => kb.mark(note, 'ok', Array.isArray(n) ? ex.pitchName?.(q, note, sys) ?? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
       const first = q.attempts === 0;
       this.setFeedback(`${first ? '✓ ' : ''}${ex.describe(q, sys)}${r.timing ? ' · patrón de ataques correcto' : ''}`, 'ok');
       this.setPrompt(first ? pick(['¡Correcto!', '¡Bien!', '¡Exacto!', '¡Eso es!']) : 'Ahora sí');
       this.flashItem(q.item, 'flash-ok');
       await this.afterCorrect();
     } else {
-      this.record(false, r.answer, r.errorPosition, r.timing);
+      this.record(false, r.answer, r.errorPosition >= 0 ? r.errorPosition : null, r.timing, null, r.bass);
       q.attempts++;
-      notes.forEach((note) => kb.mark(note, 'bad', Array.isArray(n) ? noteName(note, sys, true) : ex.itemLabel(r.answer, sys)));
-      this.flashItem(r.answer, 'flash-bad');
+      if (!r.bass) notes.forEach((note) => kb.mark(note, 'bad', Array.isArray(n) ? ex.pitchName?.(q, note, sys) ?? noteName(note, sys, true) : ex.id === 'functional' ? '' : ex.itemLabel(r.answer, sys)));
+      if (r.bass) {
+        for (const [code, result] of itemResults(r)) if (!result) this.flashItem(code, 'flash-bad');
+      } else this.flashItem(r.answer, 'flash-bad');
       this.setFeedback(`✗ ${ex.answerText(q, n, sys)}`, 'bad');
       if (q.attempts >= 3) return this.reveal();
       this.setPrompt(ex.visualOnly ? 'Revisa la posición y la octava'
@@ -1142,10 +1420,18 @@ const trainer = {
     if (this.q?.piece) return this.pieceEnter();
     if (!this.active || !['answering'].includes(this.phase)) return;
     const q = this.q; const ex = this.ex; const sys = S().notation;
-    this.record(false, undefined);
+    this.markHelp('solution');
+    // No answer was given. Save coverage without fabricating a mistake or changing an already observed first decision.
+    if (!q.recorded) {
+      this.session.skipped++;
+      this.session.answers.push({ item:q.item, skipped:true, assisted:true });
+      q.recorded = true;
+      closeCheck(store.data.ledger,q.trace,'help');
+    }
+    this.present();
     this.clearTake();
     this.phase = 'confirm';
-    kb.clearMarks(); (q.targets ?? [q.target]).forEach((n) => kb.mark(n, 'target', q.targets ? noteName(n, sys, true) : ex.itemLabel(q.item, sys)));
+    kb.clearMarks(); (q.targets ?? [q.target]).forEach((n) => kb.mark(n, 'target', q.targets ? ex.pitchName?.(q, n, sys) ?? noteName(n, sys, true) : ex.itemLabel(q.item, sys)));
     this.setFeedback(`Era ${ex.describe(q, sys)}`, 'reveal');
     q.showScore = true; this.renderScore(true);
     q.responseNotes = []; this.renderSequence();
@@ -1184,12 +1470,13 @@ const trainer = {
   },
 
   async checkLevelUp() {
-    if (this.session.mode !== 'practice' || this.plan || this.ex.manualLevels) return false;
+    if (this.session.mode !== 'practice' || this.plan || this.ex.manualLevels || this.session.resumeLevel !== undefined) return false;
     // A level chosen again after mastering it is deliberate review: never move the player on by itself.
-    if (this.es.masteredLevels?.includes(this.es.level)) return false;
-    const ms = masteryStatus(this.es, this.items, masteryScope(this.ex.id, this.settings, this.es.level), this.ex.masteryRule?.(this.es.level));
+    const scope = masteryScope(this.ex.id, this.settings, this.es.level);
+    if (this.es.prepared?.includes(scope) || this.scope !== scope || this.q?.assisted) return false;
+    const ms = masteryStatus(this.es, this.items, scope, this.ex.masteryRule?.(this.es.level));
     if (!ms.mastered) return false;
-    markMastered(this.es, this.es.level);
+    markMastered(this.es, this.es.level, scope);
     if (this.es.level >= this.ex.levels.length - 1) { store.save(true); return false; }
     setLevel(this.es, this.es.level + 1);
     store.save(true);
@@ -1209,15 +1496,18 @@ const trainer = {
       const tok = ++this.token;
       this.clearTake(); this.closeLesson();
       this.phase = 'overlay';
-      const title = levelUp ? '¡Nivel superado!' : firstTime ? 'Vamos a empezar' : 'Nueva nota';
-      const body = ex.introText ?? (ex.hasContext
+      const title = levelUp ? 'Preparado para el siguiente nivel en estas condiciones' : firstTime ? 'Vamos a empezar' : 'Nueva nota';
+      const body = ex.introTextFor?.(it, this.settings, sys) ?? ex.introText ?? (ex.hasContext
         ? `Escucha cómo suena el grado <b>${ex.itemLabel(it, sys)}</b> en la tonalidad, y hacia dónde tiende a resolver.`
         : `Escucha la nota <b>${ex.itemLabel(it, sys)}</b> en varias octavas. Fíjate en su "color", no en lo aguda o grave que suena.`);
       const lesson = ex.lessonQuestion?.(it, this.settings);
+      const lessonKey = lesson ? await materialKeys(ex.id, { ...lesson, item:it, variant:String(lesson.variant ?? lesson.tonic ??
+        lesson.anchor ?? lesson.root ?? lesson.target) }, this.scope) : null;
+      if (tok !== this.token || !this.active) return;
       this.lesson = lesson ? { ...lesson, responseNotes: [], responseTimes: [], readyAt: Infinity } : null;
       overlay(`<h2>${title}</h2>${levelUp ? '<p>Añadimos:</p>' : ''}<div class="big">${ex.itemLabel(it, sys)}</div>
         ${lesson ? ['reading', 'rhythm'].includes(ex.id) ? `<div class="notation">${scoreSVG(lesson, { labels: true, sys })}</div>`
-          : `<p>${lesson.targets.map((n) => noteName(n, sys, true)).join(' · ')}</p>` : ''}
+          : `<p>${lesson.targets.map((n) => ex.pitchName?.(lesson, n, sys) ?? noteName(n, sys, true)).join(' · ')}</p>` : ''}
         <p>${lesson ? ex.lessonText(lesson, sys) : body}</p>
         ${lesson ? '<div id="ov-kb" class="lesson-keyboard"></div>' : ''}
         ${lesson ? '<p id="ov-check" role="status">Escucha el modelo y después prueba en el piano. No puntúa.</p>' : ''}
@@ -1225,13 +1515,11 @@ const trainer = {
       kb.clearMarks();
       if (lesson && ex.id === 'reading') lesson.targets.forEach((n) => kb.mark(n, 'target', noteName(n, sys, true)));
       if (lesson) {
-        const pressed = this.lessonHeld = new Set();
-        this.lessonKb = new Keyboard($('#ov-kb'), { low: Math.min(...lesson.targets) - 5, high: Math.max(...lesson.targets) + 7,
-          onPress: (n) => { if (!pressed.has(n)) { pressed.add(n); midi.simulate('noteon', { note: n, vel: 85 }); } },
-          onRelease: (n) => { if (pressed.delete(n)) midi.simulate('noteoff', { note: n }); } });
-        if (ex.id !== 'rhythm') lesson.targets.forEach((n) => this.lessonKb.mark(n, 'target', noteName(n, sys, true)));
+        this.openLessonKeyboard(Math.min(...lesson.targets) - 5, Math.max(...lesson.targets) + 7);
+        if (ex.id !== 'rhythm') lesson.targets.forEach((n) => this.lessonKb.mark(n, 'target', ex.pitchName?.(lesson, n, sys) ?? noteName(n, sys, true)));
       }
       const playIntro = async () => {
+        this.line.cancel();
         const generation = this.lessonPlay = (this.lessonPlay ?? 0) + 1;
         clearTimeout(this.rhythmTimer); this.rhythmTimer = null;
         if (this.lesson) {
@@ -1239,7 +1527,9 @@ const trainer = {
           this.lesson.responseNotes = []; this.lesson.responseTimes = []; this.lesson.takeDeadline = null;
           this.lesson.readyAt = Infinity;
         }
-        recordExposure(this.es, it, this.scope);
+        if (lessonKey) expose(store.data.ledger,{...lessonKey,session:this.session.id},it,this.scope,Date.now(),{lesson:true});
+        recordExposure(this.es, it, this.scope,Date.now(),{lesson:true});
+        store.save();
         const script = lesson && ex.correctionScript ? ex.correctionScript(lesson) : { events: ex.introScript(it, { settings: this.settings, state: this.es }) };
         try {
           const played = await this.play(script.events, tok, script.endAt);
@@ -1267,9 +1557,95 @@ const trainer = {
     store.save();
   },
 
-  onLessonNote(n, time) {
+  openLessonKeyboard(low, high) {
+    this.lessonKb?.releaseAll();
+    this.lessonKb = new Keyboard($('#ov-kb'), { low, high,
+      onPress: (n) => midi.simulate('noteon', { note: n, vel:85 }),
+      onRelease: (n) => midi.simulate('noteoff', { note: n }) });
+  },
+
+  async shortWorkshop(task,example=false,returnToApply=false) {
+    this.cancelPlayback(); this.closeLesson(); this.phase='overlay';
+    this._overlayDone=null;
+    const tok=++this.token, session=this.session, data=store.data;
+    const lesson=this.lesson={readyAt:Infinity};
+    const current=()=>this.active && tok===this.token && this.lesson===lesson;
+    const stop=()=>{
+      if (!current()) return;
+      if (returnToApply && this.q?.apply) {
+        this._overlayDone=null;
+        this.closeLesson(); this.cancelPlayback(); sound.stop();
+        $('#overlay').classList.add('hidden');
+        this.phase='idle'; this.focusReport();
+        return;
+      }
+      const ex=this.ex.id;
+      this.finish(); show('home');
+      const button=document.querySelector(`[data-workshop="${ex}"]`);
+      if (button) { button.closest('details').open=true; button.focus(); }
+    };
+    try {
+      const q=await makeWorkshop(task,data,this.settings,session.id,{example});
+      if (!current()) return;
+      openWorkshop(data,q); store.save();
+      overlay(shortWorkshopView(q));
+      if (returnToApply) $('#ws-stop').textContent='Volver a la pieza';
+      if (!q.pair) this.openLessonKeyboard(36,84);
+      const next=()=>{ if (current()) this.shortWorkshop(task,false,returnToApply); };
+      const advance=this.plan && !returnToApply ? ()=>{ if (current()) this.advancePlan(); } : null;
+      if (advance && !this.plan.blocks[this.plan.index+1]) $('#ws-continue').textContent='Terminar el plan';
+      runWorkshop({q,root:$('#overlay-card'),lesson,data,line:this.line,current,next,stop,advance,
+        onActivity:running=>activity(session.timer,running,performance.now()),
+        cancel:()=>{ this.cancelPlayback(); sound.stop(); },
+        save:()=>store.save(),
+        play:async (events,endAt,entryAt)=>{
+          let elapsed,source;
+          const played=await this.play(events,tok,endAt,null,(clock,_token,playback)=>{elapsed=clock;source=playback;});
+          return played ? {elapsed,entry:entryReference(source,entryAt)} : null;
+        },
+        onRecord:()=>{
+          if (returnToApply) return;
+          const entry=bookmark(this.ex.id,this.level,this.settings);
+          if (entry) data.continuation={...entry,workshop:task};
+        },
+      });
+      this._overlayDone=()=>{ if (current()) lesson.proceed(); };
+    } catch (e) {
+      if (!current()) return;
+      stop();
+      notice('#home-plan-note','No se pudo preparar el taller. '+e.message);
+    }
+  },
+
+  harmonyWorkshop(round) {
+    this.cancelPlayback(); this.closeLesson(); this.phase = 'overlay';
+    const tok = this.token, pair = contrastPair(round, Math.random() < 0.5), sys = S().notation;
+    const lesson = this.lesson = { targets:[pair.targets[1]], readyAt:Infinity, responseNotes:[] };
+    const current = () => tok === this.token && this.active && this.lesson === lesson;
+    overlay(workshopView(pair,sys));
+    // Keep a fixed keyboard range. No highlight or moving edge should give the answer away.
+    this.openLessonKeyboard(48,84);
+    let playId = 0;
+    return runContrast({ pair, sys, lesson, root:$('#overlay-card'), current, keyboard:this.lessonKb,
+      cancel:() => { this.line.cancel(); this.cancelPlayback(); playId++; },
+      play:async (events, q) => {
+        const generation = playId, interrupt = this.lessonPlay;
+        const keys = await materialKeys(this.ex.id,q,this.scope);
+        if (!current() || generation !== playId || interrupt !== this.lessonPlay) return false;
+        expose(store.data.ledger,{...keys,session:this.session.id},q.item,this.scope,Date.now(),{lesson:true});
+        store.save();
+        return this.play(events,tok);
+      },
+      next:() => { if (current()) this.harmonyWorkshop(round + 1); },
+      stop:() => { if (current()) { this.finish(); show('home'); $('#btn-contrast')?.focus(); } },
+    });
+  },
+
+  onLessonNote(n, time, source) {
     const q = this.lesson;
     if (!q || this.phase !== 'overlay' || time < q.readyAt) return;
+    if (q.input) { q.input(n,time,source); return; }
+    if (q.check) { this.lineAttack(q,n,time,q.check); return; }
     const check = (answer) => {
       const r = this.ex.evaluate(q, answer);
       $('#ov-check').textContent = r.ok ? '✓ Bien. Has conectado el modelo y tu interpretación. Esta presentación no puntúa.'
@@ -1280,11 +1656,13 @@ const trainer = {
       this.lessonNotes.add(n);
       if (new Set([...this.lessonNotes].map(pc)).size >= q.targets.length) check([...this.lessonNotes]);
     }
-    else { q.responseNotes.push(n); if (q.responseNotes.length === q.targets.length) { check(q.responseNotes); q.responseNotes = []; } }
+    else this.lineAttack(q, n, time, check);
   },
   // ───────────── Pieces: multi-bar reading, rhythm phrases and the musical-application path ─────────────
 
   endPiece() {
+    this.reader?.connect(null);
+    this.stopAssessment();
     this.stopDemonstration();
     clearTimeout(this.silenceTimer); this.silenceTimer = null; clearInterval(this.followTimer);
     if (this.take?.song && (kb.low !== 36 || kb.high !== 96)) kb.setRange(36, 96);
@@ -1296,13 +1674,27 @@ const trainer = {
   beginPiece(tok) {
     const q = this.q, c = q.compiled, ex = this.ex;
     $('#p-sequence').classList.add('hidden');
-    if (!this.session.placement) { recordExposure(this.es, q.item, this.scope); store.save(); }
+    this.present();
     q.mainSpec = { compiled: c, mode: q.mode, bpm: q.bpm, wildcard: !!q.wildcard, visualOnly: !!q.visualOnly, scored: true,
       purpose: q.apply ? 'both' : 'piece', hideScore: !!q.wildcard && !q.visualOnly,
-      ...(q.song ? { song: true, click: !!q.click, accomp: q.accomp ?? null, guide: q.mode === 'study' && S().songGuide } : {}) };
+      ...(q.song ? { song: true, click: !!q.click, accomp: q.accomp ?? null, guide: q.mode === 'study' && this.settings.songGuide } : {}) };
     const time = (c.time ?? [c.barBeats, 4]).join('/');
-    q.context = q.song ? ex.contextText(q) : [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
+    q.context = q.song ? ex.contextText(q) : [q.apply ? ex.contextText(q) : ex.id === 'rhythm' ? `${time} · ${c.bars} compases · ${q.visualOnly ? 'leer' : 'de oído'}${q.visualOnly && q.focus ? ' · ' + q.focus : ''}` : `${keyName(c.key)} · ${time} · ${c.bars} compases`,
       q.apply ? '' : q.mode === 'study' ? 'tempo libre' : `${q.bpm} pulsos/min`, q.delayed ? 'comprobación diferida' : ''].filter(Boolean).join(' · ');
+    const link=this.plan?.blocks[this.plan.index]?.link;
+    if (q.song && link && !this.session.linkOpened) {
+      this.session.linkOpened=true;
+      const exercise=link.key===q.trace.material+':'+q.trace.contract && passageExercise(c,link);
+      if (!exercise) {
+        this.finish(); show('home');
+        notice('#home-plan-note','Ha cambiado el pasaje. Elige otra vez el fragmento.');
+        return;
+      }
+      // A local rehearsal invalidates the cold whole-take check, even if the answer is played later.
+      this.markHelp('guide');
+      closeCheck(store.data.ledger,q.trace,'help');
+      return this.practiceLink(exercise);
+    }
     if (q.apply) return this.applyStep(0, tok);
     return this.runTake(this.makeTake(q.mainSpec), tok);
   },
@@ -1310,17 +1702,18 @@ const trainer = {
   makeTake(spec) {
     const t = { ...spec, spec, played: [], statuses: {}, barMarks: {}, done: false, readyAt: Infinity };
     if (t.song) {
+      const lower = SONG_TEMPOS[SONG_TEMPOS.indexOf(this.q.material.tempo)-1];
+      if (lower && t.purpose !== 'bar') t.slowerBpm = t.compiled.tempo.bpm * lower/100;
       t.tieChains = tieChains(t.compiled);
       t.tieStates = new Map();
-      t.activeTieIds = new Set();
-      t.startedTieChains = new Set();
+      t.observation = new TieObservation(t.tieChains);
       t.reattackedTieRefs = new Set();
       if (t.mode === 'tempo') {
         t.timing = songTiming(t.compiled, t.click || t.accomp);
         const tieNotes = pieceScript(t.compiled, t.bpm, { trackScore: true });
         t.tieTimeline = tieProgressEvents(tieNotes);
         t.tieWindows = tieNotes.flatMap((event) => (event.tieProgress?.segments ?? []).map((segment, index) => ({
-          ...segment, index, chain: event.tieProgress.chain, midi: event.notes[0],
+          ...segment, index: segment.index ?? index, chain: segment.chain ?? event.tieProgress.chain, midi: event.notes[0],
           start: event.t + segment.start, end: event.t + segment.end,
         })));
         if (!t.timing.followClock) t.tieVisualFollower = new StudyFollower(t.compiled.perf, { holdChord: true });
@@ -1336,102 +1729,91 @@ const trainer = {
     const hidden = !!t?.hideScore && !t.done, box = $('#p-score');
     box.classList.toggle('hidden', hidden); box.classList.add('piece');
     box.classList.toggle('song', !!q.song);
+    if (!hidden && !t?.done && t?.scored && (t.guide || t.labels)) this.markHelp('guide');
     box.innerHTML = hidden ? '' : this.scoreMarkup(t?.compiled ?? q.compiled, t, {
       trackBars: !!t?.timing?.followClock && !t.done, statuses: t?.statuses, barMarks: t?.barMarks,
     });
+    this.reader ??= attachStudyGuide(box,() => this.markHelp('guide'),() => S().notation, take => {
+      if (this.take === take && !this.demonstration) {
+        this.renderPiece();
+        this.reader.update(take);
+      }
+    });
+    this.reader.connect(hidden ? null : t);
     if (q.song && t && !hidden) {
       t.eventNodes = Array.from({ length: t.compiled.perf.length }, () => []);
       for (const el of box.querySelectorAll('[data-ev]')) t.eventNodes[Number(el.dataset.ev)].push(el);
-      for (const [ref, state] of t.tieStates ?? []) this.setTieClass(ref, state);
+      for (const [ref, state] of t.tieStates ?? []) this.setTieClass(ref, state, t.observation.positions.get(ref));
       this.scrollToBar(t.done ? Number(Object.keys(t.barMarks)[0] ?? 0) : t.compiled.perf[t.follower?.i ?? 0]?.bar ?? 0, true);
     }
   },
 
-  setTieClass(ref, state) {
+  setTieClass(ref, state, position = '', origin = 'input') {
     const el = document.querySelector(`#p-score [data-note-ref="${ref}"]`);
     if (!el) return;
-    for (const name of ['pending', 'sounding', 'complete', 'released', 'pedal', 'reattack']) el.classList.remove(`tie-${name}`);
+    el.dataset.tiePosition = position;
+    el.dataset.tieOrigin = origin;
+    for (const name of ['pending', 'sounding', 'complete', 'released', 'pedal', 'reattack', 'neutral']) el.classList.remove(`tie-${name}`);
     el.classList.add(`tie-${state}`);
   },
   tieState(t, ref, state) {
     if (!t?.tieStates) return;
+    if (t.reattackedTieRefs.has(ref)) state = 'reattack';
     t.tieStates.set(ref, state);
-    this.setTieClass(ref, state);
+    this.setTieClass(ref, state, t.observation.positions.get(ref));
   },
   updateFreeTiePosition(t, beat) {
     t.tiePositionBeat = beat;
     for (const chain of t.tieChains ?? []) {
-      if (!t.activeTieIds.has(chain.id)) continue;
+      if (!t.observation.held.has(chain.id) && !t.observation.positions.has(chain.id)) continue;
       for (const segment of chain.segments) {
         const end = segment.beat + segment.dur;
-        const keyHeld = this.heldNotes.has(chain.midi);
-        const state = end <= beat + 1e-9 ? 'complete'
-          : segment.beat <= beat + 1e-9
-            ? t.reattackedTieRefs.has(segment.ref) ? 'reattack'
-              : keyHeld ? 'sounding' : this.damperDown ? 'pedal' : 'released'
-            : 'pending';
-        this.tieState(t, segment.ref, state);
+        const position = end <= beat + 1e-9 ? 'past' : segment.beat <= beat + 1e-9 ? 'active' : 'future';
+        this.tieState(t, segment.ref, t.observation.advance(segment.ref, position));
       }
     }
   },
-  startFreeTie(t, attackIndex, midi) {
+  startFreeTie(t, attackIndex, midi, optional) {
     if (!t.tieChains?.length) return;
-    const attack = t.compiled.perf[attackIndex];
+    const attack = optional ?? t.compiled.perf[attackIndex];
     if (!attack) return;
-    t.tiePositionBeat = attack.beat;
-    const refs = [...(attack.refs ?? []), ...(attack.optionalBeforeRefs ?? [])];
+    t.tiePositionBeat = Math.max(attack.beat, t.tiePositionBeat ?? -Infinity);
+    const refs = optional ? [...(attack.refs ?? []), ...(attack.optionalBeforeRefs ?? [])] : attack.refs;
     for (const [staffIndex, eventIndex] of refs) {
       const event = t.compiled.staves[staffIndex].events[eventIndex];
       for (const [noteIndex, note] of event.notes.entries()) {
         if (note.midi !== midi || !note.tieOut || note.tieIn) continue;
         const id = `${staffIndex}:${event.index}:${noteIndex}`;
-        if (t.tieChains.some((chain) => chain.id === id)) {
-          t.activeTieIds.add(id);
-          t.startedTieChains.add(id);
-        }
+        t.observation.start(id);
       }
     }
-    this.updateFreeTiePosition(t, attack.beat);
+    this.updateFreeTiePosition(t, t.tiePositionBeat);
   },
   updateTimedTieProgress(t, elapsed) {
     if (!t.tieTimeline) return;
     t.tieCursor ??= 0;
     while (t.tieCursor < t.tieTimeline.length && t.tieTimeline[t.tieCursor].at <= elapsed + 1e-6) {
       const transition = t.tieTimeline[t.tieCursor++];
-      if (transition.state === 'complete') {
-        this.tieState(t, transition.ref, 'complete');
-        t.releasedTieRefs?.delete(transition.ref);
-        t.reattackedTieRefs?.delete(transition.ref);
-      } else {
-        const state = t.reattackedTieRefs?.has(transition.ref) ? 'reattack'
-          : t.releasedTieRefs?.has(transition.ref) ? this.damperDown ? 'pedal' : 'released' : 'sounding';
-        this.tieState(t, transition.ref, state);
-      }
+      const position = transition.state === 'complete' ? 'past' : 'active';
+      this.tieState(t, transition.ref, t.observation.advance(transition.ref, position));
     }
   },
-  refreshTimedTieProgress(t, elapsed) {
-    for (const segment of t.tieWindows ?? []) {
-      if (!t.releasedTieRefs?.has(segment.ref) || segment.start > elapsed + 1e-6 || segment.end <= elapsed + 1e-6) continue;
-      const state = t.reattackedTieRefs?.has(segment.ref) ? 'reattack' : this.damperDown ? 'pedal' : 'released';
-      this.tieState(t, segment.ref, state);
+  refreshTimedTieProgress(t) {
+    for (const [ref,position] of t.observation.positions) {
+      if (position === 'active') this.tieState(t, ref, t.observation.state(ref));
     }
   },
   tieReattack(t, midi, time) {
     if (!t.tieChains?.length) return null;
-    const expected = t.mode === 'study' ? t.follower?.current : t.tieVisualFollower?.current;
-    const expectedNotes = [...(expected?.notes ?? []), ...(expected?.optional ?? [])];
-    if (expectedNotes.includes(midi)) return null;
-    if (expected?.optionalBefore?.includes(midi)) {
-      const beat = t.tiePositionBeat;
-      const active = Number.isFinite(beat) && t.tieChains.some((chain) =>
-        chain.midi === midi && t.activeTieIds?.has(chain.id) && chain.endBeat > beat + 1e-9);
-      if (!active) return null;
-    }
+    const follower = t.mode === 'study' ? t.follower : t.tieVisualFollower;
+    const expected = follower?.current;
+    if (expected?.notes.includes(midi)) return null;
+    if (follower?.canOmit(midi)) return null;
     if (t.mode === 'study' || t.tieVisualFollower) {
       const beat = t.tiePositionBeat;
       if (!Number.isFinite(beat)) return null;
       for (const chain of t.tieChains) {
-        if (chain.midi !== midi || !t.activeTieIds.has(chain.id) || chain.endBeat <= beat + 1e-9) continue;
+        if (chain.midi !== midi || !t.observation.held.has(chain.id) || chain.endBeat <= beat + 1e-9) continue;
         const segment = chain.segments.find((part) => part.beat <= beat + 1e-9 && part.beat + part.dur > beat + 1e-9);
         if (segment) return segment;
       }
@@ -1439,27 +1821,18 @@ const trainer = {
     }
     if (!t.timing?.followClock || !Number.isFinite(t.entryTime)) return null;
     const elapsed = Math.max(0, (time - t.entryTime) / 1000);
-    const segment = t.tieWindows?.find((part) => part.midi === midi && part.start <= elapsed + 1e-6 && part.end > elapsed + 1e-6);
-    if (!segment) return null;
     const beat = t.timing.pace.toWritten(elapsed * t.bpm / 60);
-    const [staffIndex, eventIndex] = segment.ref.split(':').map(Number);
-    const sourceEvent = t.compiled.staves[staffIndex]?.events[eventIndex];
-    const sourceOnset = segment.index === 0 && sourceEvent && Math.abs(sourceEvent.beat - beat) < 0.3;
-    if (sourceOnset && !t.startedTieChains.has(segment.chain)) {
-      t.startedTieChains.add(segment.chain);
+    const { starts, independent } = tiedOnset(t, midi, beat);
+    if (independent) return null;
+    if (starts.length) {
+      for (const chain of starts) t.observation.start(chain.id);
+      this.updateTimedTieProgress(t, elapsed);
+      this.refreshTimedTieProgress(t);
       return null;
     }
-    const independentAttack = t.compiled.perf.some((attack) => {
-      if (Math.abs(attack.beat - beat) >= 0.3) return false;
-      const refs = [...(attack.refs ?? []), ...(attack.optionalBeforeRefs ?? [])];
-      return refs.some(([staff, event]) => (staff !== staffIndex || event !== eventIndex)
-        && t.compiled.staves[staff]?.events[event]?.notes.some((note) => note.midi === midi && !note.tieIn));
-    });
-    if (independentAttack) {
-      return null;
-    }
-    if (!t.startedTieChains.has(segment.chain)) return null;
-    return segment;
+    const active = t.tieWindows.filter((s) => s.midi === midi && t.observation.held.has(s.chain)
+      && s.start <= elapsed + 1e-6 && s.end > elapsed + 1e-6);
+    return active.length === 1 ? active[0] : null;
   },
   markTieReattack(t, segment) {
     t.reattackedTieRefs ??= new Set();
@@ -1473,29 +1846,19 @@ const trainer = {
     this.setFeedback('Esta nota sigue ligada: mantén la tecla sin volver a atacarla.');
   },
   releaseTiedNote(t, midi) {
-    if (!t?.song) return;
-    if (t.mode === 'study' || t.tieVisualFollower) {
-      if (t.tieChains.some((chain) => chain.midi === midi && t.activeTieIds.has(chain.id))) {
-        this.updateFreeTiePosition(t, t.tiePositionBeat ?? -Infinity);
-      }
-    }
-    if (t.timing?.followClock && Number.isFinite(t.entryTime)) {
-      const elapsed = Math.max(0, (performance.now() - t.entryTime) / 1000);
-      const active = t.tieWindows?.find((segment) => segment.midi === midi && segment.start <= elapsed + 1e-6 && segment.end > elapsed + 1e-6);
-      if (active) {
-        (t.releasedTieRefs ??= new Set()).add(active.ref);
-        this.tieState(t, active.ref, t.reattackedTieRefs?.has(active.ref) ? 'reattack' : this.damperDown ? 'pedal' : 'released');
-      }
-    }
+    if (!t?.song || !t.tieChains?.length || t.done) return;
+    t.observation.release(midi, this.damperDown);
+    this.pedalTieState();
   },
   pedalTieState() {
     const t = this.take;
-    if (!t?.song) return;
+    if (!t?.song || t.done || !t.tieChains.length) return;
+    if (!this.damperDown) t.observation.liftPedal();
     if (t.mode === 'study' || t.tieVisualFollower) this.updateFreeTiePosition(t, t.tiePositionBeat ?? -Infinity);
     if (t.timing?.followClock && Number.isFinite(t.entryTime)) {
       const elapsed = Math.max(0, (performance.now() - t.entryTime) / 1000);
       this.updateTimedTieProgress(t, elapsed);
-      this.refreshTimedTieProgress(t, elapsed);
+      this.refreshTimedTieProgress(t);
     }
   },
   onDamper(down) {
@@ -1504,7 +1867,7 @@ const trainer = {
   },
 
   scoreMarkup(compiled, take, options) {
-    const width = take?.guide ? Math.max(440, Math.min(920, $('#p-score').clientWidth || 920)) : 920;
+    const width = take?.guide ? Math.max(440, Math.min(1080, $('#p-score').clientWidth || 920)) : 920;
     return pieceSVG(compiled, { width, maxBars: width < 700 ? 2 : 4,
       labels: take?.guide ? 'guide' : !!take?.labels, sys: S().notation, ...options });
   },
@@ -1558,29 +1921,44 @@ const trainer = {
   },
 
   async runTake(take, tok = ++this.token) {
+    this.stopAssessment();
     const q = this.q;
+    if (q.recorded) this.present();
+    if (take.scored) q.source=null; // An earlier hand, bar or rehearsal uses its own input.
     clearTimeout(this.silenceTimer);
     this.silenceDeadline = null;
     this.take = take; this.reportNext = null;
+    $('#practice').scrollTop = 0;
     $('#p-report').classList.add('hidden'); $('#p-choices').classList.add('hidden');
     $('#p-context').textContent = take.context ?? q.context;
     this.resumePhase = 'answering';
     this.renderPiece(); this.setControlLabels(); kb.clearMarks(); this.setFeedback('');
     if (take.guide) this.fitSongKeyboard(take.compiled.perf.flatMap((e) => e.notes));
     this.phase = 'playing';
+    if (take.mode === 'tempo') {
+      const expected = take.compiled.perf.reduce((n, e) => n + e.notes.length, 0);
+      if (expected > CAPTURE_LIMIT) return this.finishTake('La sección requiere demasiadas pulsaciones. Elige un fragmento más corto.');
+      if (take.compiled.perf.length ** 2 > ALIGNMENT_LIMIT) {
+        this.setFeedback('En una sección larga, si faltan o sobran notas quizá no sea posible puntuar toda la toma. Puedes acortar la sección.');
+      }
+    }
     const script = pieceQuestionScript(take, { subdivide: !!take.subdivide });
+    let sourceClock;
     if (script.events.length) {
       this.setPrompt(take.visualOnly ? 'Escucha la entrada y prepárate…' : 'Escucha…');
       // With a click or the other hand going on under the take, answering starts at the downbeat, not when the sound ends.
-      try { if (!(await this.play(script.events, tok, script.responseAt, script.entryAt !== undefined ? script.responseAt : null))) return; }
+      try { if (!(await this.play(script.events, tok, script.responseAt, script.entryAt !== undefined ? script.responseAt : null,
+        (_elapsed,_token,playback)=>{sourceClock=playback;}))) return; }
       catch (e) { this.playbackFailed(tok, e, 'answering'); return; }
     }
     if (tok !== this.token || !this.active || this.take !== take) return;
     take.readyAt = q.readyAt = performance.now();
     if (take.song && take.mode === 'tempo') {
-      take.entryTime = take.readyAt + (script.entryAt - script.responseAt) * 1000;
+      take.entryClock=entryReference(sourceClock,script.entryAt);
+      // A software fallback can follow the score yet must not diagnose the player's phase.
+      take.entryTime=take.entryClock?.at ?? take.readyAt+(script.entryAt-script.responseAt)*1000;
       if (!take.timing.manualFinish) {
-        const delay = (script.entryAt - script.responseAt + (take.timing.endBeat + 1.5) * 60 / take.bpm) * 1000;
+        const delay = Math.max(0,take.entryTime-take.readyAt+(take.timing.endBeat+1.5)*60000/take.bpm);
         this.silenceDeadline = performance.now() + delay;
         this.silenceTimer = setTimeout(() => {
           if (tok === this.token && this.take === take && this.phase === 'answering') this.finishTake();
@@ -1602,6 +1980,10 @@ const trainer = {
 
   showFreeEnding(attack) {
     if (!attack?.freeEnding) return;
+    if (!this.take.guide) {
+      this.setFeedback(attack.freeEnding.needed === 1 ? 'Cierre libre · elige una de las notas indicadas' : 'Cierre libre · toca el acorde en cualquier disposición');
+      return;
+    }
     const notes = expectedNames(this.take.compiled, attack, S().notation).join('-');
     this.setFeedback(attack.freeEnding.needed === 1 ? `Cierre libre: elige una nota de ${notes}` : `Cierre libre: toca ${notes} en cualquier disposición`);
   },
@@ -1609,11 +1991,13 @@ const trainer = {
   showSongKeys(wrong) {
     const t = this.take, f = t?.follower, attack = f?.current;
     if (!t?.guide || this.phase !== 'answering') return;
+    this.reader?.update(t);
+    if (t.scored && attack) this.markHelp('guide');
     kb.clearMarks();
     if (attack && !attack.freeEnding) {
       const names = new Map();
       for (const [staff, index] of attack.refs) for (const note of t.compiled.staves[staff].events[index].notes) {
-        if (!note.tieIn) names.set(note.midi, spelled(note, S().notation));
+        if (!note.tieIn && attack.notes.includes(note.midi)) names.set(note.midi, spelled(note, S().notation));
       }
       for (const [midi, name] of names) if (!f.got.has(midi)) kb.mark(midi, 'target', name);
     }
@@ -1623,14 +2007,16 @@ const trainer = {
   feedTake(n, time) {
     const t = this.take, sys = S().notation;
     if (t.done) return;
+    t.startedPlaying = true;
     if (t.mode !== 'study') {
-      t.played.push({ t: time, midi: n }); if (t.played.length > 3000) t.played.shift();
+      if (t.played.length >= CAPTURE_LIMIT) return this.finishTake('Se alcanzó el límite de pulsaciones. Prueba un fragmento más corto.');
+      t.played.push({ t: time, midi: n });
       const reattack = this.tieReattack(t, n, time);
       if (reattack) this.markTieReattack(t, reattack);
       else if (t.tieHint) { this.setFeedback(''); t.tieHint = false; }
       if (t.tieVisualFollower && !reattack) {
         const progress = t.tieVisualFollower.press(n);
-        if (progress.type === 'advance' || progress.type === 'done' || progress.type === 'partial') this.startFreeTie(t, progress.i, n);
+        if (progress.type === 'advance' || progress.type === 'done' || progress.type === 'partial') this.startFreeTie(t, progress.i, n, progress.optional);
       }
       if (!t.song) this.armSilence();
       return;
@@ -1643,13 +2029,14 @@ const trainer = {
     }
     if (t.tieHint) { this.setFeedback(''); t.tieHint = false; }
     const r = t.follower.press(n);
-    if (['partial', 'advance', 'done'].includes(r.type)) this.startFreeTie(t, r.i, n);
+    if (!r.ornament && ['partial', 'advance', 'done'].includes(r.type)) this.startFreeTie(t, r.i, n, r.optional);
     kb.clearMarks();
     if (r.type === 'wrong') {
       if (!t.guide) this.markAttack(t, r.i, 'wrong');
       kb.mark(n, 'wrong');
       // The aid fades in only when needed: the written name appears after a second miss on the same attack.
       if (r.errors >= 2) {
+        if (t.scored) this.markHelp('hint');
         const attack = t.compiled.perf[r.i], names = expectedNames(t.compiled, attack, sys).join('-');
         if (!attack.freeEnding) for (const [s, e] of attack.refs) for (const note of t.compiled.staves[s].events[e].notes) {
           if (!note.tieIn && attack.notes.includes(note.midi)) kb.mark(note.midi, 'target', `${spelled(note, sys)}${note.octave}`);
@@ -1681,14 +2068,68 @@ const trainer = {
     }, delay);
   },
 
-  finishTake() {
+  stopAssessment() {
+    this.assessment?.abort();
+    this.assessment = null;
+    $('#btn-cancel-assessment').classList.add('hidden');
+    for (const id of ['repeat','reveal','literal','pause','form','required']) $('#btn-' + id).disabled = false;
+  },
+
+  unscoredTake(t, reason) {
+    closeCheck(store.data.ledger,this.q?.trace,'interrupted');
+    this.markHelp('interruption');
+    store.save();
+    this.phase = this.resumePhase = 'idle';
+    this.stopAssessment();
+    this.setFeedback('');
+    this.showReport({ advisory:true, ok:false, scores:[], shown:[], tempo:'Sin calificación. Tu progreso no cambia.',
+      action:reason, focusBar:null }, t);
+    $('#p-report h3').textContent = 'Toma sin calificar';
+  },
+
+  async finishTake(technicalIssue) {
     const t = this.take, q = this.q, sys = S().notation;
     if (!t || t.done || !this.active) return;
-    clearTimeout(this.silenceTimer);
+    clearTimeout(this.silenceTimer); clearInterval(this.followTimer);
     this.silenceDeadline = null;
-    t.done = true; this.token++;
-    this.phase = 'idle'; this.resumePhase = 'idle';
+    t.done = true;
+    const token = ++this.token;
     kb.clearMarks(); this.setFeedback('');
+    let measured;
+    if (sound.current === sound.direct && sound.direct.nativeMidi) {
+      this.phase = 'assessing';
+      const status = await sound.direct.refresh();
+      if (!this.active || this.take !== t || token !== this.token) return;
+      if (!status.info?.active) t.inputLost = 'No se pudo confirmar la continuidad de la salida.';
+    }
+    if (t.inputLost) {
+      this.cancelPlayback();
+      sound.stop(false);
+      return this.unscoredTake(t, t.inputLost);
+    }
+    if (t.mode !== 'study') {
+      this.phase = 'assessing';
+      const job = this.assessment = new AbortController();
+      const alive = () => this.active && token === this.token && this.take === t && this.assessment === job && !job.signal.aborted;
+      this.setPrompt('Revisando la toma…');
+      for (const id of ['repeat','reveal','literal','pause','form','required']) $('#btn-' + id).disabled = true;
+      $('#btn-cancel-assessment').classList.remove('hidden');
+      try {
+        this.cancelPlayback();
+        if (t.accomp || t.click) await sound.stop(false);
+        if (!alive()) return;
+        if (technicalIssue) return this.unscoredTake(t, technicalIssue);
+        measured = await assessAsync(assessmentSnapshot(t), { signal:job.signal, token });
+      } catch (e) {
+        if (alive()) this.unscoredTake(t, e.message);
+        return;
+      }
+      if (!alive()) return;
+      this.stopAssessment();
+      if (t.inputLost) return this.unscoredTake(t, t.inputLost);
+    }
+    this.phase = this.resumePhase = 'idle';
+    const limited=observationLimit(t,q.source) || (t.scored && q.closedUnscored ? 'Esto es un ensayo. Inicia una toma nueva para evaluar la interpretación.' : '');
     let ok, rep, score;
     if (t.mode === 'study') {
       const f = t.follower, completed = f.done;
@@ -1702,25 +2143,93 @@ const trainer = {
       score = { mode: this.session.placement ? 'placement' : 'study', firstTry: fb.firstTry, pass: ok, delayed: !!q.delayed,
         missed: t.compiled.perf.length - f.i, attacks: t.compiled.perf.length, worstBar: fb.bars[0] ?? null };
     } else {
-      const c = t.compiled;
-      const pace = t.timing?.pace ?? (c.tempo?.changes.length ? { toPaced: (beat) => pacedBeat(c, beat), toWritten: (beat) => writtenBeat(c, beat) } : undefined);
-      const r = scorePerformance(c.perf, t.played, { bpm: t.bpm, barBeats: c.barBeats, wildcard: t.wildcard,
-        pickup: c.pickup, barStarts: c.barStarts, shortExcerpt: !!t.song, pace, expression: t.timing?.expression,
-        boundedHolds: !!t.timing, guided: t.timing?.guided });
+      const r = measured;
       const fb = pieceFeedback(r, t, sys);
       t.statuses = statusMap(r);
       if (fb.advisory) for (const e of r.events) if (t.statuses[e.i] === 'timing') delete t.statuses[e.i];
       if (fb.focusBar !== null && !r.pass) t.barMarks = { [fb.focusBar]: 'focus' };
       ok = r.pass;
       rep = { ok, ...fb };
+      if (t.song && !limited && !this.session.placement) {
+        const observation = observePassage(store.data,q,t,r);
+        if (observation?.incomplete) {
+          rep.featureDetails.push('Hay demasiadas incidencias para comparar los enlaces de esta toma.');
+        } else if (observation) {
+          const drill = passageExercise(t.compiled,observation);
+          if (drill) {
+            rep.passage = {...drill,recurring:observation.recurring};
+            const {arrival:e} = drill;
+            const label = attackLocation(t.compiled,e.bar,e.inBar);
+            if (observation.recurring) {
+              const reason = {pitch:'cambio de notas',miss:'omisión',pause:'pausa',time:'desajuste de ritmo'}[observation.code];
+              rep.featureDetails.push(`Entrada en ${label} · ${reason} en ${observation.count} de ${observation.opportunities} intentos comparables, en ${observation.sessions} sesiones.`);
+            }
+          }
+        }
+      }
       score = { mode: this.session.placement ? 'placement' : 'tempo', pitch: r.pitchScore, rhythm: r.rhythmScore, continuity: r.continuity,
+        measurement:1, requestedBpm:t.bpm, playedBpm:r.bpmPlayed, tempoRatio:r.tempoRatio,
         tempo: r.tempoRatio, bpm: t.bpm, pass: r.pass, delayed: !!q.delayed, stops: r.stops, extras: r.extras.length, missed: r.missed,
         attacks: t.compiled.perf.length, worstBar: r.worstBar };
+      if (this.ex.id === 'rhythm' && t.wildcard && !rep.advisory && !this.session.placement) {
+        const skill = rhythmEvidence(t.compiled, r, t.purpose === 'bar' ? undefined : q.item);
+        score.features = skill.summary;
+        rep.featureDetails = skill.details;
+        if (skill.first) {
+          rep.skillIssue = true;
+          rep.kind = 'bar';
+          rep.focusBar = skill.first.bar;
+          rep.action = skill.action;
+          t.barMarks = { [rep.focusBar]: 'focus' };
+        }
+      }
     }
-    if (t.accomp || t.click) { this.cancelPlayback(); sound.stop(); }
     this.renderPiece();
-    if (t.scored && this.session.placement) return this.placementStep(ok, rep);
-    if (t.scored && !rep.advisory) this.record(ok, q.item, null, null, score);
+    if (limited) {
+      // The report remains useful. No item error, record, level, placement or unassisted check.
+      if (!q.recorded && !q.closedUnscored) {
+        closeCheck(store.data.ledger,q.trace,'interrupted');
+        q.closedUnscored=true;
+        if (!this.session.placement) {
+          this.session.skipped++;
+          if (this.session.mode==='review') this.session.answers.push({item:q.item,skipped:true});
+        }
+        this.rememberTask();
+        store.save();
+      }
+      rep.advisory=true;
+      rep.unscored=true;
+      rep.action=limited;
+      rep.tempo='Ensayo sin calificar · '+rep.tempo;
+      if (t.interrupted) rep.scores=rep.scores.filter(s=>s.label!=='Continuidad');
+      if (!t.startedPlaying && !t.played.length) {
+        rep.scores=[];rep.shown=[];rep.problems=[];rep.more=0;rep.focusBar=null;
+        rep.featureDetails=[];rep.kind=null;
+        rep.tempo='Ensayo sin calificar.';
+      }
+      this.showReport(rep,t);
+      return;
+    }
+    if (t.scored && this.session.placement) {
+      closeCheck(store.data.ledger,q.trace,'placement');
+      return this.placementStep(ok, rep);
+    }
+    if (t.scored && q.recorded) {
+      rep.rehearsal=true;
+      rep.tempo='Ensayo sin nuevo registro · '+rep.tempo;
+    } else if (t.scored && q.material?.song?.unverified) {
+      rep.unscored=true;
+      rep.tempo += ' · Práctica sin registrar. Revisa el índice de arreglos.';
+    } else if (t.scored && !rep.advisory && !q.closedUnscored) {
+      score.evidence = 1;
+      if (q.song && t.mode === 'tempo') Object.assign(score, { click: !!t.click, accomp: !!t.accomp });
+      this.record(ok, q.item, null, null, score);
+    }
+    if (t.purpose === 'bridge') {
+      rep.action = ok ? 'Vuelve al pasaje original y comprueba el enlace dentro de la frase.'
+        : 'Repite el enlace con su apoyo anterior. Después prueba la llegada en el pasaje original.';
+      rep.tempo = 'Ensayo sin registrar · ' + rep.tempo;
+    }
     this.showReport(rep, t);
   },
 
@@ -1728,44 +2237,102 @@ const trainer = {
   showReport(rep, t) {
     const q = this.q, el = $('#p-report'), esc = escapeHtml;
     const v = (x) => (x === null || x === undefined ? '–' : `${Math.round(x * 100)} %`);
-    const buttons = this.reportButtons(rep, t);
-    const title = rep.advisory ? 'Revisión de la toma' : !t.scored ? (t.purpose === 'bar' ? `Compás ${barLabel(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
-      : rep.ok ? '✓ Superada' : 'Todavía no';
-    el.innerHTML = `<h3>${esc(title)}${t.scored && q.assisted ? ' <span class="muted small">· con ayuda</span>' : ''}</h3>
-      <div class="report-kpis">${rep.scores.map((s) => `<div class="kpi"><b>${v(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div>
+    const buttons = this.reportButtons(rep,t).sort((a,b) => Number(!!b.primary) - Number(!!a.primary));
+    const primary = buttons[0];
+    const advice = primary?.advice ?? rep.action;
+    const passedTitle = primary?.repair ? `✓ Superada · revisa ${primary.repair}` : '✓ Superada';
+    const title = rep.unscored ? 'Ensayo sin calificar' : rep.rehearsal ? 'Ensayo · se conserva la primera toma'
+      : rep.advisory ? 'Revisión de la toma' : !t.scored ? (t.purpose === 'bridge' ? 'Ensayo del enlace' : t.purpose === 'bar' ? `Compás ${barLabel(t.compiled, 0)}` : APPLY_STEPS[q.step]?.label ?? 'Práctica')
+      : rep.ok ? (rep.skillIssue ? '✓ Frase seguida · revisa el detalle' : passedTitle) : 'Todavía no';
+    const details = rep.scores.length || rep.shown.length;
+    el.innerHTML = `<h3 tabindex="-1">${esc(title)}${t.scored && q.apply ? ' · interpretación preparada' : ''}${t.scored && !rep.rehearsal && !rep.unscored && q.assisted ? ' <span class="muted small">· con ayuda</span>' : ''}</h3>
+      ${advice ? `<p class="next-action" id="next-action">${esc(advice)}</p>` : ''}
+      <div class="report-actions">${buttons.map((b, i) => `<button type="button" data-i="${i}"${b.primary ? ' class="primary"' : ''}>${esc(b.label)}${b.primary ? ' <kbd>Enter</kbd>' : ''}</button>`).join('')}</div>
       <p class="small muted">${esc(rep.tempo)}</p>
-      ${rep.shown.length ? `<ul class="problems">${rep.shown.map((p) => `<li>${esc(p.text)}</li>`).join('')}${rep.more ? `<li class="muted">y ${rep.more} más</li>` : ''}</ul>` : ''}
-      ${rep.action ? `<p class="next-action"><b>Siguiente paso:</b> ${esc(rep.action)}</p>` : ''}
-      <div class="report-actions">${buttons.map((b, i) => `<button type="button" data-i="${i}"${b.primary ? ' class="primary"' : ''}>${esc(b.label)}${b.primary ? ' <kbd>Enter</kbd>' : ''}</button>`).join('')}</div>`;
+      ${(rep.featureDetails ?? []).map((s) => `<p class="small">${esc(s)}</p>`).join('')}
+      ${details ? `<details class="report-detail"${innerWidth >= 800 && innerHeight >= 640 ? ' open' : ''}>
+        <summary>Medidas y observaciones</summary>
+        <div class="report-kpis">${rep.scores.map((s) => `<div class="kpi"><b>${v(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div>
+        ${rep.shown.length ? `<ul class="problems">${rep.shown.map((p) => `<li>${esc(p.text)}</li>`).join('')}${rep.more ? `<li class="muted">y ${rep.more} más</li>` : ''}</ul>` : ''}
+      </details>` : ''}`;
     el.classList.remove('hidden');
     el.querySelectorAll('button').forEach((b) => { b.onclick = () => { if (this.phase === 'idle') buttons[+b.dataset.i].fn(); }; });
+    interpretationControls(el,q,t,store.data,()=>store.save(),()=>{
+      if (this.phase==='idle' && this.q===q) this.shortWorkshop('moveRhythm',true,true);
+    });
     this.reportNext = buttons.find((b) => b.primary)?.fn ?? null;
-    this.setPrompt('Enter o pedal central: siguiente paso');
+    this.setPrompt('');
     this.setControlLabels();
+    // Placement and Application may replace the heading or actions synchronously.
+    queueMicrotask(() => this.focusReport(el));
+  },
+
+  focusReport(el = $('#p-report')) {
+    if (!this.active || this.phase !== 'idle' || !el.getClientRects().length) return;
+    const heading = el.querySelector('h3'), primary = el.querySelector('button.primary');
+    if (!heading || !primary) return;
+    primary.id ||= 'report-primary';
+    primary.setAttribute('aria-keyshortcuts','Enter');
+    heading.setAttribute('aria-describedby', (el.querySelector('#next-action') ? 'next-action ' : '') + primary.id);
+    // Focusing a button would let Space accidentally advance instead of replaying the model.
+    heading.focus({preventScroll:true});
+    const screen = $('#practice'), frame = screen.getBoundingClientRect(), start = heading.getBoundingClientRect();
+    const bottom = primary.getBoundingClientRect().bottom + 12;
+    if (bottom > frame.bottom || start.top < frame.top + 10) {
+      screen.scrollTop += Math.min(start.top - frame.top - 10, bottom - frame.bottom);
+    }
+    if (primary.getBoundingClientRect().bottom > frame.bottom) {
+      primary.focus({preventScroll:true});
+      primary.scrollIntoView({block:'nearest'});
+    }
   },
 
   reportButtons(rep, t) {
     const q = this.q, bar = rep.focusBar;
-    const next = { label: 'Siguiente pieza', fn: () => this.pieceNext() };
+    if (rep.unscored && this.session.placement) return [
+      {label:'Otra pieza de este nivel',primary:true,fn:()=>this.next()},
+      {label:'Salir de la prueba',fn:()=>{this.finish(); show('home');}},
+    ];
+    const ending=this.plan && this.session.n + this.session.skipped>=this.limit;
+    const next = { label: ending?'Terminar el bloque':'Siguiente pieza', fn: () => this.pieceNext() };
     const again = { label: 'Repetir', fn: () => this.runTake(this.retake(t)) };
     const listen = { label: '♫ Escuchar', fn: () => this.listenModel() };
-    // Offered whenever a bar is located, so the suggested next action always has its control; it leads only on a failed take.
-    const practise = bar !== null && bar !== undefined && t.compiled.bars > 1
+    const freeBar = q.song && t.mode === 'tempo' && bar != null && freeSongBar(rep,bar);
+    const practise = bar !== null && bar !== undefined && (t.compiled.bars > 1 || freeBar)
       && barExtract(t.compiled, bar, bar, { restartTies: !!t.song }).perf.length
-      ? { label: barNo(t.compiled, bar) === 0 ? 'Practicar anacrusa' : `Practicar compás ${barLabel(t.compiled, bar)}`, fn: () => this.practiceBar(bar) } : null;
+      ? { label: barNo(t.compiled, bar) === 0 ? 'Practicar anacrusa' : `Practicar compás ${barLabel(t.compiled, bar)}`, fn: () => this.practiceBar(bar,freeBar),
+          ...(freeBar && !rep.advisory && !rep.unscored && {advice:`Repasa las notas del compás ${barLabel(t.compiled,bar)} a tu ritmo. Después vuelve al pasaje entero.`}) } : null;
+    const ready = rep.ok && !rep.skillIssue;
     let list;
-    if (t.purpose === 'bar') {
-      list = [{ label: 'Otra vez', fn: () => this.runTake(this.retake(t)), primary: !rep.ok },
-        { label: q.song ? 'Volver a la canción' : 'Volver a la pieza', fn: () => this.runTake(this.makeTake(q.mainSpec)), primary: rep.ok }, listen,
+    if (t.purpose === 'bridge') {
+      list = [
+        {label:'Repetir enlace',fn:again.fn,primary:!ready},
+        {label:'Volver al pasaje original',fn:() => this.returnToSong(),primary:ready},listen,
+      ];
+    } else if (t.purpose === 'bar' || t.purpose === 'slow') {
+      list = [{ label: 'Otra vez', fn: () => this.runTake(this.retake(t)), primary: !ready },
+        { label: q.song ? 'Volver a la canción' : 'Volver a la pieza', fn: () => q.song ? this.returnToSong() : this.runTake(this.makeTake(q.mainSpec)), primary: ready }, listen,
         ...(q.song ? [] : [next])];
     } else if (q.song) list = this.songButtons(rep, t, { practise, again, listen });
     else if (t.purpose === 'right' || t.purpose === 'left') {
       list = [{ label: 'Repetir esta mano', fn: () => this.runTake(this.retake(t)) },
-        { label: t.purpose === 'right' ? 'Mano izquierda' : 'Las dos manos', fn: () => this.applyStep(q.step + 1), primary: true }];
+        { label: t.purpose === 'right' ? 'Mano izquierda' : 'Las dos manos', fn: () => this.applyStep(q.step + 1), primary: true },
+        ...(t.purpose==='right' ? [{label:'Pasar al conjunto',fn:()=>this.applyStep(4)}] : [])];
     } else {
-      list = [...(practise ? [{ ...practise, primary: !rep.ok }] : []), listen, again,
+      list = [...(practise ? [{ ...practise, primary: !ready }] : []), listen, again,
         ...(t.purpose === 'both' && !rep.ok ? [{ label: 'Manos separadas', fn: () => this.applyStep(2) }] : []),
-        { ...next, label: q.apply ? 'Siguiente pieza' : 'Siguiente', primary: !practise || rep.ok }];
+        { ...next, label: ending ? next.label : q.apply ? 'Siguiente pieza' : 'Siguiente', primary: !practise || ready }];
+    }
+    if (q.song && this.plan && t.purpose==='bridge' && this.plan.blocks[this.plan.index].link) {
+      // Returning to context is part of the task. The option to leave the block stays accessible.
+      list.push(this.planSongButton());
+    }
+    if (!q.song && rep.kind === 'slower' && lowerTempo(t.bpm)) {
+      const bpm = lowerTempo(t.bpm);
+      for (const b of list) b.primary = false;
+      list.unshift({ label: `Ensayar a ${tempoText(t.compiled,bpm)}`, primary: true,
+        fn: () => this.runTake(this.makeTake({ ...t.spec, bpm, scored: false, purpose:'slow',
+          context: `Ensayo · ${tempoText(t.compiled,bpm)} · no puntúa` })) });
     }
     return list;
   },
@@ -1775,13 +2342,18 @@ const trainer = {
     this.next();
   },
 
-  /**
-   * After a song take: the next step stays inside the song. Not yet: the located bar, the same again, or slower.
-   * Passed: the next section, then the next tempo step, then the next way of playing it.
-   */
+  planSongButton() {
+    const ending=!remainingPlan(this.plan,this.planElapsed()).length;
+    return {label:ending?'Terminar el plan':'Continuar el plan',fn:()=>this.advancePlan()};
+  },
+
   songButtons(rep, t, { practise, again, listen }) {
-    const m = this.q.material, s = S();
-    const change = (patch) => { Object.assign(s, patch); store.save(true); this.session.settings = { ...this.session.settings, ...patch }; this.next(); };
+    const m = this.q.material;
+    const change = (patch) => {
+      if (this.session.resumeLevel === undefined) { Object.assign(S(),patch); store.save(true); }
+      Object.assign(this.session.settings,patch);
+      this.next();
+    };
     const tempoIdx = SONG_TEMPOS.indexOf(m.tempo);
     const slower = m.mode === 'tempo' && tempoIdx > 0 ? { label: `Más despacio (${SONG_TEMPOS[tempoIdx - 1]} %)`, fn: () => change({ songTempo: SONG_TEMPOS[tempoIdx - 1] }) } : null;
     const faster = m.mode === 'tempo' && m.tempo < 100 ? { label: `Subir tempo (${SONG_TEMPOS[tempoIdx + 1]} %)`, fn: () => change({ songTempo: SONG_TEMPOS[tempoIdx + 1] }) } : null;
@@ -1791,24 +2363,54 @@ const trainer = {
     const withRhythm = m.mode === 'study' && rep.ok ? { label: 'Probar con ritmo', fn: () => change({ songMode: 'tempo' }) } : null;
     const home = { label: 'Elegir otra canción', fn: () => { this.finish(); show('home'); $('#card-songs')?.scrollIntoView({ block: 'center' }); } };
     const repeat = { ...again, label: 'Repetir', fn: () => this.next() };
-    if (rep.advisory || !rep.ok) return [...(practise ? [{ ...practise, primary: true }] : []), { ...repeat, primary: !practise },
-      ...(rep.advisory && toSection ? [toSection] : []), ...(slower ? [slower] : []), listen, home];
-    const lead = toSection ?? faster ?? withRhythm;
-    return [...(lead ? [{ ...lead, primary: true }] : []), ...[toSection, faster, withRhythm].filter((b) => b && b !== lead),
-      { ...repeat, primary: !lead }, listen, home];
+    const drill = rep.passage;
+    const link = drill ? {
+      label:`Ensayar enlace · compás ${barLabel(t.compiled,drill.arrival.bar)}`,
+      advice:`${drill.drill} Después vuelve al pasaje entero.`,
+      fn: () => this.practiceLink(drill),
+    } : null;
+    return songActions(rep, {
+      repeat:this.plan ? again : repeat,listen,home,slower,faster,section:toSection,timed:withRhythm,
+      bar:practise,link,plan:this.plan ? this.planSongButton() : null,
+    });
   },
 
-  practiceBar(bar) {
+  returnToSong() {
+    // The local loop is never a second grade. Returning starts a distinct whole-context observation.
+    if (!this.q.recorded && !this.session.linkOpened) return this.runTake(this.makeTake(this.q.mainSpec));
+    // After an assigned link, make a distinct immediate observation of the original passage.
+    // The full take starts now, not at the moment the drill was offered.
+    this.session.limit = Math.max(this.limit,this.session.n + this.session.skipped + 1);
+    return this.next();
+  },
+
+  practiceLink({from,to,arrival,rhythm,drill}) {
+    const main = this.q.mainSpec;
+    const compiled = barExtract(main.compiled,from,to,{restartTies:true});
+    const bpm = compiled.tempo.bpm * Math.max(50,this.q.material.tempo-10)/100;
+    const label = attackLocation(main.compiled,arrival.bar,arrival.inBar);
+    const prompt = rhythm ? 'Una tecla por ataque · sigue el clic y pulsa Enter al terminar' : drill;
+    return this.runTake(this.makeTake({...main, compiled, model:compiled, mode:rhythm ? 'tempo':'study',
+      click:rhythm, bpm, wildcard:rhythm, scored:false, guide:false, purpose:'bridge', accomp:null, subdivide:rhythm,
+      hideScore:false, visualOnly:true, context:`Ensayo del enlace · ${label} · ${rhythm ? tempoText(compiled,bpm) : 'a tu ritmo'} · sin registrar`,
+      prompt}));
+  },
+
+  practiceBar(bar,free = false) {
     const main = this.take?.spec ?? this.q.mainSpec, src = this.q.mainSpec.compiled;
     const cut = (piece) => barExtract(piece, bar, bar, { restartTies: !!main.song });
     const compiled = cut(src);
     if (!compiled.perf.length) return;
     const localBpm = src.tempo ? main.bpm * compiled.tempo.bpm / src.tempo.bpm : main.bpm;
-    const bpm = main.mode === 'study' ? Math.round(localBpm) : Math.max(main.song ? 12 : 40, Math.round(localBpm * 0.8));
-    this.runTake(this.makeTake({ ...main, compiled, bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
-      ...(main.song ? { accomp: main.accomp ? cut(main.accomp) : null, model: cut(this.q.material.model) } : {}),
-      context: `Compás ${barLabel(src, bar)} · ${main.mode === 'study' ? 'tempo libre' : `${bpm} pulsos/min, más despacio`} · no puntúa`,
-      prompt: main.mode === 'study' ? 'Mira el compás entero antes de tocar' : 'Cuenta la subdivisión en voz alta y toca el compás' }));
+    const lower = main.song ? SONG_TEMPOS[SONG_TEMPOS.indexOf(this.q.material.tempo)-1] : null;
+    const mode = free ? 'study' : main.mode;
+    const bpm = mode === 'study' ? localBpm : main.song ? (lower ? compiled.tempo.bpm * lower/100 : localBpm)
+      : lowerTempo(localBpm) ?? localBpm;
+    this.runTake(this.makeTake({ ...main, compiled, mode, bpm, scored: false, purpose: 'bar', subdivide: true, hideScore: false,
+      ...(main.song ? { accomp: !free && main.accomp ? cut(main.accomp) : null, model: cut(this.q.material.model) } : {}),
+      ...(free ? {click:false,guide:false} : {}),
+      context: `Compás ${barLabel(src, bar)} · ${mode === 'study' ? 'tempo libre' : `${tempoText(compiled,bpm)}${bpm < localBpm ? ', más despacio' : ''}`} · no puntúa`,
+      prompt: mode === 'study' ? 'Mira el compás entero antes de tocar' : 'Cuenta la subdivisión en voz alta y toca el compás' }));
   },
 
   stopDemonstration({ render = true } = {}) {
@@ -1840,7 +2442,7 @@ const trainer = {
       const t = elapsed();
       while (demo.tieCursor < tieProgress.length && tieProgress[demo.tieCursor].at <= t + 1e-6) {
         const transition = tieProgress[demo.tieCursor++];
-        this.setTieClass(transition.ref, transition.state);
+        this.setTieClass(transition.ref, transition.state, transition.state === 'complete' ? 'past' : 'active', 'model');
       }
       const previousBar = bar;
       const previousVisit = visit;
@@ -1881,26 +2483,30 @@ const trainer = {
   },
 
   /** Hear the written model (count-in + piece). Before the first scored result it marks the piece as assisted. */
-  async listenModel() {
+  async listenModel(literal = false, { requiredOnly = false, followForm = false } = {}) {
     const q = this.q; if (!this.active || !q?.mainSpec || !['answering', 'idle'].includes(this.phase)) return;
     const src = this.take ?? this.makeTake(q.mainSpec), fromIdle = this.phase === 'idle';
-    if (src.scored && !q.recorded && !this.session.placement) q.assisted = true;
+    if (src.scored) this.markHelp('model');
+    this.present();
     const tok = ++this.token;
     clearTimeout(this.silenceTimer);
     this.phase = 'playing';
     if (src.hideScore) { $('#p-score').classList.remove('hidden'); $('#p-score').innerHTML = pieceSVG(src.compiled, { width: 920, maxBars: 4, sys: S().notation }); }
-    this.setPrompt(src.compiled.tempoDirections?.length ? 'Escucha un ejemplo de fraseo…' : 'Escucha el modelo…');
-    const songModel = q.song && (src.model ?? q.material.model);
+    const songModel = q.song && (requiredOnly ? src.compiled : src.model ?? q.material.model);
+    const route = q.song && (q.material.playback.unfold || followForm ? 'con repeticiones' : 'una pasada por compás');
+    this.setPrompt(requiredOnly ? `Solo lo que se pide · ${songPracticeLabel(q.material.song,q.material.hand)} · ${route}`
+      : followForm ? 'Modelo con repeticiones y saltos…'
+      : literal ? 'Escucha el tempo escrito…' : hasListeningVariation(songModel) ? 'Escucha un ejemplo de fraseo…' : 'Escucha el modelo…');
     try {
       const script = pieceQuestionScript({ ...src, mode: 'tempo', ...(songModel ? { compiled: songModel, accomp: null } : {}) },
-        { model: true, subdivide: !!src.subdivide });
+        { model: true, literal, requiredOnly, followForm, subdivide: !!src.subdivide });
       if (!script.events.length) throw new Error('Esta partitura no contiene notas reproducibles');
       const show = script.demonstration ? (elapsed, playbackToken) => this.demonstrate(songModel, script.demonstration, elapsed, src, playbackToken) : undefined;
       if (!(await this.play(script.events, tok, script.endAt, null, show))) return;
     }
     catch (e) { this.playbackFailed(tok, e, fromIdle ? 'idle' : 'answering'); return; }
     finally { if (tok === this.token) this.stopDemonstration(); }
-    if (fromIdle) { this.phase = 'idle'; this.setPrompt('Enter o pedal central: siguiente paso'); return; }
+    if (fromIdle) { this.phase = 'idle'; this.setPrompt(''); this.focusReport(); return; }
     this.runTake(this.retake(src));
   },
 
@@ -1930,6 +2536,7 @@ const trainer = {
 
   /** Application path: hear → recognise → right hand → left hand → both hands at tempo (only the last step is scored). */
   async applyStep(step, tok = ++this.token) {
+    $('#practice').scrollTop = 0;
     const q = this.q, m = q.material, sys = S().notation;
     q.step = step;
     clearTimeout(this.silenceTimer); this.take = null; this.reportNext = null;
@@ -1959,9 +2566,10 @@ const trainer = {
       $('#p-score').classList.add('hidden');
       const ch = $('#p-choices');
       ch.innerHTML = `<p id="choice-q">¿Cuál de estos compases es el motivo que has oído?</p><div class="choice-row" role="group" aria-labelledby="choice-q">${q.order.map((k, i) =>
-        `<button type="button" class="choice" data-k="${k}" aria-label="Opción ${i + 1}"><span class="choice-n">${i + 1}</span><span class="notation">${pieceSVG(m.options[k].compiled, { width: 360, maxBars: 1, sys })}</span></button>`).join('')}</div>`;
+        `<button type="button" class="choice" data-position="${i}" aria-label="Opción ${i + 1}"><span class="choice-n">${i + 1}</span><span class="notation">${pieceSVG(m.options[k].compiled, { width: 360, maxBars: 1, sys })}</span></button>`).join('')}</div>`;
       ch.classList.remove('hidden');
-      ch.querySelectorAll('.choice').forEach((b) => { b.onclick = () => this.applyChoice(+b.dataset.k, b); });
+      ch.querySelectorAll('.choice').forEach((b,i) => { b.onclick = () => this.applyChoice(m.options[q.order[i]],b); });
+      ch.querySelector('.choice')?.focus();
       this.phase = 'choosing'; this.resumePhase = 'choosing';
       this.setPrompt('Elige con el ratón, o con Tab y Enter · ↻ para oírlo otra vez');
       return;
@@ -1969,12 +2577,12 @@ const trainer = {
     const hand = step === 2 ? m.right : step === 3 ? m.left : null;
     if (hand) return this.runTake(this.makeTake({ compiled: hand, mode: 'study', bpm: Math.round(m.p.bpm * 0.75), wildcard: false, visualOnly: true,
       scored: false, purpose: step === 2 ? 'right' : 'left', context, prompt: `${step === 2 ? 'Mano derecha' : 'Mano izquierda'} a tu ritmo: el cursor espera cada nota` }), tok);
-    return this.runTake(this.makeTake({ ...q.mainSpec, context }), tok);
+    return this.runTake(this.makeTake({ ...q.mainSpec, context, prompt:interpretationPrompt(q.goal) }), tok);
   },
 
-  applyChoice(k, button) {
+  applyChoice(option, button) {
     if (this.phase !== 'choosing') return;
-    if (k === 0) { this.setFeedback('✓ Ese es el motivo. Ahora, a tocarlo por manos.', 'ok'); return this.applyStep(2); }
+    if (option === this.q.material.target) return this.applyStep(2);
     button.disabled = true;
     this.setFeedback('No es ese. Fíjate en el ritmo escrito y escúchalo otra vez.', 'bad');
     this.replayPattern();
@@ -1997,12 +2605,14 @@ const trainer = {
       return;
     }
     const first = Math.max(0, ex.levels.findIndex((l) => l.piece));
-    const { level: reco, passed } = placementRecommendation(this.es, ex.levels.length, first, pl.results);
-    if (passed.length) this.es.placement = { level: reco, at: Date.now(), passed };
+    const path=comparablePath(this.es,ex.id,this.settings);
+    const { level: reco, passed } = placementRecommendation(path, ex.levels.length, first, pl.results);
+    this.es.placement = { level:reco, at:Date.now(), basis:placementBasis(ex.id,this.settings), passed,
+      results: pl.results.map((r) => ({ level:r.level, pass:!!r.ok, value:r.scores[0]?.value ?? null })) };
     store.save(true);
     this.phase = 'overlay';
     overlay(`<h2>Prueba de nivel terminada</h2>
-      <p>${passed.length ? `Lectura limpia en ${passed.map((l) => `nivel ${l + 1}`).join(', ')}.` : reco < first ? 'La primera pieza todavía no sale limpia: conviene seguir la progresión desde donde la dejaste.' : 'La primera pieza todavía no sale limpia: practícala a tempo libre antes de subir.'}</p>
+      <p>${passed.length ? `Lectura limpia en ${passed.map((l) => `nivel ${l + 1}`).join(', ')}.` : reco < first ? 'La primera pieza todavía no sale limpia: conviene seguir la progresión desde donde la dejaste.' : ex.id==='rhythm' ? 'Prueba a bajar el tempo y cuenta las subdivisiones antes de volver a intentarlo.' : 'Ensaya la primera pieza a tempo libre antes de subir.'}</p>
       <p>Recomendación: <b>nivel ${reco + 1} · ${escapeHtml(ex.levelLabel(reco, sys))}</b>.</p>
       <p class="small muted">Ningún nivel queda marcado como dominado por esta prueba; puedes cambiar de nivel en cualquier momento desde la ficha del ejercicio.</p>
       <p><button class="primary" id="ov-go">Empezar en el nivel ${reco + 1} <kbd>Enter</kbd></button> <button id="ov-end">Volver al inicio</button></p>`);
@@ -2018,14 +2628,24 @@ const trainer = {
   async introducePiece(levelUp) {
     const ex = this.ex, sys = S().notation, level = this.level, tok = ++this.token;
     const intro = ex.pieceIntro(this.items[0], level, this.settings);
+    const song = ex.id === 'songs';
+    const keys = await materialKeys(ex.id,{piece:true,compiled:intro.compiled,wildcard:ex.id === 'rhythm',
+      ...(song && {song:true,material:songMaterial(currentSong(this.settings),this.settings)})},this.scope);
+    if (tok !== this.token || !this.active) return;
+    const present = () => {
+      expose(store.data.ledger,{...keys,session:this.session.id},this.items[0],this.scope,Date.now(),{lesson:true});
+      store.save();
+    };
+    present();
     this.phase = 'overlay';
-    overlay(`<h2>${levelUp ? '¡Nivel superado!' : 'Antes de empezar'}</h2>
+    overlay(`<h2>${levelUp ? 'Preparado para el siguiente nivel en estas condiciones' : 'Antes de empezar'}</h2>
       <p><b>Nivel ${level + 1} · ${escapeHtml(ex.levelLabel(level, sys))}</b></p>
       <p>${intro.text}</p>
       <div class="notation piece-example">${pieceSVG(intro.compiled, { width: 920, maxBars: 4, labels: ex.id === 'reading', sys })}</div>
       <p><button class="primary" id="ov-go">Empezar <kbd>Enter</kbd></button> <button id="ov-replay">♫ Escuchar el ejemplo</button></p>`);
     const bpm = intro.bpm ?? (ex.id === 'rhythm' ? this.settings.rhythmBpm : ex.id === 'reading' ? this.settings.readingBpm : 66);
     $('#ov-replay').onclick = async () => {
+      present();
       const s = pieceQuestionScript({ compiled: intro.compiled, bpm, mode: 'tempo', visualOnly: true, wildcard: ex.id === 'rhythm' }, { model: true });
       try { await this.play(s.events, tok, s.endAt); } catch (e) { notice('#sound-notice', e.message); }
     };
@@ -2039,11 +2659,17 @@ const trainer = {
   },
 
   summary() {
+    activity(this.session.timer,false,performance.now());
     this.cancelPlayback(); this.logSession(); store.save(true); sound.stop();
     this.phase = 'idle';
     const s = this.session; const sys = S().notation; const ex = this.ex;
     const per = {};
-    for (const a of s.answers) { const p = (per[a.item] ??= { n: 0, ok: 0 }); p.n++; if (a.ok) p.ok++; }
+    for (const a of s.answers) if (!a.skipped) {
+      for (const [code, result] of itemResults(a)) {
+        const p = (per[code] ??= { n: 0, ok: 0 });
+        p.n++; p.ok += result;
+      }
+    }
     const worst = Object.entries(per).filter(([, p]) => p.ok < p.n).sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n).slice(0, 3);
     const mt = median(s.rts);
     const canAdvance = this.plan && s.mode === 'practice' && this.es.level < ex.levels.length - 1
@@ -2052,26 +2678,23 @@ const trainer = {
     const avg = (k) => { const xs = scored.map((a) => a.score[k]).filter(Number.isFinite); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; };
     const pieceKpis = scored.length ? ['pitch', 'rhythm', 'continuity', 'firstTry'].map((k) => [k, avg(k)]).filter(([, x]) => x !== null)
       .map(([k, x]) => `<div class="kpi"><b>${pct(x)}</b><span>${{ pitch: 'alturas', rhythm: 'ritmo', continuity: 'continuidad', firstTry: 'a la primera' }[k]}</span></div>`).join('') : '';
-    const plan = this.plan, nextBlock = plan?.blocks[plan.index + 1];
+    const plan = this.plan, nextBlock = plan && remainingPlan(plan,this.planElapsed())[0];
     const heading = plan ? nextBlock ? 'Bloque completado' : 'Práctica completada' : 'Sesión completada';
     overlay(`<h2>${heading}</h2>
-      <div class="kpis"><div class="kpi"><b>${s.n}</b><span>${scored.length ? 'piezas' : 'preguntas'}</span></div><div class="kpi"><b>${pct(s.ok / s.n)}</b><span>${scored.length ? 'superadas' : 'acierto'}</span></div>${scored.length ? pieceKpis : ex.id === 'rhythm' ? '' : `<div class="kpi"><b>${Number.isFinite(mt) ? (mt / 1000).toFixed(1) + ' s' : '–'}</b><span>mediana de respuesta</span></div>`}</div>
+      <div class="kpis"><div class="kpi"><b>${s.n}</b><span>${scored.length ? 'piezas' : 'preguntas'}</span></div><div class="kpi"><b>${s.n ? pct(s.ok / s.n) : '—'}</b><span>${scored.length ? 'superadas' : 'acierto'}</span></div>${scored.length ? pieceKpis : ex.id === 'rhythm' ? '' : `<div class="kpi"><b>${Number.isFinite(mt) ? (mt / 1000).toFixed(1) + ' s' : '–'}</b><span>mediana de respuesta</span></div>`}</div>
       ${this.level > s.levelStart ? `<p>Has subido ${this.level - s.levelStart} nivel(es). 🎉</p>` : ''}
-      ${worst.length ? `<p class="muted">A repasar: ${worst.map(([it]) => `<b>${ex.itemLabel(+it, sys)}</b>`).join(', ')}</p>` : '<p class="muted">¡Sin fallos!</p>'}
-      <p class="small muted">${s.independentN} respuestas sin ayuda${s.independentN ? ` · ${pct(s.independentOk / s.independentN)}` : ''}. ${practiceAdvice(this.es, this.scope)}</p>
+      ${worst.length ? `<p class="muted">${ex.id === 'progressions' ? 'Repasa el bajo de' : 'A repasar'} ${worst.map(([it]) => `<b>${ex.itemLabel(+it, sys)}</b>`).join(', ')}</p>` : s.ok < s.n || !s.n ? '' : '<p class="muted">Todas las respuestas registradas fueron correctas.</p>'}
+      <p class="small muted">${s.skipped ? `${s.skipped} sin calificación · ` : ''}${s.independentN} respuestas sin ayuda${s.independentN ? ` · ${pct(s.independentOk / s.independentN)}` : ''}. ${practiceAdvice(this.es, this.scope)}</p>
       ${canAdvance ? '<p class="small">Ya cumples el criterio de preparación. Practica este ejercicio por separado para subir de nivel.</p>' : ''}
-      ${plan && !nextBlock ? `<p>${plan.n} preguntas en ${plan.blocks.length} bloques. El porcentaje inmediato no demuestra retención.</p>` : ''}
-      <p><button class="primary" id="ov-more">${nextBlock ? `Siguiente: ${EXERCISES[nextBlock.id].title}` : plan ? 'Volver al inicio' : `Otras ${this.limit}`} <kbd>Enter</kbd></button> <button id="ov-end">Terminar</button></p>`);
+      ${plan && !nextBlock ? `<p>${plan.n} respuestas de ejercicio en ${plan.index+1} bloques, aparte de los talleres. El porcentaje inmediato no demuestra retención.</p>` : ''}
+      <p><button class="primary" id="ov-more">${nextBlock ? `Siguiente: ${escapeHtml(nextBlock.title)}` : plan ? 'Volver al inicio' : `Otras ${this.limit}`} <kbd>Enter</kbd></button> <button id="ov-end">Terminar</button></p>`);
     this.phase = 'overlay';
     const more = () => {
       if (!this.active || this.phase !== 'overlay') return;
       this._overlayDone = null;
-      if (plan) {
-        if (!nextBlock) { this.finish(); show('home'); return; }
-        plan.index++;
-        this.startPlanBlock(plan); return;
-      }
-      s.logged = false; s.n = 0; s.ok = 0; s.independentN = 0; s.independentOk = 0; s.answers = []; s.rts = [];
+      if (plan) return this.advancePlan();
+      s.timer={since:performance.now(),elapsed:0};
+      s.logged = false; s.skipped = 0; s.id = crypto.randomUUID(); s.n = 0; s.ok = 0; s.independentN = 0; s.independentOk = 0; s.answers = []; s.rts = [];
       s.started = Date.now(); s.levelStart = this.es.level; s.scopeStart = this.scope; $('#overlay').classList.add('hidden'); this.renderHead(); this.next();
     };
     this._overlayDone = more;
@@ -2079,12 +2702,16 @@ const trainer = {
     $('#ov-end').onclick = () => { this.finish(); show('home'); };
   },
   pause(reason = '') {
+    if (this.phase === 'assessing') return;
     if (!this.active || !this.q || this.phase === 'overlay') return;
     if (this.phase === 'paused') return reason ? undefined : this.resumeQuestion();
     this.resumePhase = this.phase === 'playing' ? this.resumePhase : this.phase;
     this.pausedPhase = this.phase;
     this.pausedPrompt = $('#p-prompt').textContent;
+    if (this.take?.played?.length) this.take.interrupted = true;
+    if (this.take) this.take.entryClock=null;
     this.pausedAt = performance.now();
+    activity(this.session.timer,false,this.pausedAt);
     if (this.take && Number.isFinite(this.silenceDeadline)) {
       this.take.silenceRemaining = Math.max(0, this.silenceDeadline - this.pausedAt);
     }
@@ -2126,10 +2753,10 @@ const trainer = {
       this.token++;
       this.audioPausePromise = sound.pausePlayback().then((paused) => { this.audioPause = paused; return paused; });
     }
-    this.phase = 'paused'; clearTimeout(this.chordTimer); clearTimeout(this.pedalTimer); this.chordNotes?.clear();
+    this.phase = 'paused'; clearTimeout(this.chordTimer); clearTimeout(this.pedalTimer); this.pedalLong = true; this.chordNotes?.clear();
     if (this.take?.guide) kb.clearMarks();
     this.chordLocked = false;
-    this.setPrompt(`${reason ? reason + ' ' : ''}En pausa · pedal central o P para continuar`);
+    this.setPrompt(`${reason ? reason + ' ' : ''}En pausa · ${S().pedalControls ? 'pedal central o ' : ''}P para continuar`);
     $('#btn-pause').textContent = 'Continuar · P';
   },
   resumeTake(phase = 'answering') {
@@ -2145,7 +2772,7 @@ const trainer = {
       if (t.timing?.followClock) {
         const elapsed = Math.max(0, (now - t.entryTime) / 1000);
         this.updateTimedTieProgress(t, elapsed);
-        this.refreshTimedTieProgress(t, elapsed);
+        this.refreshTimedTieProgress(t);
         this.followClock(t);
       }
       if (Number.isFinite(t.silenceRemaining)) {
@@ -2178,19 +2805,22 @@ const trainer = {
     await playback.schedulePromise;
     if (generation !== playback.pauseGeneration || !playback.paused || playback.cancelled || !this.active) return;
     if (this.q && !this.q.piece) {
-      this.q.assisted = true;
-      recordExposure(this.es, this.q.item, this.scope); store.save();
+      this.markHelp('interruption');
+      this.present();
     }
     if (paused?.mode === 'suspended' && paused.clock === 'frame' && paused.engine === playback.engine) {
       const resumed = await sound.resumePlayback(paused);
       if (generation !== playback.pauseGeneration || !playback.paused || playback.cancelled || !this.active) return;
       playback.segmentOffset = playback.offset;
       playback.startFrame = resumed.acceptedAtAudioFrame;
+      playback.reference=resumed.reference;
+      playback.lastElapsed=playback.segmentOffset;
+      playback.presentation=null;
       playback.sampleRate = resumed.rate ?? playback.sampleRate;
       playback.startPerf = performance.now() + playback.latency * 1000;
       playback.paused = false;
       this.phase = this.pausedPhase ?? 'playing';
-      playback.onScheduled?.(() => this.playbackElapsed(playback), this.token);
+      playback.onScheduled?.(() => this.playbackElapsed(playback), this.token, playback);
       this.armPlayback(playback);
     } else if (paused?.mode === 'suspended' && paused.engine === playback.engine) {
       if (Number.isFinite(playback.startAt)) {
@@ -2199,11 +2829,13 @@ const trainer = {
         playback.segmentOffset = elapsed;
         playback.startAt = playback.engine.ctx.currentTime;
       }
+      playback.stamp=playback.presentation=null;
+      playback.lastElapsed=playback.segmentOffset;
       await sound.resumePlayback(paused);
       if (generation !== playback.pauseGeneration || !playback.paused || playback.cancelled || !this.active) return;
       playback.paused = false;
       this.phase = this.pausedPhase ?? 'playing';
-      playback.onScheduled?.(() => this.playbackElapsed(playback), this.token);
+      playback.onScheduled?.(() => this.playbackElapsed(playback), this.token, playback);
       this.armPlayback(playback);
     } else {
       const remaining = remainingEvents(playback.events, playback.offset);
@@ -2230,6 +2862,7 @@ const trainer = {
     }
   },
   panic() {
+    if (this.phase === 'assessing') { sound.stop(); return; }
     if (!this.active) { sound.stop(); return; }
     if (this.phase !== 'paused') { this.pause('Sonido silenciado.'); return; }
     const playback = this.playback;
@@ -2247,6 +2880,7 @@ const trainer = {
   },
   async resumeQuestion() {
     const q = this.q; if (!this.active || this.phase !== 'paused') return;
+    activity(this.session.timer,true,performance.now());
     const playback = this.playback;
     if (playback?.paused) {
       try { await this.resumePlayback(playback); }
@@ -2286,8 +2920,8 @@ const trainer = {
       if (this.take) return this.runTake(this.retake(this.take), tok);
       return this.next();
     }
-    q.assisted = true;
-    recordExposure(this.es, q.item, this.scope); store.save();
+    this.markHelp('interruption');
+    this.present();
     try {
       await sound.choose();
       if (tok !== this.token || !this.active) return;
@@ -2317,7 +2951,7 @@ function noteOn(n, source, time = performance.now(), voice = source) {
   kb.down(n);
   trainer.lessonKb?.down(n);
   if (source === 'screen') sound.screen(n, true);
-  if (trainer.phase === 'overlay') { trainer.onLessonNote(n, time); return; }
+  if (trainer.phase === 'overlay') { trainer.onLessonNote(n, time, source); return; }
   trainer.onNote(n, source, time);
 }
 function noteOff(n, source, voice = source) {
@@ -2335,6 +2969,7 @@ midi.addEventListener('raw', (e) => sound.live(e.detail.data));
 midi.addEventListener('pedal', (e) => {
   const { cc, down } = e.detail;
   if (cc === 64) { trainer.onDamper(down); return; }
+  if (e.detail.reset) { clearTimeout(trainer.pedalTimer); trainer.pedalLong = true; return; }
   if (!S().pedalControls) return;
   if (cc === 67 && down) trainer.repeat(false);
   if (cc !== 66) return;
@@ -2353,27 +2988,51 @@ midi.addEventListener('pedal', (e) => {
     }
   } else if (!trainer.pedalLong && trainer.pedalToken === trainer.token) trainer.repeat(true);
 });
-midi.addEventListener('status', updatePills);
+midi.addEventListener('status', () => {
+  updatePills();
+  if (store.data && $('#home').classList.contains('active')) planPanel.draw();
+});
+function inputLost(reason) {
+  if (trainer.take && trainer.phase !== 'idle') trainer.take.inputLost = reason + ' Repite la toma al reconectar el piano.';
+  if (trainer.active && trainer.q && !['overlay','paused','assessing','idle'].includes(trainer.phase)) {
+    trainer.pause(reason);
+  } else if (trainer.phase === 'overlay') {
+    trainer.interruptLesson(); trainer.cancelPlayback(); sound.stop(false);
+  }
+}
+sound.direct.onInputLoss = (reason) => {
+  if (sound.current !== sound.direct) return;
+  inputLost(reason);
+  notice('#sound-notice',reason + ' Comprueba el piano antes de continuar.');
+};
 midi.addEventListener('disconnect', () => {
-  if (trainer.active && trainer.q && !['overlay', 'paused'].includes(trainer.phase)) trainer.pause('Se desconectó el piano.');
-  else { trainer.interruptLesson(); trainer.cancelPlayback(); sound.stop(); }
+  clearTimeout(trainer.pedalTimer); trainer.pedalLong = true;
+  sound.current?.releaseInput?.();
+  trainer.damperDown = false;
+  trainer.take?.observation?.clear();
+  trainer.pedalTieState();
+  inputLost('Se desconectó el piano.');
 });
 
-const held = new Map(); // physical key (e.code) → note, so Shift/layout changes on release can't strand a note
+// Physical code survives Shift and changes of keyboard layout between attack and release.
+const computerOwner = e => 'computer:' + e.code;
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Tab' && trainer.phase === 'overlay') {
-    const controls = [...$('#overlay-card').querySelectorAll('button:not(:disabled), [tabindex="0"]')];
+    const controls = [...$('#overlay-card').querySelectorAll('button:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length);
     const index = controls.indexOf(document.activeElement);
     if (index < 0 || (e.shiftKey && index === 0) || (!e.shiftKey && index === controls.length - 1)) {
       e.preventDefault(); controls[e.shiftKey ? controls.length - 1 : 0]?.focus(); return;
     }
   }
-  if (e.target.closest('input,select,textarea')) return;
+  if (e.defaultPrevented || e.target.closest?.('input,select,textarea,[contenteditable]')) return;
   const onPractice = $('#practice').classList.contains('active');
   if (e.key === 'Escape') { if (trainer.active) { trainer.finish(); show('home'); } return; }
   if (!onPractice) return;
   if (e.key.toLowerCase() === 'p' && !e.repeat) { e.preventDefault(); trainer.pause(); return; }
-  if (e.target.closest('button') && (e.key === 'Enter' || e.code === 'Space')) return;
+  if (e.target.closest?.('button,summary,a[href]') && (e.key === 'Enter' || e.code === 'Space')) {
+    if (e.repeat && e.key === 'Enter') e.preventDefault();
+    return;
+  }
   if (e.key === 'Enter') {
     e.preventDefault();
     if (e.repeat) return;
@@ -2386,54 +3045,91 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) trainer.repeat(e.shiftKey); return; }
   if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
   const n = computerKeyToMidi(e.key);
-  if (n != null && !held.has(e.code) && ![...held.values()].includes(n)) { held.set(e.code, n); midi.simulate('noteon', { note: n, vel: 90 }); }
+  if (n != null) (trainer.lessonKb ?? kb)?.press(computerOwner(e),n);
 });
-window.addEventListener('keyup', (e) => { const n = held.get(e.code); if (n != null) { held.delete(e.code); midi.simulate('noteoff', { note: n }); } });
+window.addEventListener('keyup', (e) => {
+  kb?.release(computerOwner(e));
+  trainer.lessonKb?.release(computerOwner(e));
+});
 window.addEventListener('blur', () => {
-  for (const n of held.values()) midi.simulate('noteoff', { note: n });
-  held.clear();
+  releaseVirtualKeys();
   trainer.focusLost();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) trainer.focusLost();
+  if (document.hidden) { releaseVirtualKeys(); trainer.focusLost(); }
 });
 window.addEventListener('pagehide', () => {
+  releaseVirtualKeys();
   trainer.finish();
   if (store.pending || store.inFlight) store.cache();
-  sound.stop();
+  void relinquish('', true);
 });
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted || !store.data || !kb) return;
+  if (!manualAudioHold()) {
+    sound.held = false; sound.retryNow();
+    recoverSound();
+  } else updatePills();
+});
+$('#btn-release-audio').onclick = async () => {
+  if (sound.held) return activateSound();
+  try { sessionStorage.setItem('oido-audio-paused', '1'); } catch {}
+  const release = relinquish();
+  renderSoundSettings(); updatePills();
+  await release;
+};
 
 $('#btn-exit').onclick = () => { trainer.finish(); show('home'); };
 $('#btn-repeat').onclick = () => trainer.repeat(false);
+$('#btn-literal').onclick = () => trainer.listenModel(true);
+$('#btn-required').onclick = () => trainer.listenModel(true, {requiredOnly:true});
+$('#btn-form').onclick = () => trainer.listenModel(false, {followForm:true});
+$('#btn-cancel-assessment').onclick = () => {
+  if (trainer.phase === 'assessing') trainer.unscoredTake(trainer.take, 'Corrección cancelada. Puedes repetir la toma.');
+};
 $('#btn-context').onclick = () => trainer.repeat(true);
 $('#btn-pause').onclick = () => trainer.pause();
 $('#btn-panic').onclick = () => trainer.panic();
 $('#btn-reveal').onclick = () => (trainer.phase === 'confirm' ? (trainer.phase = 'resolving', trainer.afterCorrect()) : trainer.reveal());
-$('#pill-sound').onclick = async () => {
-  const p = active();
-  if (p.engine === 'midi') { await applySound(); return; }
-  if (p.engine === 'live') { sound.retryNow(); await applySound(); }
-  else if (p.engine === 'standalone' && sound.current !== sound.pianoteq) { await sound.pianoteq.retry(); setTimeout(async () => { await sound.choose(); updatePills(); }, 4000); }
-};
+$('#pill-sound').onclick = activateSound;
 
 // ───────────────────────── stats ─────────────────────────
 function scopeLabel(scope, sys) {
   const [id, a, b, c, d, e, f] = scope.split('|');
+  if (id === 'songs') {
+    const parts = scope.split('|');
+    const label = {both:'las dos manos',right:'mano derecha',left:'mano izquierda'}[b] ?? 'mano sin identificar';
+    const take = a === 'tempo' && Number(c)>0 ? `${c} negras/min · ${d==='1'?'con':'sin'} clic · ${e==='1'?'con':'sin'} acompañamiento`
+      : a === 'study' ? 'estudio' : 'tempo';
+    const offset=a==='tempo'?6:3;
+    const cut=parts[offset], span=/^(\d+)-(\d+)$/.exec(cut);
+    const section=cut==='all'?'obra completa':span?`posiciones ${Number(span[1])+1}–${Number(span[2])+1} del recorrido`:'fragmento';
+    const modern=parts.length===offset+7;
+    const form=modern && parts[offset+1]==='1' ? 'con repeticiones' : '';
+    const optional=modern && parts[offset+2]==='1' ? 'opcionales exigidas' : '';
+    const revision=modern && /^r1-[a-f0-9]{64}$/.test(parts[offset+5]) ? 'edición '+parts[offset+5].slice(3,10) : '';
+    const shift = parts.find((p) => p.startsWith('transpose:'))?.split(':');
+    return [label,take,section,form,optional,shift ? `${shift[1]} semitonos` : '',revision].filter(Boolean).join(' · ');
+  }
   const range = (v) => v === 'wide' ? 'registro amplio' : 'registro corto';
   const octave = (v) => v === 'true' ? 'octava exacta' : 'cualquier octava';
   const clef = { treble: 'clave de sol', bass: 'clave de fa', mixed: 'claves alternadas' };
   if (id === 'functional' && (a === 'random' || Object.hasOwn(TONICS, b)) && f) {
-    const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `${pcName(TONICS[b], sys)} mayor`;
+    const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `${tonicName(b, sys)} mayor`;
     return `${key} · ${d === 'always' ? 'cadencia siempre' : 'cadencia al cambiar'} · ${range(e)} · ${octave(f)}`;
   }
   if (id === 'progressions' && (a === 'random' || Object.hasOwn(TONICS, b)) && d) {
-    const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `tónica ${pcName(TONICS[b], sys)}`;
+    const key = a === 'random' ? `tonalidad variable cada ${c === '1' ? 'pregunta' : `${c} preguntas`}` : `tónica ${tonicName(b, sys)}`;
     return `${key} · ${d === 'always' ? 'cadencia siempre' : 'cadencia al cambiar'}`;
   }
   if (id === 'intervals') return { ascending: 'ascendentes', descending: 'descendentes', harmonic: 'simultáneos' }[a] || scope;
   if (id === 'chords' && b) return `${a === 'mixed' ? 'inversiones variadas' : 'posición fundamental'} · ${b === 'true' ? 'mismo bajo' : 'bajo libre'}`;
+  if (id === 'apply') return 'Interpretación preparada a dos manos';
   if (id === 'melodies' && /^[0-2]$/.test(a)) return `frases de ${Number(a) + 3} notas`;
-  if (id === 'reading') return Object.hasOwn(clef, a) ? clef[a] : scope;
+  if (id === 'reading') {
+    const staff = a === 'grand' ? 'doble pentagrama' : Object.hasOwn(clef,a) ? clef[a] : null;
+    return staff ? staff + (b === 'tempo' ? ` · ${c} pulsos/min` : b === 'study' ? ' · estudio' : '') : scope;
+  }
   if (id === 'rhythm' && /^\d+$/.test(b)) return `${a === 'read' ? 'lectura' : 'imitación'} · ${b} pulsos/min`;
   if (id === 'absolute' && c) return `${range(a)} · ${octave(b)} · transición ${c === 'true' ? 'con' : 'sin'} notas de enlace`;
   return scope || 'Historial anterior · sin contexto';
@@ -2446,28 +3142,30 @@ function renderStats() {
   for (let i = 20; i >= 0; i--) { const x = new Date(); x.setDate(x.getDate() - i); days.push([todayKey(x), d.daily[todayKey(x)]]); }
   const maxN = Math.max(10, ...days.map(([, v]) => v?.n ?? 0));
   const practised = Object.values(EXERCISES).filter((ex) => d.exercises[ex.id].total);
+  const workshops=workshopHistory(d,statsFilter==='all'?null:statsFilter,escapeHtml);
+  const workshopExercises=new Set((d.workshops?.rows??[]).map(r=>taskFor(r.task)?.ex));
   if (statsFilter !== 'all' && !EXERCISES[statsFilter]) statsFilter = 'all';
   let html = `<div class="stats-head"><h2>Progreso</h2><label>Ver <select id="stats-filter">
-    <option value="all">Resumen</option>${Object.values(EXERCISES).map((ex) => `<option value="${ex.id}" ${statsFilter === ex.id ? 'selected' : ''}>${ex.title}${d.exercises[ex.id].total ? '' : ' · sin práctica'}</option>`).join('')}</select></label></div>`;
+    <option value="all">Resumen</option>${Object.values(EXERCISES).map((ex) => `<option value="${ex.id}" ${statsFilter === ex.id ? 'selected' : ''}>${ex.title}${d.exercises[ex.id].total ? '' : workshopExercises.has(ex.id)?' · talleres':' · sin práctica'}</option>`).join('')}</select></label></div>`;
   if (statsFilter === 'all') {
     const metric = (label, value) => `<td role="cell"><span class="compact-label" aria-hidden="true">${label}</span>${value}</td>`;
     const answers = practised.reduce((total, ex) => total + d.exercises[ex.id].total, 0);
-    html += `<div class="kpis"><div class="kpi"><b>${answers}</b><span>respuestas en total</span></div>
+    if (answers) html += `<div class="kpis"><div class="kpi"><b>${answers}</b><span>respuestas en ejercicios</span></div>
       <div class="kpi"><b>${streak(d.daily)}</b><span>días de racha</span></div>
-      <div class="kpi"><b>${Object.keys(d.daily).length}</b><span>días de práctica</span></div></div>
-      <h3>Últimas 3 semanas</h3>
-      <div class="days">${days.map(([k, v]) => `<div class="${v ? '' : 'empty'}" style="height:${v ? (100 * v.n) / maxN : 2}%" title="${k}: ${v ? `${v.n} respuestas, ${pct(v.ok / v.n)}` : 'sin práctica'}"></div>`).join('')}</div>`;
-    html += practised.length ? `<table class="session-history stats-summary" role="table" aria-label="Progreso por ejercicio"><thead role="rowgroup"><tr role="row"><th role="columnheader">Ejercicio</th><th role="columnheader">Nivel</th><th role="columnheader">Dominados</th><th role="columnheader">Sin ayuda (este nivel)</th><th role="columnheader">Última práctica</th></tr></thead><tbody role="rowgroup">${practised.map((ex) => {
+      <div class="kpi"><b>${Object.values(d.daily).filter(v=>v.n>0).length}</b><span>días de ejercicios</span></div></div>
+      <h3>Ejercicios en las últimas 3 semanas</h3>
+      <div class="days">${days.map(([k, v]) => `<div class="${v?.n ? '' : 'empty'}" style="height:${v?.n ? (100 * v.n) / maxN : 2}%" title="${k}: ${v?.n ? `${v.n} respuestas, ${pct(v.ok / v.n)}` : 'sin práctica'}"></div>`).join('')}</div>`;
+    html += practised.length ? `<table class="session-history stats-summary" role="table" aria-label="Progreso por ejercicio"><thead role="rowgroup"><tr role="row"><th role="columnheader">Ejercicio</th><th role="columnheader">Nivel</th><th role="columnheader">Superados en el historial</th><th role="columnheader">Sin ayuda (este nivel)</th><th role="columnheader">Última práctica</th></tr></thead><tbody role="rowgroup">${practised.map((ex) => {
       const es = d.exercises[ex.id], ev = evidenceSummary(es, practiceScope(ex.id, S(), es.level));
       const last = [...d.sessions].reverse().find((s) => s.ex === ex.id);
       return `<tr role="row"><td role="cell"><button type="button" class="link" data-stats="${ex.id}">${ex.title}</button></td>
         ${metric('Nivel', `${es.level + 1}/${ex.levels.length}`)}
-        ${metric('Dominados', (es.masteredLevels ?? []).map((l) => l + 1).join(', ') || '—')}
+        ${metric('Niveles superados en el historial', (es.masteredLevels ?? []).map((l) => l + 1).join(', ') || '—')}
         ${metric('Sin ayuda en este nivel', ev.independent.n ? `${pct(ev.independent.ok / ev.independent.n)} · ${ev.independent.n}` : '—')}
         ${metric('Última práctica', last ? new Date(last.date).toLocaleDateString('es-ES') : '—')}</tr>`;
     }).join('')}</tbody></table><p class="muted small">Elige un ejercicio para ver el detalle por elemento, los errores frecuentes y la comparación entre primera lectura, repaso diferido y piezas nuevas.</p>`
-      : '<p class="muted">Aún no hay práctica registrada. Empieza desde Inicio; aquí aparecerá tu evolución.</p>';
-    $('#stats-body').innerHTML = html;
+      : workshops ? '' : '<p class="muted">Aún no hay práctica registrada. Empieza desde Inicio para ver tu evolución.</p>';
+    $('#stats-body').innerHTML = html+workshops;
     bindStats();
     return;
   }
@@ -2478,15 +3176,25 @@ function renderStats() {
     const all = [...ex.allItems].sort((a, b) => a - b);
     const recentSessions = d.sessions.filter((s) => s.ex === ex.id && s.n > 0).slice(-6);
     const evidence = evidenceSummary(es, scope);
+    const recovery = recoverySummary(d.ledger,es.trials,scope);
+    html += workshops;
+    if (!es.total && workshops) {
+      $('#stats-body').innerHTML=html+'<p class="small muted">Cuando practiques el ejercicio de nivel aparecerán aquí sus resultados.</p>';
+      bindStats(); return;
+    }
     html += `<h3>${ex.title} — nivel ${es.level + 1}/${ex.levels.length}</h3>`;
     const evidenceText = (v) => v.n ? `${v.ok}/${v.n} · ${v.days} día(s)` : 'Sin comprobaciones';
     html += `<div class="kpis"><div class="kpi"><b>${evidence.independent.n ? pct(evidence.independent.ok / evidence.independent.n) : '—'}</b><span>sin ayuda · ${evidence.independent.n} preguntas</span></div>
       <div class="kpi"><b>${evidenceText(evidence.delayed)}</b><span>tras ≥20 h sin exposición registrada</span></div>
       <div class="kpi"><b>${evidenceText(evidence.transfer)}</b><span>variantes nuevas en el registro conservado</span></div></div>
       <p class="muted small"><b>Contexto actual:</b> ${escapeHtml(scopeLabel(scope, sys))}. ${practiceAdvice(es, scope)} Hasta 500 respuestas conservadas por ejercicio. El historial general (${es.total} preguntas) no se mezcla con estas recomendaciones. Una variante nueva no demuestra por sí sola transferencia a una obra real.</p>`;
+    if (recovery.opportunities) html += `<p>Recuperación en las últimas comprobaciones · ${recovery.correct} aciertos entre ${recovery.responses} respuestas sin ayuda. Se ofrecieron ${recovery.opportunities} oportunidades.</p>`;
+    const historical = es.trials.filter((t) => t.legacy).length;
+    if (historical) html += `<p class="muted small">${historical} respuestas anteriores al registro de ayudas y exposiciones. Se conservan en el historial.</p>`;
     if (recentSessions.length) html += `<p class="muted small">Sesiones recientes. Compara sesiones del mismo nivel: una dificultad nueva puede bajar el acierto sin indicar pérdida de aprendizaje.</p>
       <table class="session-history"><thead><tr><th>Fecha</th><th>Nivel / contexto</th><th>Preguntas</th><th>Sin ayuda</th></tr></thead><tbody>${recentSessions.map((s) =>
         `<tr><td>${new Date(s.date).toLocaleDateString('es-ES')}</td><td>${s.level + 1}${s.endLevel > s.level ? '–' + (s.endLevel + 1) : ''}<small class="session-scope">${escapeHtml(scopeLabel(s.scope, sys))}</small></td><td>${s.n}</td><td>${s.independentN ? `${pct(s.independentOk / s.independentN)} · ${s.independentN}` : 'Sin desglose'}</td></tr>`).join('')}</tbody></table><p class="muted small">El historial anterior no permite reconstruir de forma fiable la ayuda ni el contexto. No se inventan esos datos.</p>`;
+    if (ex.id === 'progressions') html += '<p class="small">Cada fila mide el bajo al sonar ese acorde. Si se repite en la frase cuenta una sola vez. Las posiciones dudosas se excluyen. La identificación del acorde se practica por separado.</p>';
     if (!ex.levels[es.level]?.piece) html += '<div class="rows">' + all.map((it) => {
       const st = itemHistory(es, it, scope); const sh = itemShown(st);
       const rt = ex.id === 'rhythm' ? NaN : median(st?.rt ?? []);
@@ -2494,19 +3202,19 @@ function renderStats() {
     }).join('') + '</div>';
     if (['melodies', 'reading', 'progressions'].includes(ex.id)) {
       const positions = {};
-      for (const t of es.trials ?? []) if (!t.assisted && !t.ok && t.scope === practiceScope(ex.id, S(), es.level) && t.errorPosition != null) {
+      for (const t of es.trials ?? []) if (!t.legacy && !t.assisted && !t.ok && t.scope === practiceScope(ex.id, S(), es.level) && t.errorPosition != null) {
         positions[t.errorPosition + 1] = (positions[t.errorPosition + 1] ?? 0) + 1;
       }
       if (Object.keys(positions).length) html += `<p class="muted small">Primer error de las frases en este nivel: ${Object.entries(positions)
         .sort((a, b) => b[1] - a[1]).map(([position, n]) => `${ex.id === 'progressions' ? 'acorde' : 'nota'} ${position} ×${n}`).join(' · ')}. Practica las distancias de ese punto, no solo la frase completa.</p>`;
     }
     if (ex.id === 'rhythm') {
-      const timed = es.trials.filter((t) => t.scope === scope && !t.assisted && t.timing);
+      const timed = es.trials.filter((t) => t.scope === scope && !t.legacy && !t.assisted && t.timing);
       const counts = ['count', 'tempo', 'spacing'].map((issue) => [issue, timed.filter((t) => t.timing.issue === issue).length]);
       if (timed.length) html += `<p class="muted small">Dificultades en ataques sin ayuda: ${counts.map(([issue, n]) => `${{ count: 'cantidad', tempo: 'tempo', spacing: 'subdivisión' }[issue]} ×${n}`).join(' · ')}. Son tiempos de recepción de eventos, no mediciones acústicas. No se evalúan duración de tecla ni pedal.</p>`;
     }
     const conf = Object.entries(es.confusions).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    if (conf.length) html += `<p class="muted small">Historial general de confusiones, entre todos los contextos (no se usa para recomendar):</p><div class="confusions">${conf.map(([k, v]) => { const [a, b] = k.split('>').map(Number); return `<span class="chip">${ex.itemLabel(a, sys)} → ${ex.itemLabel(b, sys)} ×${v}</span>`; }).join('')}</div>`;
+    if (conf.length && ex.id !== 'progressions') html += `<p class="muted small">Historial general de confusiones, entre todos los contextos (no se usa para recomendar):</p><div class="confusions">${conf.map(([k, v]) => { const [a, b] = k.split('>').map(Number); return `<span class="chip">${ex.itemLabel(a, sys)} → ${ex.itemLabel(b, sys)} ×${v}</span>`; }).join('')}</div>`;
     html += pieceStats(ex, es, sys);
   }
   $('#stats-body').innerHTML = html;
@@ -2514,6 +3222,10 @@ function renderStats() {
 }
 
 function bindStats() {
+  for (const button of document.querySelectorAll('#stats-body [data-revisit]')) button.onclick=()=>{
+    const workshop=button.dataset.revisit, task=taskFor(workshop);
+    if (task) trainer.start(task.ex,{workshop});
+  };
   $('#stats-filter').onchange = (e) => { statsFilter = e.target.value; renderStats(); $('#stats-filter').focus({ preventScroll: true }); };
   document.querySelectorAll('[data-stats]').forEach((b) => b.onclick = () => { statsFilter = b.dataset.stats; renderStats(); $('#stats-filter').focus({ preventScroll: true }); });
 }
@@ -2522,21 +3234,27 @@ function bindStats() {
 function pieceStats(ex, es, sys) {
   const levels = ex.levels.map((l, i) => (l.piece ? i : -1)).filter((i) => i >= 0);
   const v = (x) => (x === null || x === undefined ? '—' : pct(x));
-  const cell = (g) => (g.n ? `${v(g.mean)} · ${g.pass}/${g.n} superadas${g.days > 1 ? ` · ${g.days} días` : ''}` : '—');
   const rows = [];
   for (const level of levels) for (const mode of ['tempo', 'study']) {
-    const r = pieceLearning(es, level, mode); if (!r) continue;
-    rows.push(`<tr><td>${level + 1}. ${escapeHtml(ex.levelLabel(level, sys))}</td><td>${mode === 'study' ? 'Estudio (a la primera)' : 'A tempo (media de alturas, ritmo y continuidad)'}</td>
-      <td>${cell(r.initial)}</td><td>${cell(r.delayed)}</td><td>${cell(r.transfer)}</td></tr>`);
+    const groups = new Set(es.trials.filter((r) => !r.assisted && !r.legacy && r.score?.mode === mode && r.level === level).map((r) => r.scope));
+    for (const scope of groups) {
+      const r = pieceLearning(es,level,mode,scope); if (!r) continue;
+      const label = ex.id === 'songs' ? escapeHtml((songById(es.trials.find((t) => t.scope === scope)?.item)?.title ?? 'Arreglo anterior') + ' · ' + scopeLabel(scope,sys))
+        : escapeHtml(scopeLabel(scope,sys));
+      const goal = mode === 'study' ? 'Estudio' : 'A tempo';
+      rows.push(`<tr><td>${level + 1}. ${escapeHtml(ex.levelLabel(level,sys))}<small class="session-scope">${label}</small></td>
+        <td>${goal} · ${performanceLabel(r.practice)}</td><td>${performanceLabel(r.initial)}</td>
+        <td>${performanceLabel(r.delayed)}</td><td>${performanceLabel(r.transfer)}</td></tr>`);
+    }
   }
   if (!rows.length) return '';
-  const recent = (es.trials ?? []).filter((t) => t.score && t.score.mode === 'tempo' && !t.assisted).slice(-10);
-  const avg = (k) => (recent.length ? recent.reduce((a, t) => a + (t.score[k] ?? 0), 0) / recent.length : null);
+  const scope = practiceScope(ex.id,S(),es.level);
+  const recent = performanceSummary(es.trials.filter((t) => t.scope === scope && t.score?.mode === 'tempo' && !t.legacy && !t.assisted).slice(-10));
+  const kpis = [['pitch','alturas'],['rhythm','ritmo'],['continuity','continuidad']].filter(([k]) => recent[k].n);
   return `<h3>Piezas</h3>
-    ${recent.length ? `<div class="kpis"><div class="kpi"><b>${v(avg('pitch'))}</b><span>alturas · últimas ${recent.length} a tempo</span></div>
-      <div class="kpi"><b>${v(avg('rhythm'))}</b><span>ritmo</span></div><div class="kpi"><b>${v(avg('continuity'))}</b><span>continuidad</span></div></div>` : ''}
-    <table class="session-history"><thead><tr><th>Nivel</th><th>Modalidad</th><th>Primer día</th><th>Repaso diferido</th><th>Piezas nuevas después</th></tr></thead><tbody>${rows.join('')}</tbody></table>
-    <p class="muted small">«Repaso diferido» vuelve a una pieza ya tocada otro día (retención); «piezas nuevas después» son inéditas del mismo nivel (transferencia). Sin ayuda solamente. Pocas piezas no permiten conclusiones: compara cuando haya varias en cada columna.</p>`;
+    ${kpis.length ? `<div class="kpis">${kpis.map(([k,label]) => `<div class="kpi"><b>${v(recent[k].mean)}</b><span>${label} · ${recent[k].n} tomas recientes</span></div>`).join('')}</div>` : ''}
+    <table class="session-history"><thead><tr><th>Nivel y contexto</th><th>Tomas sin ayuda</th><th>Primer día</th><th>Repaso diferido</th><th>Patrones nuevos</th></tr></thead><tbody>${rows.join('')}</tbody></table>
+    <p class="muted small">El repaso diferido requiere un acierto previo y otra sesión y fecha tras al menos 20 horas sin exposición registrada. Los patrones nuevos de lectura y ritmo se comparan por contenido. Una canción repetida o una pieza preparada no demuestran transferencia.</p>`;
 }
 
 // ───────────────────────── settings ─────────────────────────
@@ -2578,19 +3296,29 @@ function profileInfo(p) {
       : 'Muestras por la salida predeterminada de Windows. La latencia la decide el navegador.');
   }
   if (p.engine === 'midi') lines.push(`Las notas de los ejercicios se envían a ${esc(midi.findOutput(S().midiIn || undefined)?.name ?? 'la salida MIDI del instrumento (no conectada ahora)')} y suenan con su propio sonido y volumen.`);
+  if (p.engine === 'live' && p.api === 'asio') lines.push('ASIO · La convivencia con otras aplicaciones depende del controlador.');
   const d = sound.detection;
-  if (d?.profileId === p.id && d.results?.length) {
-    lines.push(`<b>Última detección:</b> ${d.results.map((r) => `${esc(describe({ ...r, engine: 'live' }))}${Number.isFinite(r.rate) ? ` a ${r.rate} Hz` : ''} · ${r.ok ? ms(r.reportedLatencyMs) : `no válida (${esc(r.error)})`}`).join(' · ')}.`);
+  if (d?.profileId === p.id && d.cancelled) lines.push('Prueba cancelada. El perfil se conserva.');
+  else if (d?.profileId === p.id && d.error) lines.push(esc(d.error) + (d.stale ? '. Libera la salida antes de actualizar la lista.' : ''));
+  if (d?.profileId === p.id && !d.cancelled && d.results?.length) {
+    lines.push(`<b>Última detección:</b> ${d.results.map((r) => `${esc(describe({ ...r, engine: 'live' }))}${Number.isFinite(r.rate) ? ` a ${r.rate} Hz` : ''} · ${r.ok ? `reloj comprobado · ${ms(r.reportedLatencyMs)} declarados` : `${r.opened ? 'abre, sin verificar' : 'no verificada'} (${esc(r.error)})`}`).join(' · ')}.`);
   }
   return lines.map((l) => `<span>${l}</span>`).join('<br>');
 }
 function renderSoundSettings() {
   const s = S(); const p = active();
+  $('#btn-release-audio').textContent = sound.held ? 'Activar sonido' : 'Liberar salida';
+  $('#btn-release-audio').disabled = sound.releasing;
+  $('#audio-release-status').textContent = sound.releasing ? 'Liberando…' : sound.held
+    ? sound.problem || 'Salida liberada. Puedes seguir consultando la partitura.' : 'Deja libre el dispositivo sin salir de Oído.';
   const esc = escapeHtml;
   const ins = [...new Set([...midi.available, s.midiIn].filter(Boolean))];
   $('#sel-midi').innerHTML = `<option value="">Automático${midi.inputs[0] && !s.midiIn ? ` (${esc(midi.inputs[0].name)})` : ''}</option>`
     + ins.map((n) => `<option value="${esc(n)}">${esc(n)}${midi.available.includes(n) ? '' : ' (desconectado)'}</option>`).join('');
   $('#sel-midi').value = s.midiIn;
+  $('#sel-midi-channel').innerHTML = '<option value="0">Todos</option>' +
+    Array.from({length:16},(_,i) => `<option value="${i+1}">${i+1}</option>`).join('');
+  $('#sel-midi-channel').value = String(s.midiChannel);
   $('#sel-profile').innerHTML = s.profiles.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
   $('#sel-profile').value = p.id;
   $('#btn-profile-new').disabled = $('#btn-profile-dup').disabled = s.profiles.length >= MAX_PROFILES;
@@ -2613,7 +3341,7 @@ function renderSoundSettings() {
   }
   const current = routeValue(p.engine === 'samples' && p.api === 'wasapi' ? { ...p, exclusive: false } : p);
   if (current && !routes.some(([v]) => v === current)) routes.unshift([current, `${describe(p)} (no disponible ahora)`]);
-  $('#sel-route').innerHTML = `<option value="">${p.engine === 'live' ? 'Automática (detectar)' : 'Salida predeterminada de Windows'}</option>` + routes.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  $('#sel-route').innerHTML = `<option value="">${p.engine === 'live' ? 'Predeterminada · WASAPI compartido' : 'Salida predeterminada de Windows'}</option>` + routes.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
   $('#sel-route').value = current;
   $('#sel-block').innerHTML = BLOCKS.map((b) => `<option value="${b}">${b ? `${b} muestras (${ms(b / p.rate * 1000)})` : 'Automático (el del controlador)'}</option>`).join('');
   $('#sel-block').value = String(p.block);
@@ -2626,27 +3354,56 @@ function renderSoundSettings() {
   $('#chk-monitor').checked = p.monitor;
   const live = p.engine === 'live', standalone = p.engine === 'standalone';
   $('#sel-route').disabled = standalone || p.engine === 'midi' || sound.detecting;
-  $('#btn-detect').disabled = !live || sound.detecting;
+  $('#btn-detect').disabled = !live || sound.held || (!sound.detecting && sound.switching);
+  $('#btn-detect').textContent = sound.detecting ? 'Cancelar prueba' : 'Detectar';
+  $('#btn-rescan-audio').classList.toggle('hidden', !(live && sound.held));
+  $('#btn-rescan-audio').disabled = sound.releasing;
+  const d = sound.detection;
+  const suggested = !sound.detecting && d?.profileId === p.id && !d.cancelled && d.best && !d.decided && !sound.held;
+  $('#probe-result').classList.toggle('hidden', !suggested);
+  if (suggested) {
+    $('#probe-proposal').textContent = `Propuesta para este perfil · ${describe(d.best)} · ${d.best.rate} Hz · ${d.best.block || 'búfer automático'}. El perfil sigue intacto.`;
+  }
   for (const id of ['#sel-block', '#sel-rate']) $(id).disabled = !live || sound.detecting;
   if (live && p.api === 'wasapi') $('#sel-block').disabled = true; // Windows chooses the WASAPI period
   if (live && p.api === 'wasapi' && !p.exclusive) $('#sel-rate').disabled = true; // the Windows mixer rate is used
   $('#rng-gain').disabled = standalone || p.engine === 'midi' || sound.detecting || sound.switching;
   $('#rng-gain').title = standalone || p.engine === 'midi' ? 'Este motor usa su propio volumen' : 'Ganancia digital tras la corrección. 0 dB deja el instrumento tal cual; súbela solo si te falta volumen y no aparecen recortes.';
   $('#sel-ir').disabled = $('#btn-ir-add').disabled = standalone || p.engine === 'midi' || !p.device;
-  $('#profile-info').innerHTML = sound.detecting ? 'Probando en silencio cada controlador plausible…' : profileInfo(p);
+  for (const id of ['#sel-profile','#sel-engine','#txt-profile-name','#chk-monitor','#sel-midi','#sel-midi-channel']) {
+    $(id).disabled = !!sound.detecting;
+  }
+  if (sound.detecting) for (const id of ['#sel-ir','#btn-profile-new','#btn-profile-dup','#btn-profile-del','#btn-ir-add','#btn-ir-del']) {
+    $(id).disabled = true;
+  }
+  $('#profile-info').innerHTML = sound.detecting ? 'Prueba en silencio de la salida elegida. Comprobando el reloj y los cortes…' : profileInfo(p);
   renderIrAnalysis(p);
   renderPresetRow(p);
 }
 
 // Correction analysis and A/B comparison. The analysis reads the stored WAV as is (its own sample rate, no resampling).
 const irUi = { cache: new Map(), loading: new Set(), errors: new Map(), bypass: false, busy: false, note: '' };
-async function irInfo(url) {
-  if (irUi.cache.has(url)) return irUi.cache.get(url);
-  const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+async function irInfo(url, fresh = false) {
+  if (!fresh && irUi.cache.has(url)) return irUi.cache.get(url);
+  const r = await fetch(url, { cache:'no-store', signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const a = analyzeIr(parseWav(await r.arrayBuffer()));
   irUi.cache.set(url, a);
   return a;
+}
+async function checkCorrection(p) {
+  if (!p.correction || !['live','samples'].includes(p.engine)) return true;
+  try {
+    const source = (await irInfo(p.correction,true)).rate;
+    const target = p.engine === 'samples' ? sound.samples?.ctx.sampleRate :
+      p.api === 'wasapi' && !p.exclusive ? preferredRate(sound.direct.info.devices ?? [], p) : p.rate;
+    if (target && irLatency(source,target) === null) throw new Error(`Conversión de ${source} a ${target} Hz sin validar. Elige una corrección nativa.`);
+    return true;
+  } catch (error) {
+    renderSoundSettings();
+    notice('#sound-notice', error.message + ' Se conserva el perfil anterior.');
+    return false;
+  }
 }
 /** The rate the correction will actually run at, as far as it is known now. */
 function correctionRate(p) {
@@ -2838,9 +3595,10 @@ $('#sel-preset').addEventListener('change', async (e) => {
   renderPresetRow(active());
 });
 function renderSettings() {
+  renderPedalTips();
   const f = $('#settings-form'); const s = S();
   window.oidoSetTheme?.(s.theme);
-  $('#sel-fixedKey').innerHTML = Object.entries(TONICS).map(([k, t]) => `<option value="${k}">${pcName(t, s.notation)} mayor</option>`).join('');
+  $('#sel-fixedKey').innerHTML = Object.keys(TONICS).map((k) => `<option value="${k}">${tonicName(k, s.notation)} mayor</option>`).join('');
   renderSoundSettings();
   for (const el of f.elements) { if (!el.name) continue; if (el.type === 'checkbox') el.checked = !!s[el.name]; else el.value = s[el.name]; }
 }
@@ -2848,12 +3606,13 @@ $('#settings-form').addEventListener('change', async (e) => {
   const el = e.target; const s = S();
   if (!el.name || !Object.hasOwn(DEFAULTS, el.name)) return;
   if (!el.checkValidity()) { el.reportValidity(); notice('#save-notice', 'Ese ajuste no es válido. Corrige el valor para guardarlo.'); return; }
-  s[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? +el.value : el.value;
+  s[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' || el.name === 'midiChannel' ? +el.value : el.value;
   store.save();
+  if (el.name === 'pedalControls') renderPedalTips();
   if (el.name === 'notation') renderSettings();
   if (el.name === 'theme') window.oidoSetTheme?.(s.theme);
-  if (el.name === 'midiIn') midi.prefer(s.midiIn);
-  if (['midiIn', 'pedalControls'].includes(el.name)) { sound.retryNow(); await applySound(); }
+  if (['midiIn','midiChannel'].includes(el.name)) midi.prefer(s.midiIn,s.midiChannel);
+  if (['midiIn','midiChannel','pedalControls'].includes(el.name)) { sound.retryNow(); await applySound(); }
   else if (el.name === 'strictLatency') { updatePills(); renderSoundSettings(); }
 });
 /** Gain only: applied in place (a one-block ramp in the host, the gain node in the browser), never by reopening audio. */
@@ -2861,7 +3620,7 @@ let gainTimer;
 function applyGain(db) {
   $('#gain-value').textContent = formatDb(db);
   if (sound.switching || sound.busy) return;
-  if (sound.current === sound.samples) sound.samples.gainDb = db;
+  if (sound.samples && sound.current === sound.samples) sound.samples.gainDb = db;
   else if (sound.current === sound.direct) {
     clearTimeout(gainTimer);
     const id = active().id, revision = sound.choiceRevision;
@@ -2885,12 +3644,24 @@ $('#audio-profile').addEventListener('change', async (e) => {
   if (key === 'gainDb') {
     p.gainDb = +e.target.value;
     setProfile(p); store.save();
-    if (sound.profileId === p.id) applyGain(active().gainDb);
+    if (sound.profileId === p.id) {
+      if (sound.workingProfile?.id === p.id) sound.workingProfile.gainDb = active().gainDb;
+      applyGain(active().gainDb);
+    }
     renderSoundSettings(); return;
   }
   if (key === 'route') {
     const [kind, ...rest] = e.target.value.split('::'); const device = rest.join('::');
     Object.assign(p, device ? { api: kind === 'asio' ? 'asio' : 'wasapi', exclusive: kind === 'wasapi-ex', device } : { api: '', device: '', exclusive: false });
+    if (p.engine === 'live' && sound.current === sound.direct && sound.direct.info.devices) {
+      const matches = matchingOutputs(sound.direct.info.devices,p);
+      if (matches.length !== 1) {
+        renderSoundSettings();
+        notice('#sound-notice', (matches.length ? 'Salida ambigua' : 'Salida ausente') +
+          ' en la lista actual. Se conserva la salida anterior. Libérala antes de actualizar la lista.');
+        return;
+      }
+    }
     if (p.device !== active().device || p.api !== active().api) {
       sound.routeNotice = 'Al cambiar de dispositivo/controlador se retira la corrección y se empieza a −12 dB o menos. Revisa la corrección y el volumen de esta salida.';
       p.correction = '';
@@ -2905,6 +3676,7 @@ $('#audio-profile').addEventListener('change', async (e) => {
   if (key === 'correction') irUi.note = '';
   // A rate typed by hand that the driver refuses (PortAudio -9997) goes back to the rate that was playing.
   const workingRate = key === 'rate' && p.rate !== active().rate && sound.current === sound.direct && sound.profileId === p.id ? active().rate : null;
+  if (['rate','route','correction','engine'].includes(key) && !(await checkCorrection(p))) return;
   const previousRate = key === 'correction' ? await alignRate(p) : workingRate;
   if (['route', 'rate', 'block', 'correction', 'engine'].includes(key) && sound.detection?.profileId === p.id) sound.detection = null;
   setProfile(p);
@@ -2950,10 +3722,74 @@ $('#btn-profile-del').onclick = async () => {
   await applySound();
   renderSoundSettings();
 };
+$('#btn-rescan-audio').onclick = async () => {
+  const button = $('#btn-rescan-audio');
+  button.disabled = true;
+  try {
+    const list = await sound.direct.devices();
+    sound.direct.info = {...sound.direct.info, ...list};
+    renderSoundSettings();
+    $('#audio-release-status').textContent = list.stale ? 'La lista sigue en uso. Libera la otra ventana antes de actualizar.'
+      : 'Lista actualizada. Elige una salida y pulsa Activar sonido.';
+  } catch (e) { $('#audio-release-status').textContent = e.message; }
+  finally { button.disabled = false; }
+};
 $('#btn-detect').onclick = async () => {
-  sound.detecting = true; renderSoundSettings();
-  sound.retryNow();
-  try { await applySound({ detect: true }); } finally { sound.detecting = false; renderSoundSettings(); }
+  if (sound.detecting) {
+    sound.cancelProbe = true;
+    if (audioClient.key) await audioClient.post('cancel',audioClient.key).catch(() => {});
+    return;
+  }
+  if (sound.held || sound.switching || sound.busy || active().engine !== 'live') return;
+  const profile = {...active()}, previous = sound.current;
+  sound.detecting = sound.switching = true; sound.cancelProbe = false;
+  sound.detection = null;
+  clearTimeout(sound.retryTimer);
+  renderSoundSettings();
+  try {
+    if (trainer.active && !['paused','overlay'].includes(trainer.phase)) trainer.pause();
+    await (trainer.playback?.pausePromise ?? trainer.audioPausePromise);
+    await sound.stop();
+    if (sound.held || sound.cancelProbe) return;
+    if (!audioClient.key) await audioClient.acquire();
+    if (sound.held || sound.cancelProbe) return;
+    const found = await sound.direct.detect(profile);
+    if (sound.held) return;
+    sound.detection = {...found, profileId:profile.id, cancelled:sound.cancelProbe || found.cancelled};
+    if (previous === sound.direct) {
+      if (found.restored === false || !sound.direct.info.info?.active) {
+        await relinquish('No se pudo recuperar la salida anterior. Pulsa Activar sonido.');
+        return;
+      }
+      irUi.bypass = !!sound.direct.info.info.correctionBypassed;
+    }
+  } catch (error) {
+    if (!sound.held) {
+      if (previous === sound.direct) await relinquish('No se pudo comprobar la salida anterior. Pulsa Activar sonido.');
+      else sound.problem = error.message;
+    }
+  } finally {
+    if (previous !== sound.direct && audioClient.key) {
+      try { await audioClient.release(); } catch { sound.problem = 'Cierre de la prueba sin confirmar.'; }
+    }
+    sound.detecting = sound.switching = false;
+    updatePills(); renderSoundSettings();
+  }
+};
+$('#btn-probe-ignore').onclick = () => {
+  if (sound.detection) sound.detection.decided = true;
+  renderSoundSettings();
+};
+$('#btn-probe-accept').onclick = async () => {
+  const d = sound.detection, p = active();
+  if (sound.held || sound.switching || !d?.best || d.profileId !== p.id || d.decided || d.cancelled) return;
+  const {api,device,block,exclusive,rate} = d.best;
+  if (p.device ? p.api !== api || p.device !== device || p.exclusive !== exclusive : api !== 'wasapi' || exclusive) {
+    sound.detection = null; renderSoundSettings(); return;
+  }
+  d.decided = true;
+  setProfile({...p,api,device,block,exclusive,rate}); store.save(); sound.retryNow();
+  await applySound();
 };
 async function applySound(options = {}) {
   const revision = sound.switchRevision = (sound.switchRevision ?? 0) + 1;
@@ -3009,7 +3845,7 @@ $('#file-ir').onchange = async (e) => {
     let ir;
     try { ir = parseWav(data); } catch (err) { throw new Error(`no es un WAV utilizable (${err.message})`); }
     if (ir.channels[0].length / ir.rate > 10) throw new Error('dura más de 10 s; no parece una respuesta al impulso');
-    const r = await fetch(`/api/ir?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: data });
+    const r = await instanceFetch(`/api/ir?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: data },undefined,true);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
     sound.irs = j.list;
@@ -3020,6 +3856,7 @@ $('#file-ir').onchange = async (e) => {
       throw new Error('la salida del perfil cambió durante la carga. El archivo se guardó, pero debes seleccionarlo explícitamente para la salida adecuada');
     }
     const next = { ...p, correction: j.url };
+    if (!(await checkCorrection(next))) return;
     const previousRate = await alignRate(next);
     setProfile(next); store.save();
     await applySound();
@@ -3033,7 +3870,7 @@ $('#btn-ir-del').onclick = async () => {
   if (!confirm(`¿Quitar la corrección "${ir.name}"? Dejará de aplicarse en ${users.join(', ')}.`)) return;
   try {
     // The stored file name (already URL-encoded in ir.url), not the display name, which drops ".wav".
-    const r = await fetch(`/api/ir?file=${ir.url.split('/')[1]}`, { method: 'DELETE' });
+    const r = await instanceFetch(`/api/ir?file=${ir.url.split('/')[1]}`, { method: 'DELETE' },undefined,true);
     const j = await r.json(); if (!r.ok) throw new Error(j.error);
     sound.irs = j;
     irUi.cache.delete(ir.url); irUi.errors.delete(ir.url);
@@ -3042,28 +3879,47 @@ $('#btn-ir-del').onclick = async () => {
     await applySound();
   } catch (e) { $('#profile-info').textContent = `No se pudo quitar la corrección: ${e.message}`; }
 };
-function exportProgress() {
+function exportProgress() { downloadHistory(JSON.stringify(store.data), 'progreso'); }
+function downloadHistory(text, label) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(store.data)], { type: 'application/json' }));
-  a.download = `oido-progreso-${todayKey()}.json`; a.click();
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = `oido-${label}-${todayKey()}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 $('#btn-export').onclick = exportProgress;
-bindProgressRestore(store, renderSettings);
-$('#btn-load-server').onclick = async () => {
-  if (!confirm('Se descargará una copia de este progreso y después se cargará el archivo del servidor. No se fusionan los dos historiales. ¿Continuar?')) return;
-  const button = $('#btn-load-server'); button.disabled = true;
-  exportProgress();
-  try { await store.loadServer(); await applySound(); renderSettings(); }
-  catch (e) { notice('#save-notice', `No se pudo cargar el archivo. La copia local sigue protegida: ${e.message}`); }
-  finally { button.disabled = false; }
-};
+$('#btn-export-draft').onclick = () => downloadHistory(store.invalidCache ?? JSON.stringify(store.savedDraft), 'copia-navegador');
+bindProgressRestore(store, () => {
+  if ($('#recovery-panel')) location.reload();
+  else renderSettings();
+},downloadHistory);
+
+// Never enter the practice or audio flow with a placeholder history.
+function showRecovery() {
+  $('header').classList.add('hidden');
+  const panel = document.createElement('section');
+  panel.className = 'panel'; panel.id = 'recovery-panel';
+  const restore = store.blocked === 'damaged';
+  panel.innerHTML = `<h1>Tu progreso está protegido</h1>
+    <p>${escapeHtml(store.status)}</p><p>No se guardarán cambios. Revisa <code>data\\backups</code> y conserva el original.</p>
+    <p>${restore ? 'Puedes elegir un archivo de progreso y comprobar su resumen antes de confirmar.' : 'Vuelve a abrir la versión compatible de Oído.'}</p>`;
+  if (restore) {
+    $('#restore-description').textContent = 'Se conservará el original si existe. Como no se ha podido leer, tendrás que revisar los ajustes de sonido y MIDI tras restaurar.';
+    panel.append($('#btn-restore'), $('#restore-file'), $('#restore-status'), $('#restore-review'));
+  }
+  panel.append($('#btn-export-draft'),$('#legacy-draft'));
+  $('main').replaceChildren(panel);
+}
+bindDraftReview(store,downloadHistory,async () => {
+  renderSettings();
+  try { await applySound(); }
+  catch (e) { notice('#sound-notice','Historial cargado. Comprueba el sonido. '+e.message); }
+});
 
 // ───────────────────────── boot ─────────────────────────
 let recovering = false, recoverAgain = false;
 /** A request that arrives during a recovery (e.g. the audio endpoint appearing while a failed attempt was in flight) runs right after it. */
 async function recoverSound() {
-  if (!store.data) return;
+  if (!store.data || sound.held || sound.detecting) return;
   if (recovering) { recoverAgain = true; return; }
   recovering = true;
   try {
@@ -3077,7 +3933,29 @@ async function recoverSound() {
   } finally { recovering = false; }
 }
 async function boot() {
-  await store.load();
+  const instance = documentInstance(document);
+  await verifyInstance(instance);
+  bindInstance(instance);
+  await store.load(instance);
+  $('#btn-export-draft').hidden = store.invalidCache == null && !store.savedDraft;
+  if (store.legacyText != null) {
+    $('#legacy-draft').hidden = false;
+    $('#legacy-export').onclick = () => downloadHistory(store.legacy ? JSON.stringify(store.legacy.data) : store.legacyText,'borrador-anterior');
+    try {
+      store.legacyCandidate();
+      $('#legacy-review').hidden = false;
+      $('#legacy-status').textContent = `${Object.values(store.legacy.data.exercises).reduce((n,e) => n + e.total,0)} respuestas · revisión ${store.revision}. Comprueba que pertenecen a esta copia.`;
+      $('#legacy-notice').classList.remove('hidden');
+    } catch {
+      $('#legacy-status').textContent = 'No se ha podido confirmar la revisión. Puedes conservar y exportar el original.';
+      if (!store.blocked) notice('#legacy-notice','Hay un borrador anterior sin identificar. Puedes exportarlo en Ajustes.');
+    }
+  }
+  if (store.blocked) {
+    showRecovery();
+    setInterval(() => fetch('/api/heartbeat', { signal: AbortSignal.timeout(4000) }).catch(() => {}), 10000);
+    return;
+  }
   await loadSongLibrary();
   window.oidoSetTheme?.(S().theme);
   let heartbeatActive = false;
@@ -3085,8 +3963,7 @@ async function boot() {
     if (heartbeatActive) return;
     heartbeatActive = true;
     try {
-      const response = await fetch('/api/heartbeat', { signal: AbortSignal.timeout(4000) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await verifyInstance();
       store.reconnected();
       store.flush();
     } catch (e) { store.disconnected(e); }
@@ -3095,19 +3972,19 @@ async function boot() {
   setInterval(heartbeat, 10000);
   window.addEventListener('online', heartbeat);
   kb = new Keyboard($('#kb'), { low: 36, high: 96, onPress: (n) => midi.simulate('noteon', { note: n, vel: 90 }), onRelease: (n) => midi.simulate('noteoff', { note: n }) });
-  midi.prefer(S().midiIn);
+  midi.prefer(S().midiIn,S().midiChannel);
   midi.init().then(updatePills);
   await sound.loadIrs();
   show('home');
   try { await sound.choose(); } catch (e) { notice('#sound-notice', e.message); }
-  if (sound.current !== sound.samples) setTimeout(() => sound.loadSamples().catch((e) => console.warn('Fallback unavailable', e.message)), 3000);
   updatePills();
   // Pianos and audio interfaces appear/disappear when they are switched on/off.
   const recheck = async () => {
-    if (recovering || sound.switching || sound.busy) return;
+    if (sound.held || recovering || sound.switching || sound.busy) return;
     const old = sound.current;
     if (old === sound.direct) {
       await sound.direct.refresh();
+      if (old !== sound.current || sound.held || sound.switching || sound.busy) return;
       if (!sound.direct.ready || !sound.direct.info.info?.active) { sound.fail(sound.direct.info.reason || 'salida interrumpida'); return recoverSound(); }
       return;
     }
@@ -3191,19 +4068,30 @@ $('#latency-verdict').addEventListener('click', async (e) => {
   const verdict = e.target.closest('button[data-verdict]')?.dataset.verdict;
   if (!verdict) return;
   const live = sound.current === sound.direct, effective = live ? sound.direct.info.info?.effective : null;
-  let midiToDacMs = null;
+  let stats;
+  const engine=sound.current, name=sound.name, profile=active(), stream=sound.direct.info?.configurationId;
   if (live) {
     try {
-      const r = await fetch('/api/live/status', { signal: AbortSignal.timeout(4000) });
-      if (r.ok) midiToDacMs = (await r.json()).info?.timings?.midiToDacMs?.median ?? null;
+      const r = await instanceFetch('/api/live/status', { signal: AbortSignal.timeout(4000) });
+      const snapshot=r.ok ? await r.json() : null;
+      if (snapshot?.configurationId===stream && stream && snapshot.info?.active) stats=snapshot.info;
     } catch {}
   }
-  const route = effective ? `${sound.name} · ${effective.device}` : sound.name;
+  if (engine!==sound.current || profile!==active() || live && stream!==sound.direct.info?.configurationId) {
+    $('#check-latency').textContent='La salida cambió. Prueba de nuevo en el perfil actual.'; return;
+  }
+  const route = effective ? `${name} · ${effective.device}` : name;
+  const midiToDacMs=stats?.timings?.midiToDacMs?.median ?? null;
   S().latencyChecks = [...S().latencyChecks, { at: new Date().toISOString(), verdict, output: active().name, route, midiToDacMs }].slice(-10);
   store.save();
-  const digital = midiToDacMs !== null
-    ? ` Parte digital medida en el ordenador: ${ms(midiToDacMs)} (espera del motor + latencia declarada por el controlador; no incluye la entrada USB-MIDI, la conversión ni el aire).`
-    : live ? ' Para medir la parte digital, deja que el motor lea el piano directamente («Oír lo que toco» con el piano conectado).' : '';
+  const summary=(label,row)=>row?.count ? ` ${label} · ${row.count} observaciones. Mediana ${ms(row.median)}, p95 ${ms(row.p95)}, p99 ${ms(row.p99)}, máximo ${ms(row.max)}.`:'';
+  const digital=stats?.timings?.midiQueueMs?.count
+    ? ' Ventana reciente de esta salida.'+summary('Espera MIDI',stats.timings.midiQueueMs)+
+        (midiToDacMs!==null ? summary('Desde la recepción hasta la salida estimada del bloque',stats.timings.midiToDacMs)
+          :' No hay hora de presentación fiable del controlador.')+
+        ` Errores de reloj ${Object.values(stats.clockErrors??{}).reduce((a,b)=>a+b,0)} · cortes notificados ${stats.reportedOutputUnderflows??'—'}.`+
+        ' La estimación deja fuera USB, instrumento, filtro, conversión y recorrido acústico.'
+    : live ? ' Sin medida digital de este perfil. Comprueba la lectura MIDI directa del motor en «Oír lo que toco».' : '';
   const advice = verdict === 'immediate' ? ''
     : !live ? ` Ahora suena con ${sound.name}, que tiene más latencia que Pianoteq en vivo; revisa el aviso de sonido.`
     : ' Prueba «Detectar» en el perfil de esta salida, un búfer menor o el modo de baja latencia del panel de tu controlador.';
@@ -3211,7 +4099,7 @@ $('#latency-verdict').addEventListener('click', async (e) => {
 });
 $('#btn-diagnostics').onclick = async () => {
   try {
-    const r = await fetch('/api/diagnostics'); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const r = await instanceFetch('/api/diagnostics'); if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j = await r.json();
     const live = sound.current === sound.direct ? sound.direct.info.info ?? {} : null;
     $('#diagnostics').textContent = JSON.stringify({ ...j, midi: midi.status, physicalMidi: midi.diagnostics,
@@ -3224,4 +4112,12 @@ $('#btn-diagnostics').onclick = async () => {
 };
 window.oido = { trainer, midi, sound, store, show }; // debugging & automated tests
 window.addEventListener('unhandledrejection', (e) => notice('#sound-notice', `Error inesperado: ${e.reason?.message || e.reason}. Pausa y vuelve a iniciar el ejercicio.`));
-boot().catch((e) => notice('#sound-notice', `No se pudo iniciar Oído: ${e.message}`));
+boot().catch((e) => {
+  $('header').classList.add('hidden');
+  const panel = document.createElement('section');
+  panel.className = 'panel'; panel.id = 'startup-error';
+  panel.innerHTML = '<h1>No se pudo iniciar Oído</h1><p></p><button>Comprobar de nuevo</button>';
+  panel.querySelector('p').textContent = e.message;
+  panel.querySelector('button').onclick = () => location.reload();
+  $('main').replaceChildren(panel);
+});

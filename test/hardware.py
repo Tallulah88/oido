@@ -31,20 +31,7 @@ def main():
     progress = ROOT / 'data' / 'progress.json'
     before = hashlib.sha256(original.read_bytes()).digest()
     progress_before = progress.read_bytes() if progress.exists() else None
-    for _ in range(60):
-        if api('/api/pianoteq/status')['state'] == 'ready':
-            break
-        time.sleep(0.5)
-    assert api('/api/pianoteq/status')['state'] == 'ready'
-    assert api('/api/diagnostics')['pianoteq']['owned']
-    times = []
-    for _ in range(100):
-        started = time.perf_counter()
-        api('/api/pianoteq/midi', {'bytes': [0x81, 60, 0]})
-        times.append((time.perf_counter() - started) * 1000)
-    result = {'requestAckMs': {'median': round(statistics.median(times), 3),
-                               'p95': round(sorted(times)[94], 3), 'max': round(max(times), 3)},
-              'note': 'HTTP + MIDI JSON-RPC acknowledgement, NOT audible latency'}
+    result = {}
     with sync_playwright() as p:
         b = p.chromium.launch(channel='msedge', headless=False, args=['--autoplay-policy=no-user-gesture-required'])
         ctx = b.new_context(permissions=['midi', 'midi-sysex', 'microphone'])
@@ -52,11 +39,26 @@ def main():
         # This probe exercises the standalone engine (owned process, crash recovery); live has its own tests.
         profiles = [{'id': 'pc', 'name': 'Pianoteq', 'engine': 'standalone'},
                     {'id': 'piano', 'name': 'Clavinova', 'engine': 'samples', 'device': 'Clavinova', 'correction': 'ir/clp825.wav', 'gainDb': -9}]
-        page.route('**/api/progress', lambda r: r.fulfill(json={'settings': {'profiles': profiles, 'profile': 'pc'}})
+        page.route('**/api/progress', lambda r: r.fulfill(headers={'ETag': '"0"'}, json={'settings': {'profiles': profiles, 'profile': 'pc'},
+                                                              'exercises': {'reading': {'total': 0}}, 'daily': {}, 'sessions': []})
                    if r.request.method == 'GET' else r.fulfill(json={'ok': True, 'revision': 0}))
         page.goto(URL)
         page.wait_for_function('() => window.oido && document.querySelector("#cards .card")')
-        page.wait_for_function('() => window.oido.sound.samples?.ready')
+        page.wait_for_function('() => oido.sound.current === oido.sound.pianoteq && !oido.sound.busy', timeout=65000)
+        assert api('/api/diagnostics')['pianoteq']['owned']
+        # Commands originate from the owner document. A diagnostic GET cannot borrow its output.
+        times = page.evaluate("""async () => {
+          const times = [];
+          for (let i=0; i<100; i++) {
+            const start = performance.now();
+            await oido.sound.pianoteq.request('/api/pianoteq/midi', {bytes:[0x81,60,0]});
+            times.push(performance.now()-start);
+          }
+          return times;
+        }""")
+        result['requestAckMs'] = {'median': round(statistics.median(times), 3),
+                                  'p95': round(sorted(times)[94], 3), 'max': round(max(times), 3)}
+        result['note'] = 'Browser + HTTP + MIDI JSON-RPC acknowledgement, NOT audible latency'
         result['midiDiscovery'] = page.inner_text('#pill-midi')
         page.select_option('#out-profile', 'piano')
         page.wait_for_function('() => !window.oido.sound.switching')
@@ -102,7 +104,7 @@ def main():
         page.evaluate('window.oido.sound.play([{t:0,notes:[60],dur:0.2,vel:0.4}]).catch(() => {})')
         # Either the server's supervisor already restarted Pianoteq (usually ~1 s) or warm samples took over.
         page.wait_for_function('''() => { const s = window.oido.sound; return window.oido.trainer.phase === "paused" && !s.busy &&
-          (s.current === s.samples || (s.current === s.pianoteq && s.pianoteq.ready)); }''', timeout=15000)
+          ((s.samples && s.current === s.samples) || (s.current === s.pianoteq && s.pianoteq.ready)); }''', timeout=15000)
         assert page.evaluate('window.oido.trainer.session.n') == 0
         result['crashRecovery'] = ('Owned process killed; same question paused, no score added; now on ' +
                                   page.evaluate('window.oido.sound.name'))
@@ -118,7 +120,7 @@ def main():
             assert max(result['fallbackEndpoint']['peak'].values()) > 0.001
         else:  # ASIO output bypasses the Windows endpoint meter: nothing digital to compare here
             result['fallbackEndpoint']['unmeteredDriver'] = device
-        api('/api/pianoteq/retry', {})
+        page.click('#pill-sound')
         for _ in range(60):
             if api('/api/pianoteq/status')['state'] == 'ready':
                 break

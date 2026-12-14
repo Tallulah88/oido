@@ -1,3 +1,4 @@
+import { irLatency } from './ir-resample.js';
 // Impulse-response (room/speaker correction) analysis, pure (no DOM): shared by the settings page and the tests.
 // It reads the WAV exactly as stored (no resampling, unlike decodeAudioData) and reports what the correction does to
 // the sound: its native sample rate and the magnitude response of each channel, with the C of every octave marked.
@@ -23,7 +24,9 @@ export function parseWav(buffer) {
   if (![1, 3].includes(kind) || ![1, 2].includes(channels) || ![16, 24, 32].includes(bits) || (kind === 3 && bits !== 32) || rate < 8000) {
     throw new Error('formato no admitido: usa WAV PCM o float de 32 bits, mono o estéreo');
   }
-  const frames = Math.floor(data.size / align);
+  const frames = data.size / align;
+  if (rate > 192000 || !Number.isInteger(frames) || frames > rate*10 ||
+      v.getUint16(fmt.at + 12,true) !== align) throw new Error('Canales, duración o frecuencia WAV no válidos');
   const out = Array.from({ length: channels }, () => new Float32Array(frames));
   for (let i = 0; i < frames; i++) {
     for (let c = 0; c < channels; c++) {
@@ -32,6 +35,7 @@ export function parseWav(buffer) {
         : bits === 16 ? v.getInt16(at, true) / 32768
           : bits === 24 ? ((v.getUint8(at) | (v.getUint8(at + 1) << 8) | (v.getInt8(at + 2) << 16)) / 8388608)
             : v.getInt32(at, true) / 2147483648;
+      if (!Number.isFinite(out[c][i])) throw new Error('La respuesta al impulso contiene valores no finitos');
     }
   }
   return { rate, channels: out, bits, float: kind === 3 };
@@ -110,7 +114,13 @@ export function analyzeIr({ rate, channels }) {
 export function irWarnings(a, outputRate) {
   const w = [];
   if (a.boost.db >= 6) w.push({ level: 'warn', text: `realza hasta ${a.boost.db.toFixed(1).replace('.', ',')} dB hacia ${Math.round(a.boost.f)} Hz: es un realce deliberado, no solo una corrección de sala; si los graves te suenan exagerados, prueba una versión plana` });
-  if (outputRate && outputRate !== a.rate) w.push({ level: 'info', text: `se diseñó a ${(a.rate / 1000).toLocaleString('es')} kHz y la salida va a ${(outputRate / 1000).toLocaleString('es')} kHz: Oído la remuestrea con precisión, pero lo más fiel es usar la misma frecuencia` });
+  if (outputRate && outputRate !== a.rate) {
+    const delay = irLatency(a.rate,outputRate);
+    const rates = `se diseñó a ${(a.rate / 1000).toLocaleString('es')} kHz y la salida va a ${(outputRate / 1000).toLocaleString('es')} kHz.`;
+    w.push({level:delay === null ? 'warn':'info',text:delay === null
+      ? rates + ' Conversión sin validar. Usa una corrección a la frecuencia de la salida.'
+      : rates + ` La conversión añade ${delay} muestras (${(1000*delay/outputRate).toFixed(2).replace('.',',')} ms) en ambas posiciones de la comparación.`});
+  }
   if (a.channels === 1) w.push({ level: 'info', text: 'es mono: se aplica igual a los dos canales' });
   if (a.peakMs > 20) w.push({ level: 'warn', text: `su pico está a ${Math.round(a.peakMs)} ms: añadiría ese retraso a todo lo que suene` });
   return w;

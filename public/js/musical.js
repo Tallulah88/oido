@@ -1,9 +1,12 @@
 import { naturalMidi, staffPosition } from './notation.js';
 import { noteName } from './theory.js';
 import { readingPiece, rhythmPiece, LEVEL_SPECS, pieceVariant, variantSeed } from './pieces.js';
-import { keyName } from './score.js';
+import { keyName, compilePiece } from './score.js';
 import { PIECE_RULE, PHRASE_RULE } from './piece-session.js';
-import { DELAYED_GAP } from './progress.js';
+import { DELAYED_GAP, masteryStatus } from './progress.js';
+import { dueMaterial } from './learning-evidence.js';
+import { withinTempo } from './performance.js';
+import { rhythmOpportunities } from './rhythm-evidence.js';
 
 const TREBLE = [28, 32, 35, 29, 30, 31, 33, 34, 36, 37, 38, 39, 40, 41, 42];
 const BASS = [28, 24, 21, 27, 26, 25, 23, 22, 20, 19, 18, 17, 16, 15, 14];
@@ -25,8 +28,12 @@ export function pieceSeed(ctx, item, kind = 'reading') {
     const trials = (ctx.state.trials ?? []).filter((r) => r.item === item && r.scope === ctx.scope && variantSeed(kind, r.variant) !== null);
     const byVariant = new Map();
     for (const r of trials) byVariant.set(r.variant, [...(byVariant.get(r.variant) ?? []), r]);
-    const due = [...byVariant.entries()].filter(([, rs]) => rs.length === 1 && !rs[0].assisted && now - rs[0].at >= DELAYED_GAP)
-      .sort((a, b) => a[1][0].at - b[1][0].at)[0];
+    const due = [...byVariant.entries()].filter(([, rs]) => {
+      const success = rs.findLast((t) => !t.assisted && t.ok && !t.legacy);
+      if (!success) return false;
+      if (ctx.ledger) return dueMaterial(ctx.ledger, success.trace, ctx.session.id, now);
+      return rs.length === 1 && now-success.at >= DELAYED_GAP;
+    }).sort((a,b) => a[1].at(-1).at - b[1].at(-1).at)[0];
     if (due) { ctx.session.delayedUsed = true; return { seed: variantSeed(kind, due[0]), delayed: true }; }
   }
   return { seed: 1 + Math.floor(ctx.rand() * 2 ** 31), delayed: false };
@@ -129,20 +136,35 @@ export function rhythmQuestion(item, settings, rand = Math.random) {
 
 /** Constant transport latency disappears; tempo and normalized interval errors remain separate. */
 export function evaluateRhythm(q, times) {
-  const base = { count: times.length, expected: q.onsets.length, tempoRatio: 0, maxBeatError: 0, issue: 'invalid' };
+  const base = { count: times.length, expected: q.onsets.length, tempoRatio: null, basis: 'bpm', maxBeatError: 0, issue: 'invalid' };
   if (!times.every(Number.isFinite) || times.some((t, i) => i && t <= times[i - 1])) return { ok: false, answer: q.item, timing: base };
   if (times.length !== q.onsets.length) return { ok: false, answer: q.item, timing: { ...base, issue: 'count' } };
   const elapsed = times.map((t) => t - times[0]), denominator = q.onsets.reduce((sum, b) => sum + b * b, 0);
   const beat = q.onsets.reduce((sum, b, i) => sum + b * elapsed[i], 0) / denominator;
-  if (!(beat > 0)) return { ok: false, answer: q.item, timing: base };
+  if (!(beat > 0) || !Number.isFinite(beat)) return { ok: false, answer: q.item, timing: base };
   const errors = elapsed.slice(1).map((t, i) => Math.abs((t - elapsed[i]) / beat - (q.onsets[i + 1] - q.onsets[i])));
-  const maxBeatError = Math.max(...errors), tempoRatio = beat / q.beatMs;
+  const maxBeatError = Math.max(...errors), tempoRatio = q.beatMs / beat;
   const tolerance = Math.max(0.16, 40 / beat);
-  const issue = tempoRatio < 0.88 - 1e-9 || tempoRatio > 1.12 + 1e-9 ? 'tempo' : maxBeatError > tolerance ? 'spacing' : 'none';
+  const issue = !withinTempo(tempoRatio) ? 'tempo' : maxBeatError > tolerance ? 'spacing' : 'none';
   const error = errors.findIndex((e) => e > tolerance);
   return { ok: issue === 'none', answer: q.item, errorPosition: error < 0 ? null : error + 1,
     timing: { ...base, tempoRatio, maxBeatError, issue } };
 }
+
+// Lessons are deliberate demonstrations. A review item or a random seed can omit the new figure.
+const silenceBar = 'C4q rq C4e C4e C4q';
+const tiedBar = 'C4e C4e~ C4e C4e C4q C4q';
+const sixteenthsBar = 'C4s C4s C4s C4s C4q C4e C4e C4q';
+const phraseLessons = [
+  [`${silenceBar} | C4q C4q C4h`,
+    'Cuenta en voz baja «1 y 2 y 3 y 4 y». En el segundo pulso no toques. Entra en el tercero y toca también su segunda mitad.'],
+  [`${tiedBar} | C4e C4q C4e C4h`,
+    'Entra en la segunda mitad del primer pulso y deja sonar la nota ligada hasta la mitad del segundo. Cuenta el dos sin volver a tocar. Escucha cómo la negra del segundo compás produce la misma síncopa.'],
+  [`${sixteenthsBar} | C4e C4s C4s C4q C4h`,
+    'Toca las cuatro semicorcheas iniciales sobre un solo pulso. Cuenta «1 e y a». En el segundo compás escucha dónde se unen una corchea y dos semicorcheas.'],
+  [`${silenceBar} | ${tiedBar} | ${sixteenthsBar} | C4q C4q C4h`,
+    'Mantén cuatro compases seguidos. Primero el silencio, después la ligadura, luego las semicorcheas y al final un cierre. Si te pierdes, sigue contando y vuelve al comienzo del compás siguiente.'],
+];
 
 export const rhythm = {
   id: 'rhythm', title: 'Pulso y ritmo', inputMode: 'rhythm', listenWhole: true,
@@ -157,17 +179,29 @@ export const rhythm = {
   newQuestion(ctx) {
     const item = ctx.pick(ctx.items);
     if (!this.levels[ctx.state.level].piece) return rhythmQuestion(item, ctx.settings, ctx.rand);
-    const { seed, delayed } = pieceSeed(ctx, item, 'rhythm');
-    const { compiled } = rhythmPiece(item, seed);
-    return { item, piece: true, compiled, seed, delayed, variant: pieceVariant('rhythm', seed), mode: 'tempo', bpm: ctx.settings.rhythmBpm,
+    const draw = pieceSeed(ctx, item, 'rhythm');
+    const delayed = draw.delayed;
+    let seed = draw.seed, { compiled } = rhythmPiece(item, seed);
+    // Keep scheduled replays exact. After one window, prefer a missing figure on the next draw of its own item.
+    if (!delayed && ctx.scope && ctx.state.trials?.length >= PHRASE_RULE.window && !ctx.session?.placement) {
+      const ms = masteryStatus(ctx.state, ctx.items, ctx.scope, PHRASE_RULE);
+      const gap = ms.features.find((g) => g.item === item && !g.ready);
+      if (ms.answered === ms.needed && gap) {
+        for (let n = 0; n < 8 && !rhythmOpportunities(compiled).some((o) => o.kind === gap.kind); n++) {
+          seed = 1 + Math.floor(ctx.rand() * 2 ** 31);
+          compiled = rhythmPiece(item, seed).compiled;
+        }
+      }
+    }
+    const opportunities = rhythmOpportunities(compiled);
+    const focus = item === 8 ? (opportunities.some(o=>o.kind==='tie') ? 'síncopa con ligadura' : 'síncopa sin ligadura') : RHYTHM_NAMES[item];
+    return { item, piece: true, compiled, seed, delayed, focus, variant: pieceVariant('rhythm', seed), mode: 'tempo', bpm: ctx.settings.rhythmBpm,
       visualOnly: ctx.settings.rhythmMode === 'read', wildcard: true, target: 60 };
   },
-  pieceIntro(item, level) {
-    return { compiled: rhythmPiece(item, 3).compiled, text: [
-      'Frases de dos compases con silencios: el silencio también se cuenta. Di «1 y 2 y» en voz baja y no toques en los huecos.',
-      'Síncopas y ligaduras: la nota ligada no se vuelve a tocar; su duración ocupa el pulso siguiente. Cuenta la subdivisión para colocar el ataque desplazado.',
-      'Semicorcheas: cada pulso se divide en cuatro («1 e y a»). Empieza más lento si hace falta; el tempo se elige en la ficha.',
-      'Frases de cuatro compases con todo lo anterior. Mantén el pulso de principio a fin: si te pierdes, entra en el siguiente compás.'][level - 4] };
+  pieceIntro(_item, level) {
+    const [voice, text] = phraseLessons[level - 4];
+    const compiled = compilePiece({ key: 'C', time: [4, 4], staves: [{ clef: 'rhythm', hand: 'any', voice }] });
+    return { compiled, text };
   },
   lessonQuestion(item, settings) { return item >= 6 ? null : rhythmQuestion(item, settings, () => 0.1); },
   lessonText() { return 'Cuenta «1, 2, 3, 4» y divide cada pulso en «número-y» para las corcheas. Una blanca dura dos pulsos y la negra con puntillo uno y medio. Tras cuatro pulsos de entrada, escucha el modelo y prueba en cualquier tecla. Se comprueban ataques, no duración de la tecla ni pedal. La presentación no puntúa.'; },
@@ -188,7 +222,7 @@ export const rhythm = {
   answerText(q, times) {
     const { timing: t } = evaluateRhythm(q, times);
     if (t.issue === 'count') return `Tocaste ${times.length} ataques; el modelo tiene ${q.onsets.length}. Cuenta también los huecos.`;
-    if (t.issue === 'tempo') return `El pulso fue ${t.tempoRatio > 1 ? 'más lento' : 'más rápido'} que ${q.bpm}/min. Mantén el tempo de entrada (margen del 12 %).`;
+    if (t.issue === 'tempo') return `El pulso fue ${t.tempoRatio < 1 ? 'más lento' : 'más rápido'} que ${q.bpm}/min. Mantén el tempo de entrada (margen del 12 %).`;
     if (t.issue === 'spacing') return `Una separación entre ataques se desvió ${t.maxBeatError.toFixed(2)} pulsos. Cuenta las subdivisiones, no aceleres para compensar.`;
     return 'Tiempos no válidos. Repite una tecla cada vez.';
   },

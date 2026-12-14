@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { buildKit, buildSpec, buildValidator, kitExamples, zip, unzip, FIELD_DOCS } from '../lib/ai-kit.mjs';
+import { createHash } from 'node:crypto';
+import { buildKitArchive, buildKit, buildSpec, buildValidator, kitExamples, zip, unzip, FIELD_DOCS } from '../lib/ai-kit.mjs';
 import { parseSongText, auditSong, SONG_FIELDS } from '../public/js/song-audit.js';
-import { DUR, KEYS, TEMPO_DIRECTIONS, DYNAMICS } from '../public/js/score.js';
+import { songMaterial, validateSong } from '../public/js/songs.js';
+import { heldBeat, DUR, KEYS, TEMPO_DIRECTIONS, DYNAMICS } from '../public/js/score.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-kit-'));
 const validatorFile = path.join(dir, 'oido-validar.mjs');
@@ -95,4 +97,97 @@ test('the portable validator works from the command line with exit codes 0, 1 an
   assert.deepEqual(results.map((r) => [path.basename(r.archivo), r.valido]), [['buena.json', true], ['mala.json', false]]);
   assert.equal(run().status, 2);
   assert.equal(run(path.join(dir, 'no-existe.json')).status, 2);
+});
+
+test('ZIP is reproducible and self-identifying, and its extracted validator really works in isolation', async () => {
+  const options = {revision:'5bb241a',date:'2026-12-12'};
+  const kit = await buildKitArchive(options);
+  assert.deepEqual((await buildKitArchive(options)).bytes,kit.bytes);
+  const files = unzip(kit.bytes), meta = JSON.parse(files.find((f) => f.name==='VERSION.json').data);
+  const hash = (data) => createHash('sha256').update(data).digest('hex');
+  const actual = files.filter((f) => f.name!=='VERSION.json').map(({name,data}) => [name,hash(data)]).sort();
+  assert.deepEqual(meta.sha256,Object.fromEntries(actual));
+  assert.equal(meta.contenidoSha256,hash(JSON.stringify(actual)));
+  assert.equal(kit.name,`Oido-kit-transcripcion-IA-2026-12-12-v3-5bb241a-${meta.contenidoSha256.slice(0,12)}.zip`);
+  assert.notEqual((await buildKitArchive({...options,revision:'test'})).name,kit.name);
+  const folder=path.join(dir,'extracted');
+  for (const {name,data} of files) {
+    const file=path.join(folder,name);
+    assert.ok(file.startsWith(folder+path.sep));
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,data);
+  }
+  const run = (...args) => spawnSync(process.execPath,['oido-validar.mjs','--estricto','--json',...args],{cwd:folder,encoding:'utf8'});
+  const examples=run('ejemplos/*.json');
+  assert.equal(examples.status,0,examples.stdout);
+  assert.equal(JSON.parse(examples.stdout).length,files.filter((f)=>f.name.startsWith('ejemplos/')).length);
+  fs.writeFileSync(path.join(folder,'typo.json'),JSON.stringify({title:'P',rh:'C4w | C4w',tempoChanges:[{bar:2,beet:2,bpm:120}]}));
+  const result=run('typo.json');
+  assert.equal(result.status,1);
+  assert.equal(JSON.parse(result.stdout)[0].error.field,'tempoChanges[0].beet');
+});
+
+test('duplicate keys use decoded names, line, column and local path and never replace the first reading', () => {
+  const duplicate = '{"title":"X",\n "rh":"C4w","r\\u0068":"D4w"}';
+  const nested = '{"title":"Y","rh":"C4w","pedal":[{"start":{"bar":1,"beat":1,"beat":2}}]}';
+  for (const [text,field] of [[duplicate,'rh'],[nested,'pedal[0].start.beat']]) {
+    const parsed=parseSongText(text);
+    assert.equal(parsed.error.code,'duplicate-field');
+    assert.equal(parsed.error.field,field);
+    assert.ok(parsed.error.column>1);
+    assert.deepEqual(portable.validar(text).error,parsed.error);
+    assert.equal(parseSongText('\uFEFF```json\n'+text+'\n```').error.field,field);
+  }
+  assert.equal(parseSongText(duplicate).error.line,2);
+  assert.ok(parseSongText('{"rh":"[a] , \\"rh\\"","a":[{"rh":1},{"rh":2}]}').raw);
+});
+
+test('nested fields and musical warnings agree in the app, portable normal and strict modes', () => {
+  const base={format:3,title:'Test',rh:'C4w | D4w'};
+  const run=(music)=>{
+    const text=JSON.stringify({...base,...music});
+    const result=auditSong(JSON.parse(text));
+    const other=portable.validar(text);
+    assert.equal(other.valido,result.ok);
+    assert.deepEqual(other.avisos,result.warnings);
+    assert.deepEqual(other.resumen,result.summary);
+    assert.deepEqual(other.error,result.error);
+    return result;
+  };
+  const typo={...base,tempoChanges:[{bar:2,beet:2,bpm:100}],pedal:[{start:{bar:1,beat:1,voise:1},end:{bar:1,beat:4}}]};
+  const warnings=run(typo).warnings;
+  assert.equal(warnings[0].suggestion,'beat');
+  assert.ok(warnings.some((w)=>w.field==='pedal[0].start.voise'));
+  assert.equal(portable.validar(JSON.stringify(typo),{estricto:true}).valido,false);
+  assert.equal(run({tempoDirections:[{bar:1,beat:9,kind:'rit'}]}).error.field,'tempoDirections[0].beat');
+  const reach=run({rh:'[C3 G5]h [C4 E4 G4]h!'});
+  assert.ok(reach.warnings.some((w)=>w.message.includes('31 semitonos')));
+  const optional=run({rh:'(C4)w | D4w'});
+  assert.ok(optional.warnings.some((w)=>w.message.includes('sin ataque obligatorio')));
+  assert.ok(!optional.warnings.some((w)=>/solo silencios/i.test(w.message)));
+  assert.ok(optional.summary.defaultTempo);
+  assert.equal(run({bpm:30,tempoChanges:[{bar:2,bpm:240}]}).summary.seconds,9);
+  assert.equal(run({bpm:30,tempoChanges:[{bar:2,bpm:240}],repeats:[{from:1,to:2,times:2,explicitStart:true}]}).summary.seconds,18);
+});
+
+test('compound metre example agrees with the portable validator, performed route and optional attack policy', async()=>{
+  const ex=(await kitExamples()).find(e=>e.name.startsWith('07-'));
+  const check=portable.validar(ex.text,{estricto:true,listado:true});
+  assert.equal(check.valido,true);
+  assert.deepEqual(check.avisos,[]);
+  assert.equal(check.resumen.seconds,13);
+  assert.equal(check.resumen.bars,4);
+  assert.equal(check.resumen.playedBars,6);
+  const song=validateSong(JSON.parse(ex.text));
+  const rendered=settings=>songMaterial(song,settings);
+  const seconds=m=>heldBeat(m.compiled,m.compiled.totalBeats)*60/m.bpm;
+  const full=rendered({}), required=rendered({songOptional:'required'});
+  assert.equal(seconds(full),13);
+  assert.equal(seconds(rendered({songRepeats:'written'})),9);
+  assert.equal(seconds(rendered({songSection:full.sections.at(-1).id})),5);
+  assert.deepEqual(full.compiled.perf[0].notes,[50]);
+  assert.deepEqual(required.compiled.perf[0].notes,[50,74]);
+  assert.deepEqual(full.compiled.perf[1].notes,[74]);
+  assert.equal(full.compiled.perf[1].beat,.5);
+  assert.equal(full.compiled.perf.at(-1).after.length,1);
 });

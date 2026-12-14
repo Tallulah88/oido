@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from browser_lab import edge, isolated_context
 from playwright.sync_api import sync_playwright
 import fixtures
 
@@ -78,8 +79,8 @@ def run(url, headed=False):
     errors = []
     http_errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=not headed, args=['--autoplay-policy=no-user-gesture-required', '--mute-audio'])
-        ctx = browser.new_context(viewport={'width': 1280, 'height': 800}, permissions=['midi', 'midi-sysex', 'microphone'])
+        browser = edge(p, headed)
+        ctx = isolated_context(browser, viewport={'width': 1280, 'height': 800})
         page = ctx.new_page()
         page.add_init_script('''new MutationObserver(function(_, observer) {
           if (document.querySelector("#cards .card")) {
@@ -203,8 +204,9 @@ def run(url, headed=False):
         assert 'tónica' in page.inner_text('#overlay')
         page.wait_for_function('() => Number.isFinite(oido.trainer.lesson?.readyAt)')
         for note in page.evaluate('oido.trainer.lesson.targets'):
-            page.locator(f'#ov-kb .key[data-note="{note}"] rect').click()
-        assert '✓' in page.inner_text('#ov-check')
+            page.locator(f'#ov-kb .key[data-note="{note}"] rect').click(delay=45)
+        # A lesson uses the same short note-group window as a scored melodic answer.
+        page.wait_for_function('() => document.querySelector("#ov-check")?.textContent.includes("✓")',timeout=2000)
         introductions(page)
         assert 'Tonalidad:' in page.inner_text('#p-context')
         q = page.evaluate('window.oido.trainer.q')
@@ -264,7 +266,8 @@ def run(url, headed=False):
         lesson = page.evaluate('oido.trainer.lesson')
         assert page.evaluate('document.fonts.check("64px OidoMusic")')
         page.locator(f'#ov-kb .key[data-note="{lesson["target"]}"] rect').click()
-        assert '✓' in page.inner_text('#ov-check')
+        # A lesson uses the same short note-group window as a scored melodic answer.
+        page.wait_for_function('() => document.querySelector("#ov-check")?.textContent.includes("✓")',timeout=2000)
         assert page.evaluate('oido.trainer.session.n') == 0
         page.locator(f'#ov-kb .key[data-note="{lesson["target"]}"]').press('Space')
         assert page.locator(f'#ov-kb .key[data-note="{lesson["target"]}"].down').count() == 0
@@ -507,7 +510,8 @@ def run(url, headed=False):
         pedal(66, True)
         wait_phase(page, 'confirm')
         pedal(66, False)
-        assert page.evaluate('window.oido.trainer.session.n') == 1
+        # Asking for the answer counts as a skipped item. It must not invent a failed attempt.
+        assert page.evaluate('oido.trainer.session.n === 0 && oido.trainer.session.skipped === 1 && oido.trainer.q.recorded')
         page.keyboard.press('p'); wait_phase(page, 'paused')
         pedal(66, True); pedal(66, False)
         wait_phase(page, 'confirm')
@@ -760,6 +764,14 @@ def run(url, headed=False):
         page.wait_for_function('() => !oido.sound.detecting && !oido.sound.switching')
         assert detected[-1]['profile']['device'] == 'Line (Test piano)', detected
         assert detected[-1]['profile']['api'] == 'wasapi'
+        assert detected[-1]['profile']['exclusive'] is True
+        assert len(configured) == count  # the result is a proposal
+        page.click('#btn-probe-ignore')
+        assert len(configured) == count
+        page.click('#btn-detect')
+        page.click('#btn-probe-accept')
+        page.wait_for_function('() => !oido.sound.switching && oido.sound.current === oido.sound.direct')
+        assert len(configured) == count + 1
         assert configured[-1]['profile']['correction'] == 'ir/clp825.wav' and configured[-1]['profile']['gainDb'] == -3
         before_gain_requests = len(gain_requests)
         page.evaluate('''() => {
@@ -979,6 +991,21 @@ def run(url, headed=False):
             page.click('#btn-load-server')
         exported.value.save_as(OUT / 'conflict-export.json')
         assert json.loads((OUT / 'conflict-export.json').read_text())['settings']['sessionLength'] == 91
+        # A browser may cancel a download. Neither a click nor a wrong file is a receipt.
+        page.wait_for_selector('#draft-dialog')
+        assert page.evaluate('oido.store.conflict && oido.store.data.settings.sessionLength === 91')
+        assert page.is_disabled('#btn-draft-confirm')
+        page.locator('#check-draft-file').set_input_files(
+            dict(name='otra.json',mimeType='application/json',buffer=b'{}'))
+        page.wait_for_function('() => document.querySelector("#draft-check-result").textContent.includes("No coincide")')
+        assert page.is_disabled('#btn-draft-confirm')
+        page.keyboard.press('Escape')
+        assert page.evaluate('oido.store.conflict')
+        with page.expect_download() as second:
+            page.click('#btn-load-server')
+        second.value.save_as(OUT / 'second-conflict-export.json')
+        page.locator('#check-draft-file').set_input_files(OUT / 'second-conflict-export.json')
+        page.click('#btn-draft-confirm')
         page.wait_for_function('() => !window.oido.store.conflict && window.oido.store.data.settings.sessionLength === 23')
         assert ctx.request.get(url + '/api/progress').json()['settings']['sessionLength'] == 23
         assert http_errors == [(url + '/api/progress', 409)], http_errors
@@ -1065,12 +1092,16 @@ def check_progress_restore(page, ctx, url):
 def check_previous_level_review(page):
     page.set_viewport_size({'width': 1000, 'height': 820})
     earlier = page.evaluate('''async () => {
-      const { recordAnswer, setLevel } = await import('/js/progress.js');
+      const { recordAnswer, recordExposure, setLevel } = await import('/js/progress.js');
+      const { normalizeProgress } = await import('/js/model.js');
       const { practiceScope } = await import('/js/practice.js');
       const { data } = oido.store;
-      const state = data.exercises.melodies;
+      // An earlier exercise in this same browser has already exposed some level-zero items today.
+      // Set up an independent history: one song fragment re-heard today and another still due.
+      const state = data.exercises.melodies = normalizeProgress({}).exercises.melodies;
       const scope = practiceScope('melodies', data.settings, 0);
       for (const item of [0, 1]) recordAnswer(state, {item, level:0, scope, ok:true, now:Date.now() - 40*86400000});
+      recordExposure(state,0,scope,Date.now(),{defer:false});
       setLevel(state, 2);
       data.settings.autoNext = true;
       oido.show('home');
@@ -1078,27 +1109,26 @@ def check_previous_level_review(page):
     }''')
     assert 'Repaso de Memoria de melodías, nivel 1' in page.inner_text('#practice-plan')
     page.click('#btn-plan')
-    seen = []
-    for _ in range(2):
-        wait_phase(page, 'answering')
-        question = page.evaluate('oido.trainer.q')
-        assert len(question['targets']) == 3, 'review needs the old level’s actual three-note exercise'
-        seen.append(question['item'])
-        for note in question['targets']:
-            play_answer(page, [note])
+    # Only one overdue retrieval before today's main practice, even after a long break.
+    wait_phase(page, 'answering')  # audio initialization is asynchronous
+    assert page.evaluate('oido.trainer.plan.blocks[0].count') == 1
+    question = page.evaluate('oido.trainer.q')
+    assert len(question['targets']) == 3, 'review needs the old level’s actual three-note exercise'
+    assert question['item']==1, 'item 0 was heard today'
+    for note in question['targets']:
+        play_answer(page, [note])
     wait_phase(page, 'overlay')
-    assert sorted(seen) == [0, 1]
     assert 'Has subido' not in page.inner_text('#overlay-card')
     result = page.evaluate('''() => {
       const data = oido.store.data;
-      return { session:data.sessions.at(-1), level:data.exercises.melodies.level, trials:data.exercises.melodies.trials.slice(-2) };
+      return { session:data.sessions.at(-1), level:data.exercises.melodies.level, trials:data.exercises.melodies.trials.slice(-1) };
     }''')
     assert result['level'] == 2
     assert result['session']['level'] == result['session']['endLevel'] == 0
-    assert result['session']['mode'] == 'review' and result['session']['n'] == 2
+    assert result['session']['mode'] == 'review' and result['session']['n'] == 1
     assert all(t['scope'] == earlier and t['level'] == 0 for t in result['trials'])
     page.click('#ov-end')
-    print('Previous-level review: original melody length, distinct due items, correct scope and level preserved')
+    print('Previous-level review: original melody length, excludes recent exposure, correct scope and level preserved')
 
 
 if __name__ == '__main__':

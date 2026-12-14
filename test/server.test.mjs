@@ -29,7 +29,7 @@ test('restoring progress protects the reviewed revision, original file and local
     incoming.version = 5;
 
     assert.throws(() => files.restore({}, revision), { status: 400 });
-    assert.throws(() => files.restore({ ...incoming, version: 7 }, revision), { code: 'UNSUPPORTED_VERSION' });
+    assert.throws(() => files.restore({ ...incoming, version: 8 }, revision), { code: 'UNSUPPORTED_VERSION' });
     assert.throws(() => files.restore(incoming, '0'), { status: 409 });
     assert.deepEqual(fs.readFileSync(files.file), original);
     assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')), []);
@@ -142,19 +142,38 @@ test('isolated HTTP integration: revisions, validation, corrupt data recovery, I
   };
   try {
     let url = await start();
+    const audioPost = (op, body, key) => fetch(url + '/api/' + op, {method:'POST', body:JSON.stringify(body),
+      headers:key ? {'X-Oido-Window':key.windowId,'X-Oido-Generation':key.generation} : {}});
+    const owner = await (await audioPost('audio/acquire', {windowId:'a7885d80-6ccc-4e49-935b-000179c9f3f4'})).json();
+    const other = {windowId:'6017ef51-e034-4732-845b-216983316533'};
+    assert.equal((await audioPost('audio/acquire',other)).status,409);
+    assert.equal((await audioPost('audio/renew',owner)).status,200);
+    for (const [op,body] of [['live/stop?all'],['live/close'],['live/midi',{bytes:[144,60,12]}],
+        ['live/gain',{gainDb:0}], ['live/bypass',{bypass:true}], ['pianoteq/activate',{}],
+        ['pianoteq/midi',{bytes:[144,60,1]}], ['pianoteq/stop?all'], ['pianoteq/close'], ['pianoteq/retry'],
+        ['pianoteq/play',{events:[{t:0,notes:[60],dur:1}]}], ['pianoteq/preset',{name:'Test',bank:''}]]) {
+      assert.equal((await audioPost(op, body)).status,409,op);
+    }
+    const newKey = await (await audioPost('audio/acquire', owner)).json();
+    assert.equal((await audioPost('live/stop', {}, owner)).status,409);
+    assert.equal((await audioPost('live/stop', {}, newKey)).status,200);
+    assert.equal((await (await audioPost('audio/release',owner)).json()).accepted,false);
+    assert.equal((await (await audioPost('audio/release',{...newKey,immediate:true})).json()).lastRelease,'closed');
     const get = await fetch(url + '/api/progress');
     assert.equal(get.headers.get('ETag'), '"0"'); assert.equal(await get.json(), null);
     assert.equal((await (await fetch(url + '/api/heartbeat')).json()).app, 'oido');
     const put = (revision, body = {}) => fetch(url + '/api/progress', { method: 'PUT', body: JSON.stringify(body), headers: { 'If-Match': `"${revision}"` } });
     assert.equal((await fetch(url + '/api/progress', { method: 'PUT', body: '{}' })).status, 428);
     stage = 'initial writes';
-    const results = await Promise.all([put(0, { settings: { sessionLength: 20 } }), put(0, { settings: { sessionLength: 90 } })]);
+    assert.equal((await put(0)).status, 400);
+    assert.equal((await put(0, { settings: { sessionLength: 20 } })).status, 400);
+    const results = await Promise.all([20, 90].map((sessionLength) => put(0, normalizeProgress({ settings: { sessionLength } }))));
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
     const current = await fetch(url + '/api/progress');
     const revision = current.headers.get('ETag').replaceAll('"', '');
     assert.match(revision, /^[a-f0-9]{64}$/);
     const saved = await current.json(); assert.ok([20, 90].includes(saved.settings.sessionLength));
-    assert.equal((await put(revision, { settings: { sessionLength: 0 } })).status, 200);
+    assert.equal((await put(revision, normalizeProgress({ settings: { sessionLength: 0 } }))).status, 200);
     assert.equal((await put(revision, [])).status, 400);
     const beforeEdit = (await fetch(url + '/api/progress')).headers.get('ETag').replaceAll('"', '');
     const external = JSON.parse(fs.readFileSync(path.join(dir, 'progress.json')));
@@ -336,7 +355,7 @@ test('GET /api/songs reads data/songs/*.json, validates each file and reports th
   }
 });
 
-test('song library API: batch check, duplicates, safe update keeping the id, attachments, undo and the AI kit', async () => {
+test('song library API: batch check, duplicates, reviewed updates, no attachments, undo and the AI kit', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oido-lib-')), songsDir = path.join(dir, 'songs');
   fs.mkdirSync(songsDir, { recursive: true });
   const base = { title: 'Noche de paz', composer: 'Gruber', arranger: 'Ana', key: 'C', time: [3, 4], bpm: 75, rh: 'G4h. | E4h.', lh: 'C3h. | C3h.' };
@@ -372,14 +391,18 @@ test('song library API: batch check, duplicates, safe update keeping the id, att
     assert.match(checked[3].error.message, /línea 1, columna/);
     assert.equal(checked[4].error.bar, 1);
 
-    const pdf = await post('upload?kind=pdf&name=original.pdf', null, '%PDF-1.4 prueba');
-    assert.equal(pdf.status, 200);
-    assert.equal((await post('upload?kind=pdf&name=falso.pdf', null, 'no soy un pdf')).status, 400);
-    const { body: done } = await post('install', { items: [
-      { name: 'version.json', text: files[1].text, action: 'update', target: 'noche.json', assets: { pdf: pdf.body.token, pdfName: 'Noche.pdf', pages: '3-4' } },
-      { name: 'nueva.json', text: files[5].text, action: 'new' },
-      { name: 'mala.json', text: files[4].text, action: 'new' },
-    ] });
+    assert.equal((await post('upload?kind=pdf&name=original.pdf', null, '%PDF-1.4 prueba')).status, 404);
+    assert.equal((await post('attach', { file:'noche.json' })).status, 404);
+    const approved = (file, i) => {
+      const { action, target, ticket } = file.options.find((item) => item.action === file.proposal.action);
+      return { ...files[i], action, target, ticket };
+    };
+    const version = approved(checked[1], 1), fresh = approved(checked[5], 5);
+    for (const extra of [{ assets:{ pdf:'original.pdf' } }, { report:'informe.pdf' }, { token:'staged' }]) {
+      assert.equal((await post('install', { items: [{ ...version, ...extra }] })).status, 400);
+    }
+    assert.equal((await post('install', { items: [{ ...files[1], action: 'update', target:'noche.json' }] })).status, 428);
+    const { body: done } = await post('install', { items: [version, fresh, { ...files[4], action:'new', target:'mala.json', ticket:'invalid' }] });
     assert.deepEqual(done.results.map((r) => r.ok), [true, true, false]);
     assert.equal(done.results[0].file, 'noche.json');
     assert.ok(done.results[1].notes.some((n) => /4242/.test(n)), 'a colliding id is dropped, not shared');
@@ -392,11 +415,9 @@ test('song library API: batch check, duplicates, safe update keeping the id, att
 
     const lib = await (await fetch(url + '/api/songs')).json();
     const noche = lib.songs.find((s) => s.file === 'noche.json');
-    assert.deepEqual([noche.assets.pdf, noche.assets.pages], [true, '3-4']);
-    const original = await fetch(`${url}/api/song-library/asset?file=noche.json&kind=pdf`);
-    assert.equal(original.headers.get('content-type'), 'application/pdf');
-    assert.equal(await original.text(), '%PDF-1.4 prueba');
-    assert.equal((await fetch(`${url}/api/song-library/asset?file=..%2Fsettings.json&kind=pdf`)).status, 400);
+    assert.equal('assets' in noche, false);
+    assert.equal((await fetch(`${url}/api/song-library/asset?file=noche.json&kind=pdf`)).status, 404);
+    assert.equal(fs.existsSync(path.join(dir, 'song-assets')), false);
 
     const undo = await post('undo', { id: done.undo.id });
     assert.equal(undo.status, 200);
@@ -406,7 +427,9 @@ test('song library API: batch check, duplicates, safe update keeping the id, att
     assert.equal((await post('undo', { id: done.undo.id })).status, 404);
 
     // An undo never discards a later manual edit.
-    const again = (await post('install', { items: [{ name: 'nueva.json', text: files[5].text, action: 'new' }] })).body;
+    const reviewed = (await post('check', { files: [files[5]] })).body.files[0];
+    const again = (await post('install', { items: [approved(reviewed, 5)] })).body;
+    assert.notEqual(again.results[0].id, done.results[1].id);
     fs.appendFileSync(path.join(songsDir, again.results[0].file), '\n');
     const kept = await post('undo', { id: again.undo.id });
     assert.match(kept.body.report[0], /ha cambiado/);
@@ -415,7 +438,7 @@ test('song library API: batch check, duplicates, safe update keeping the id, att
     const kit = await fetch(url + '/api/ai-kit');
     assert.equal(kit.status, 200);
     assert.equal(kit.headers.get('content-type'), 'application/zip');
-    assert.match(kit.headers.get('content-disposition'), /Oido-kit-transcripcion-IA-\d{4}-\d\d-\d\d\.zip/);
+    assert.match(kit.headers.get('content-disposition'), /Oido-kit-transcripcion-IA-\d{4}-\d\d-\d\d-v3-(?:[a-f0-9]+|sin-git)-[a-f0-9]{12}\.zip/);
     const zipped = Buffer.from(await kit.arrayBuffer());
     assert.equal(zipped.readUInt32LE(0), 0x04034b50);
   } finally {
